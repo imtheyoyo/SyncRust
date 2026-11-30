@@ -20,7 +20,7 @@ jobs:
           $nom = "syncrust-${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}-windows-x64"
           New-Item -ItemType Directory -Path $nom, "$nom\data" | Out-Null
           Copy-Item target\release\syncrust.exe, target\release\syncrust-mcp.exe, README.md, LICENSE, CHANGELOG.md $nom
-          Copy-Item docs\TESTS_v0.1.md $nom
+          Copy-Item docs\recette\RECETTE_v0.1.0.html $nom
           Compress-Archive -Path $nom -DestinationPath "$nom.zip"
       - uses: actions/upload-artifact@v4
         with:
