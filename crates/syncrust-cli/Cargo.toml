@@ -1,0 +1,18 @@
+[package]
+name = "syncrust-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ligne de commande de SyncRust"
+
+[[bin]]
+name = "syncrust"
+path = "src/main.rs"
+
+[dependencies]
+syncrust-core = { path = "../syncrust-core" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

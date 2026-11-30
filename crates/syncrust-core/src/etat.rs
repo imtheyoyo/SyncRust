@@ -1,0 +1,184 @@
+//! État de base d'une synchronisation bidirectionnelle : liste des éléments
+//! vus identiques à la fin du dernier passage, liée au couple de dossiers.
+
+use crate::comparaison::{comparer, EtatComparaison, Tolerance};
+use crate::erreur::{Erreur, Result};
+use crate::plan::{Action, Plan};
+use crate::profil::Profil;
+use crate::scan::{cle, scanner};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Élément vu identique des deux côtés lors du dernier passage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FichierVu {
+    pub est_dossier: bool,
+    pub taille: u64,
+    pub mtime: i64,
+}
+
+/// État de base sérialisé en JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Etat {
+    pub gauche: PathBuf,
+    pub droite: PathBuf,
+    /// Éléments vus, indexés par chemin relatif en minuscules.
+    pub fichiers_vus: BTreeMap<String, FichierVu>,
+}
+
+impl Etat {
+    /// État vide pour le couple de dossiers du profil.
+    pub fn vide(profil: &Profil) -> Self {
+        Etat {
+            gauche: profil.gauche.clone(),
+            droite: profil.droite.clone(),
+            fichiers_vus: BTreeMap::new(),
+        }
+    }
+
+    /// Charge l'état du profil. Renvoie `None` s'il n'existe pas ; si le couple
+    /// de dossiers a changé, le fichier d'état est effacé et `None` est renvoyé.
+    pub fn charger(profil: &Profil) -> Result<Option<Etat>> {
+        let Some(chemin) = chemin_etat(profil) else {
+            return Ok(None);
+        };
+        if !chemin.is_file() {
+            return Ok(None);
+        }
+        let texte = fs::read_to_string(&chemin).map_err(|e| Erreur::io(&chemin, e))?;
+        let etat: Etat = serde_json::from_str(&texte)?;
+        if etat.gauche != profil.gauche || etat.droite != profil.droite {
+            fs::remove_file(&chemin).map_err(|e| Erreur::io(&chemin, e))?;
+            return Ok(None);
+        }
+        Ok(Some(etat))
+    }
+
+    /// Enregistre l'état (sans effet si aucun emplacement n'est déterminable).
+    pub fn sauver(&self, profil: &Profil) -> Result<()> {
+        let Some(chemin) = chemin_etat(profil) else {
+            return Ok(());
+        };
+        if let Some(parent) = chemin.parent() {
+            fs::create_dir_all(parent).map_err(|e| Erreur::io(parent, e))?;
+        }
+        let tmp = chemin.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(self)?).map_err(|e| Erreur::io(&tmp, e))?;
+        fs::rename(&tmp, &chemin).map_err(|e| Erreur::io(&chemin, e))
+    }
+}
+
+/// Emplacement du fichier d'état : `dossier_etat` du profil, sinon à côté du
+/// fichier de profil ; `None` si aucun des deux n'est connu.
+pub fn chemin_etat(profil: &Profil) -> Option<PathBuf> {
+    let dossier: PathBuf = match (&profil.dossier_etat, &profil.chemin_fichier) {
+        (Some(d), _) => d.clone(),
+        (None, Some(f)) => f.parent().map(Path::to_path_buf).unwrap_or_default(),
+        (None, None) => return None,
+    };
+    Some(dossier.join(format!("{}.etat.json", profil.nom_fichier())))
+}
+
+/// Met à jour l'état de base après une exécution : rescanne les deux côtés et
+/// retient les éléments identiques. Les conflits non résolus conservent leur
+/// ancienne entrée afin de rester détectés au passage suivant.
+pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
+    if chemin_etat(profil).is_none() {
+        return Ok(());
+    }
+    let ancien = Etat::charger(profil)?;
+    let tol = Tolerance::depuis_profil(profil);
+    let g = scanner(&profil.gauche, &profil.exclusions)?;
+    let d = scanner(&profil.droite, &profil.exclusions)?;
+    let mut nouvel = Etat::vide(profil);
+    for (k, eg) in &g {
+        let Some(ed) = d.get(k) else { continue };
+        if eg.est_dossier && ed.est_dossier {
+            nouvel.fichiers_vus.insert(
+                k.clone(),
+                FichierVu {
+                    est_dossier: true,
+                    taille: 0,
+                    mtime: 0,
+                },
+            );
+        } else if !eg.est_dossier
+            && !ed.est_dossier
+            && comparer(eg, ed, &tol) == EtatComparaison::Identique
+        {
+            nouvel.fichiers_vus.insert(
+                k.clone(),
+                FichierVu {
+                    est_dossier: false,
+                    taille: eg.taille,
+                    mtime: eg.mtime,
+                },
+            );
+        }
+    }
+    if let Some(ancien) = ancien {
+        for action in &plan.actions {
+            if let Action::Conflit(chemin, _) = action {
+                let k = cle(chemin);
+                if let Some(vu) = ancien.fichiers_vus.get(&k) {
+                    nouvel.fichiers_vus.entry(k).or_insert_with(|| vu.clone());
+                }
+            }
+        }
+    }
+    nouvel.sauver(profil)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profil::Mode;
+
+    fn profil(dir: &Path) -> Profil {
+        let mut p = Profil::nouveau("essai", "G", "D", Mode::Synchro);
+        p.dossier_etat = Some(dir.to_path_buf());
+        p
+    }
+
+    #[test]
+    fn aller_retour_json() {
+        let d = tempfile::tempdir().unwrap();
+        let p = profil(d.path());
+        assert!(Etat::charger(&p).unwrap().is_none());
+        let mut e = Etat::vide(&p);
+        e.fichiers_vus.insert(
+            "a".into(),
+            FichierVu {
+                est_dossier: false,
+                taille: 3,
+                mtime: 9,
+            },
+        );
+        e.sauver(&p).unwrap();
+        assert_eq!(Etat::charger(&p).unwrap(), Some(e));
+    }
+
+    #[test]
+    fn efface_si_le_couple_change() {
+        let d = tempfile::tempdir().unwrap();
+        let p = profil(d.path());
+        Etat::vide(&p).sauver(&p).unwrap();
+        let mut autre = p.clone();
+        autre.droite = PathBuf::from("AUTRE");
+        assert!(Etat::charger(&autre).unwrap().is_none());
+        assert!(!chemin_etat(&p).unwrap().exists());
+    }
+
+    #[test]
+    fn a_cote_du_profil() {
+        let mut p = Profil::nouveau("x", "g", "d", Mode::Synchro);
+        assert!(chemin_etat(&p).is_none());
+        p.chemin_fichier = Some(PathBuf::from("dossier").join("x.toml"));
+        assert_eq!(
+            chemin_etat(&p),
+            Some(PathBuf::from("dossier").join("x.etat.json"))
+        );
+    }
+}

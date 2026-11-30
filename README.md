@@ -1,0 +1,42 @@
+# SyncRust
+
+Programme de sauvegarde et de synchronisation de fichiers écrit en Rust, pour Windows 11 x64.
+Application **portable** : tout (profils, journaux, thèmes, langues) vit dans le dossier `data\` à côté de l'exécutable.
+
+## État
+
+Version **0.1** — fondations :
+- profils au format TOML ;
+- analyse (scan) et comparaison de deux dossiers locaux (taille + date de modification, tolérance de 2 s et de ±3600 s) ;
+- modes **sauvegarde**, **miroir** et **synchronisation** (avec base d'état pour propager les suppressions) ;
+- simulation, exécution, journal texte ;
+- ligne de commande `syncrust`.
+
+## Utilisation (CLI)
+
+```
+syncrust run  <profil.toml> [--simulation]
+syncrust plan <profil.toml>
+syncrust init <profil.toml> --gauche <dossier> --droite <dossier> --mode sauvegarde|miroir|synchro
+```
+
+Codes de retour : 0 succès, 1 avertissements, 2 erreurs, 3 abandon (garde-fou de suppression).
+
+## Architecture
+
+- `crates/syncrust-core` : cœur (profil, scan, comparaison, plan, exécution, état, journal), indépendant de toute interface.
+- `crates/syncrust-cli` : ligne de commande.
+- Interface graphique (Tauri 2 + Svelte) prévue en v0.8, séparée du cœur.
+
+## Compilation
+
+```
+cargo build --release
+cargo test
+```
+
+Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`).
+
+## Licence
+
+MIT.
