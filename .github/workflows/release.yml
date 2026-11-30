@@ -1,0 +1,27 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace
+      - name: Archive portable
+        shell: pwsh
+        run: |
+          $nom = "syncrust-${{ github.ref_name }}-windows-x64"
+          New-Item -ItemType Directory -Path $nom, "$nom\data" | Out-Null
+          Copy-Item target\release\syncrust.exe, target\release\syncrust-mcp.exe, README.md, LICENSE, CHANGELOG.md $nom
+          Copy-Item docs\TESTS_v0.1.md $nom
+          Compress-Archive -Path $nom -DestinationPath "$nom.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: syncrust-*-windows-x64.zip
+          generate_release_notes: true
