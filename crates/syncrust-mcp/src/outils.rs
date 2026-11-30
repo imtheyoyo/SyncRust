@@ -1,6 +1,5 @@
 //! Outils exposés par le serveur MCP.
 
-use filetime::FileTime;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use syncrust_core::{code_retour, lancer_avec, planifier, scanner, Action, Etat, Mode, Profil};
@@ -122,7 +121,15 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
             }
             std::fs::write(&c, texte(a, "contenu")?).map_err(|e| e.to_string())?;
             if let Some(t) = a.get("mtime").and_then(Value::as_i64) {
-                filetime::set_file_mtime(&c, FileTime::from_unix_time(t, 0))
+                let moment = if t >= 0 {
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64)
+                } else {
+                    std::time::UNIX_EPOCH - std::time::Duration::from_secs(t.unsigned_abs())
+                };
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&c)
+                    .and_then(|f| f.set_modified(moment))
                     .map_err(|e| e.to_string())?;
             }
             Ok(json!({"ecrit":s(&c)}))

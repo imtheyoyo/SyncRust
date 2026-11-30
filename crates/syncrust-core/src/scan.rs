@@ -1,7 +1,6 @@
 //! Parcours d'un dossier : fichiers et sous-dossiers avec taille et date.
 
 use crate::erreur::{Erreur, Result};
-use filetime::FileTime;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::BTreeMap;
 use std::fs;
@@ -68,7 +67,7 @@ fn parcourir(
         if meta.file_type().is_symlink() {
             continue;
         }
-        let mtime = FileTime::from_last_modification_time(&meta).unix_seconds();
+        let mtime = mtime_secondes(&meta);
         let est_dossier = meta.is_dir();
         resultat.insert(
             cle(&relatif),
@@ -93,6 +92,18 @@ pub fn joindre(racine: &Path, relatif: &str) -> std::path::PathBuf {
         p.push(morceau);
     }
     p
+}
+
+/// Date de modification en secondes Unix (négative avant 1970).
+fn mtime_secondes(meta: &std::fs::Metadata) -> i64 {
+    use std::time::UNIX_EPOCH;
+    match meta.modified() {
+        Ok(t) => match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_secs() as i64,
+            Err(e) => -(e.duration().as_secs() as i64),
+        },
+        Err(_) => 0,
+    }
 }
 
 #[cfg(test)]

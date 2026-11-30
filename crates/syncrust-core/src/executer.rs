@@ -5,7 +5,6 @@ use crate::journal::Journal;
 use crate::plan::{Action, Plan};
 use crate::profil::{Mode, Profil};
 use crate::scan::joindre;
-use filetime::FileTime;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -156,7 +155,10 @@ fn copier_fichier(src: &Path, dst: &Path, meta: &fs::Metadata) -> std::io::Resul
     let tmp = dst.with_file_name(nom);
     let resultat = (|| {
         let n = fs::copy(src, &tmp)?;
-        filetime::set_file_mtime(&tmp, FileTime::from_last_modification_time(meta))?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp)?
+            .set_modified(meta.modified()?)?;
         fs::rename(&tmp, dst)?;
         Ok(n)
     })();

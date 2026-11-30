@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 syncrust-core = { path = "../syncrust-core" }
 serde_json.workspace = true
-filetime.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
