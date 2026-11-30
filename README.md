@@ -22,10 +22,24 @@ syncrust init <profil.toml> --gauche <dossier> --droite <dossier> --mode sauvega
 
 Codes de retour : 0 succès, 1 avertissements, 2 erreurs, 3 abandon (garde-fou de suppression).
 
+## Serveur MCP (test et débogage)
+
+`syncrust-mcp.exe --racine <dossier de test>` expose le moteur à un assistant IA via MCP (stdio).
+Toutes les opérations de fichiers sont confinées au dossier racine : rien ne peut sortir de ce dossier.
+Outils : `syncrust_version`, `syncrust_ecrire_fichier`, `syncrust_supprimer`, `syncrust_lister`,
+`syncrust_creer_profil`, `syncrust_plan`, `syncrust_executer`, `syncrust_etat`, `syncrust_lire_journal`.
+
+Exemple de configuration client MCP :
+
+```json
+{"mcpServers":{"syncrust":{"command":"C:\\chemin\\syncrust-mcp.exe","args":["--racine","C:\\chemin\\_tests"]}}}
+```
+
 ## Architecture
 
 - `crates/syncrust-core` : cœur (profil, scan, comparaison, plan, exécution, état, journal), indépendant de toute interface.
 - `crates/syncrust-cli` : ligne de commande.
+- `crates/syncrust-mcp` : serveur MCP pour tester et déboguer les versions.
 - Interface graphique (Tauri 2 + Svelte) prévue en v0.8, séparée du cœur.
 
 ## Compilation

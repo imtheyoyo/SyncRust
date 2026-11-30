@@ -1,0 +1,18 @@
+[package]
+name = "syncrust-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Serveur MCP de SyncRust : pilotage et débogage du moteur par un assistant IA"
+
+[[bin]]
+name = "syncrust-mcp"
+path = "src/main.rs"
+
+[dependencies]
+syncrust-core = { path = "../syncrust-core" }
+serde_json.workspace = true
+filetime.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
