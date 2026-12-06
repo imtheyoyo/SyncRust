@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
-use syncrust_core::{code_retour, executer, lancer, Action, Journal, Mode, Plan, Profil, Rapport};
+use syncrust_core::{code_retour, lancer, Mode, Profil, Rapport};
 use tempfile::TempDir;
 
 const T0: i64 = 1_700_000_000;
@@ -228,6 +228,7 @@ fn d5_noms_reserves_ignores_et_signales() {
 mod liens {
     use super::*;
     use std::os::unix::fs::symlink;
+    use syncrust_core::{executer, Action, Journal, Plan};
 
     fn plan(actions: Vec<Action>) -> Plan {
         Plan {
