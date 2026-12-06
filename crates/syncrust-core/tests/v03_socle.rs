@@ -225,14 +225,20 @@ fn section_reseau_refusee_par_le_bouchon_avec_journal() {
 }
 
 #[test]
-fn compression_refusee_par_le_bouchon_sans_rien_ecrire() {
+fn compression_ecrit_une_archive_par_fichier_et_non_le_fichier() {
+    // Depuis le lot D, la compression n'est plus un bouchon : la destination
+    // reçoit `a.txt.zip` (détails dans `v03_compression.rs`).
     let b = banc();
     ecrire(&b.g, "a.txt", "a", T0);
     let mut p = b.profil(Mode::Sauvegarde);
     p.compression.mode = syncrust_core::ModeCompression::ParFichier;
-    let e = lancer(&p, false, &b.journaux).unwrap_err();
-    assert!(matches!(e, Erreur::Archive(_)));
-    assert!(fs::read_dir(&b.d).unwrap().next().is_none());
+    let r = lancer(&p, false, &b.journaux).unwrap();
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+    let noms: Vec<_> = fs::read_dir(&b.d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(noms, ["a.txt.zip"]);
 }
 
 // ------------------------------------------------------------ accroches
