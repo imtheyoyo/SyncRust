@@ -179,6 +179,10 @@ fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     if !cfg.autoriser_programmes && (p.programme_avant.is_some() || p.programme_apres.is_some()) {
         return Err(REFUS_PROGRAMMES.to_string());
     }
+    // `%PROFILENAME%` vaut le nom : un `%` dans le nom reconstruirait des références.
+    if p.nom.contains('%') {
+        return Err("le nom du profil ne doit pas contenir « % »".to_string());
+    }
     // Le dossier d'état est confiné AVANT toute lecture du compteur : un
     // `dossier_etat` hostile ne doit pas être lu avant d'être vérifié.
     let mut sans_compteur = p.clone();
@@ -213,7 +217,17 @@ fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     let figer = |liste: &[String]| -> Result<Vec<String>, String> {
         liste
             .iter()
-            .map(|t| developper_sans_fuite(t, &ctx, &ctx_sans))
+            .map(|t| {
+                let v = developper_sans_fuite(t, &ctx, &ctx_sans)?;
+                // Figé : aucun `%` restant, sinon le moteur le redévelopperait
+                // avec l'environnement complet (ex. `%P%NOM%P%` avec P = "%").
+                if v.contains('%') {
+                    return Err(
+                        "un filtre du profil contient une variable non développée (%)".to_string(),
+                    );
+                }
+                Ok(v)
+            })
             .collect()
     };
     let inclusions = figer(&p.inclusions)?;

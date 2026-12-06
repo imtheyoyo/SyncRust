@@ -552,3 +552,30 @@ fn filtres_dependant_de_l_environnement_refuses_sans_fuite() {
     assert!(t.path().join("d/a.txt").exists());
     assert!(!t.path().join("d/b.tmp").exists());
 }
+
+#[test]
+fn reconstruction_de_reference_par_pourcent_refusee_sans_fuite() {
+    // `%P%NOM%P%` avec P = "%" se développe en `%NOM%` sans environnement :
+    // le filtre figé ne doit plus contenir de `%`, sinon le moteur le redévelopperait.
+    let t = tempfile::tempdir().unwrap();
+    let mut s = Serveur::demarrer(
+        t.path(),
+        &[],
+        &[("SYNCRUST_TEST_SECRET_F2", "hunter2MOTDEPASSE")],
+        None,
+    );
+    s.ecrire("g/a.txt", "a");
+    let profils = [
+        "nom = \"r\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\nexclusions = [\"%P%SYNCRUST_TEST_SECRET_F2%P%/x\"]\n[variables]\nP = \"%\"\n",
+        "nom = \"r\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\n[versions]\nexclusions = [\"%P%SYNCRUST_TEST_SECRET_F2%P%/x\"]\n[variables]\nP = \"%\"\n",
+        "nom = \"%\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\nexclusions = [\"%PROFILENAME%SYNCRUST_TEST_SECRET_F2%PROFILENAME%/x\"]\n",
+    ];
+    for profil in profils {
+        s.ecrire("p/r.toml", profil);
+        for outil in ["syncrust_plan", "syncrust_executer"] {
+            let m = s.refus(outil, json!({"profil":"p/r.toml"}));
+            assert!(!m.contains("hunter2"), "{outil} : {m}");
+        }
+    }
+    assert!(!t.path().join("p/journaux").exists(), "aucune exécution");
+}

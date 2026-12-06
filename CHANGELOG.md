@@ -13,6 +13,15 @@
 - MCP : outils `syncrust_tester_filtre` et `syncrust_developper`, paramètre `options` ; programmes refusés sauf `--autoriser-programmes` ; profils dépendant des variables d'environnement refusés.
 - Exclusion par défaut `*.SBSECOR` retirée ; version minimale de Rust 1.85.
 
+Limites connues :
+- Pas de garde-fou « exclut tout » pour les expressions régulières (ex. `.`).
+- Un motif contenant `/` est découpé en plusieurs motifs (avertissement au journal seulement) ; un chemin s'écrit avec `\`.
+- Un compteur `%AUTOINC%` illisible ou supprimé repart à la valeur minimale.
+- L'état, le compteur et les journaux sont rangés à côté du profil : ne pas placer le profil dans un dossier synchronisé.
+- Pas de nouvelle vérification d'un fichier entre l'analyse et la copie ou la suppression.
+- Liens symboliques et jonctions : ignorés à l'analyse et refusés à l'écriture (copie des liens prévue en v0.3), ACL NTFS non copiées.
+- Serveur MCP avec `--autoriser-programmes` : les programmes peuvent lire l'environnement du serveur.
+
 ## 0.1.0 (30/11/2026)
 - Fondations : workspace, profil TOML, scan, comparaison, plan sauvegarde/miroir/synchro, simulation, exécution, journal texte, CLI, CI Windows.
 - Serveur MCP `syncrust-mcp` (confiné à un dossier racine de test).

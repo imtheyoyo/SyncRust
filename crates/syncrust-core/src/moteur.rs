@@ -125,11 +125,7 @@ fn preparer_et_executer(
     let profil = &developper_profil_verifie(profil, ctx)?;
     // Les exclusions de versions suivent les mêmes règles que les exclusions :
     // un motif invalide ou qui exclurait tout est une erreur, pas un oubli silencieux.
-    crate::filtre::Filtre::nouveau(
-        crate::profil::TypeFiltre::Dos,
-        &[],
-        &profil.versions.exclusions,
-    )?;
+    crate::scan::valider_exclusions_versions(profil)?;
     // Motifs v0.1 de type chemin (`docs/old`) : signalés dans le journal seulement
     // (pas dans le rapport : ce n'est pas une erreur d'exécution).
     for a in avertissements_barre_oblique(profil) {

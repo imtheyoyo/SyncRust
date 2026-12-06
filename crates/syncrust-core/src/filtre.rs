@@ -113,9 +113,10 @@ impl Motif {
     }
 }
 
-/// Un morceau d'exclusion DOS qui exclurait tout ou presque : uniquement `*`, `?` et `\`.
+/// Un morceau d'exclusion DOS qui exclurait tout : uniquement `*`, `?` et `\`,
+/// sans `\` final (`*\` ou `\*\` n'excluent que des dossiers : permis).
 fn exclut_tout(morceau: &str) -> bool {
-    morceau.chars().all(|c| matches!(c, '*' | '?' | '\\'))
+    morceau.chars().all(|c| matches!(c, '*' | '?' | '\\')) && !morceau.ends_with('\\')
 }
 
 /// Raison d'une erreur de `regex`, sans le motif : `regex::Error::Syntax`
@@ -529,12 +530,13 @@ mod tests {
     #[test]
     fn exclusion_faite_de_etoiles_points_d_interrogation_et_barres_refusee() {
         // Contournements du garde-fou : `\*`, `*\*`, `\**` excluent aussi tout.
-        for motif in ["\\*", "*\\*", "\\**", "*\\", "\\?", "\\", "?\\*\\", "a/\\*"] {
+        for motif in ["\\*", "*\\*", "\\**", "\\?", "a/\\*"] {
             let e = Filtre::nouveau(TypeFiltre::Dos, &[], &[motif.to_string()]);
             assert!(e.is_err(), "{motif} aurait dû être refusé");
         }
         // Un motif qui garde un caractère ordinaire reste permis, et les inclusions aussi.
-        for motif in ["\\*.tmp", "*\\a", "\\temp\\*", "*.x"] {
+        // `*\` et `\*\` n'excluent que des dossiers (fichiers de la racine gardés).
+        for motif in ["\\*.tmp", "*\\a", "\\temp\\*", "*.x", "*\\", "\\*\\"] {
             assert!(
                 Filtre::nouveau(TypeFiltre::Dos, &[], &[motif.to_string()]).is_ok(),
                 "{motif}"
