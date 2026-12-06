@@ -2,6 +2,7 @@
 name = "syncrust-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Cœur de SyncRust : profils, comparaison, plan d'actions, exécution, état, journal"
 
@@ -13,9 +14,29 @@ chrono.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
+# Dépendances de la v0.3 déclarées d'avance (lots C et D) : les lots n'ont plus
+# à toucher aux Cargo.toml.
+zip.workspace = true
+aes-gcm.workspace = true
+argon2.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Memory",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_NetworkManagement_WNet",
+] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_Storage_Vss"] }
+windows-link.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

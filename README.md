@@ -63,7 +63,7 @@ cargo build --release
 cargo test
 ```
 
-Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`). Version minimale de Rust : 1.85.
+Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`). Version minimale de Rust : 1.88.
 
 ## Licence
 

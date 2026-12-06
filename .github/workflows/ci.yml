@@ -6,6 +6,11 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Les exécuteurs GitHub tournent en administrateur (UAC désactivé) : les
+      # tests réservés à l'administrateur exigent l'élévation quand cette
+      # variable est présente, et passent sinon.
+      SYNCRUST_CI_ADMIN: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -16,10 +21,10 @@ jobs:
       - run: cargo build --release --workspace
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: MSRV 1.85
+      - name: MSRV 1.88
         run: |
-          rustup toolchain install 1.85 --profile minimal
-          cargo +1.85 check --workspace --all-targets
+          rustup toolchain install 1.88 --profile minimal
+          cargo +1.88 check --workspace --all-targets
       - uses: actions/upload-artifact@v4
         with:
           name: syncrust-windows-x64
