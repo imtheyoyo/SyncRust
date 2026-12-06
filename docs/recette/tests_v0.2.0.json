@@ -1,5 +1,5 @@
 {
- "intro": "Décompresse le zip de la release v0.2.0, ouvre PowerShell dans ce dossier et lance d'abord R-00 (il définit les petites fonctions F, Profil, Run, Plan, L et Lire utilisées par les autres tests). Chaque test travaille dans son propre sous-dossier de <code>%TEMP%\\recette02</code>. Copie un bloc entier (bouton « Copier ») et colle-le dans PowerShell. Les tests de R-01 à R-32 sont aussi déroulés par MCP. R-34 à R-47 couvrent les corrections de la relecture. Marque chaque test OK ou Échec, note ce qui ne va pas, puis clique sur « Copier le rapport » et colle-le dans la conversation.",
+ "intro": "Décompresse le zip de la release v0.2.0, ouvre PowerShell dans ce dossier et lance d'abord R-00 (il définit les petites fonctions F, Profil, Run, Plan, L et Lire utilisées par les autres tests). Chaque test travaille dans son propre sous-dossier de <code>%TEMP%\\recette02</code>. Copie un bloc entier (bouton « Copier ») et colle-le dans PowerShell. Les tests de R-01 à R-32 sont aussi déroulés par MCP. R-34 à R-49 couvrent les corrections de la relecture. Marque chaque test OK ou Échec, note ce qui ne va pas, puis clique sur « Copier le rapport » et colle-le dans la conversation.",
  "tests": [
   {
    "id": "R-00",
@@ -328,7 +328,7 @@
    "s": "Filtres",
    "t": "Une exclusion qui exclurait tout est refusée",
    "steps": "Profil r46 miroir 'exclusions = [\"**/node_modules\"]'\nF r46\\g\\a.txt \"a\"; F r46\\d\\orphelin.txt \"o\"\nRun r46\nL r46",
-   "att": "Erreur « motif d'exclusion qui exclut tout : « ** » … » (un chemin s'écrit avec \\, ex. \\Projets\\tmp\\) ; code non nul ; orphelin.txt toujours présent dans r46\\d, a.txt non copié."
+   "att": "Erreur « exclusion n°1 : motif d'exclusion qui exclut tout : « ** » … » (un chemin s'écrit avec \\, ex. \\Projets\\tmp\\) ; code non nul ; orphelin.txt toujours présent dans r46\\d, a.txt non copié."
   },
   {
    "id": "R-47",
@@ -336,6 +336,20 @@
    "t": "Un profil qui dépend de l'environnement ou d'une chaîne de variables trop profonde est refusé",
    "steps": "New-Item -ItemType Directory \"$T\\mcp3\\g\" -Force | Out-Null; [IO.File]::WriteAllText(\"$T\\mcp3\\env.toml\", \"nom = `\"env`\"`ngauche = 'g'`ndroite = 'd_%SYNCRUST_SECRET_TEST%'`nmode = `\"sauvegarde`\"`n\")\n$env:SYNCRUST_SECRET_TEST = \"valeur-secrete\"\n$p = @{jsonrpc=\"2.0\";id=1;method=\"tools/call\";params=@{name=\"syncrust_executer\";arguments=@{profil=\"env.toml\";simulation=$false}}} | ConvertTo-Json -Depth 6 -Compress\n$p | .\\syncrust-mcp.exe --racine \"$T\\mcp3\" | ForEach-Object { ($_ | ConvertFrom-Json).result.content[0].text }\nRemove-Item Env:SYNCRUST_SECRET_TEST\nTest-Path \"$T\\mcp3\\d_valeur-secrete\"",
    "att": "Message « variables d'environnement interdites dans un profil MCP » sans la valeur secrète ; le dossier d_valeur-secrete n'existe pas (False). Une chaîne de 11 variables imbriquées menant à %X% = ..\\dehors est aussi refusée (couvert par les tests automatiques)."
+  },
+  {
+   "id": "R-48",
+   "s": "Serveur MCP",
+   "t": "Un filtre qui dépend de l'environnement est refusé, sans fuite dans l'erreur ni le journal",
+   "steps": "New-Item -ItemType Directory \"$T\\mcp4\\g\" -Force | Out-Null; [IO.File]::WriteAllText(\"$T\\mcp4\\f.toml\", \"nom = `\"f`\"`ngauche = 'g'`ndroite = 'd'`nmode = `\"sauvegarde`\"`ntype_filtre = `\"regex`\"`nexclusions = ['%SYNCRUST_SECRET_TEST%(']`n\")\n$env:SYNCRUST_SECRET_TEST = \"valeur-secrete\"\n$p = @{jsonrpc=\"2.0\";id=1;method=\"tools/call\";params=@{name=\"syncrust_plan\";arguments=@{profil=\"f.toml\"}}} | ConvertTo-Json -Depth 6 -Compress\n$p | .\\syncrust-mcp.exe --racine \"$T\\mcp4\" | ForEach-Object { ($_ | ConvertFrom-Json).result.content[0].text }\nRemove-Item Env:SYNCRUST_SECRET_TEST\nTest-Path \"$T\\mcp4\\journaux\"",
+   "att": "Message « variables d'environnement interdites dans un profil MCP » sans la valeur secrète ; aucun dossier journaux créé (False)."
+  },
+  {
+   "id": "R-49",
+   "s": "Filtres",
+   "t": "Un motif v0.1 de type chemin avec « / » est signalé dans le journal",
+   "steps": "Profil r49 sauvegarde 'exclusions = [\"docs/old\", \"*.tmp\"]'\nF r49\\g\\a.txt \"a\"\nRun r49\nL r49",
+   "att": "Le journal contient une ligne « motif « docs/old » contenant « / » : interprété comme plusieurs motifs ; un chemin s'écrit avec « \\ » », aucune ligne pour « *.tmp » ; code de retour 0."
   }
  ]
 }
