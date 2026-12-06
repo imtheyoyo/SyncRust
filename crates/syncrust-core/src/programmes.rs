@@ -62,9 +62,13 @@ pub fn lancer_programme_avec_env(
     attendre_fin(&mut enfant, p.delai_max_s, journal)
 }
 
-/// Variable d'environnement du mot de passe maître du coffre : jamais transmise
-/// aux programmes lancés.
-const VARIABLE_MOT_DE_PASSE_MAITRE: &str = "SYNCRUST_MOT_DE_PASSE";
+/// Variables d'environnement du mot de passe maître du coffre : jamais
+/// transmises aux programmes lancés. `SYNCRUST_MOT_DE_PASSE` est l'ancien nom
+/// prévu au plan, retiré aussi par prudence.
+const VARIABLES_MOT_DE_PASSE_MAITRE: [&str; 2] = [
+    crate::secrets::VARIABLE_MOT_DE_PASSE_MAITRE,
+    "SYNCRUST_MOT_DE_PASSE",
+];
 
 /// Le nom de la commande (après le dernier `\` ou `/`, sans casse) est-il
 /// `cmd` ou `cmd.exe` ? Ces interpréteurs n'utilisent pas les règles de
@@ -100,9 +104,11 @@ fn preparer_commande(p: &Programme, env: &BTreeMap<String, String>) -> Command {
     }
     #[cfg(not(windows))]
     cmd.args(&p.arguments);
-    cmd.envs(env)
-        .env_remove(VARIABLE_MOT_DE_PASSE_MAITRE)
-        .stdin(Stdio::null())
+    cmd.envs(env);
+    for variable in VARIABLES_MOT_DE_PASSE_MAITRE {
+        cmd.env_remove(variable);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     cmd
@@ -341,13 +347,19 @@ mod tests {
     #[test]
     fn mot_de_passe_maitre_retire_de_l_environnement() {
         let mut env = BTreeMap::new();
-        env.insert(VARIABLE_MOT_DE_PASSE_MAITRE.to_string(), "x".to_string());
+        for nom in VARIABLES_MOT_DE_PASSE_MAITRE {
+            env.insert(nom.to_string(), "x".to_string());
+        }
         env.insert("AUTRE".to_string(), "y".to_string());
         let cmd = preparer_commande(&sortir_avec(0), &env);
         let envs: Vec<_> = cmd.get_envs().collect();
-        assert!(envs
-            .iter()
-            .any(|(k, v)| *k == VARIABLE_MOT_DE_PASSE_MAITRE && v.is_none()));
+        for nom in VARIABLES_MOT_DE_PASSE_MAITRE {
+            assert!(envs.iter().any(|(k, v)| *k == nom && v.is_none()), "{nom}");
+        }
+        assert_eq!(
+            VARIABLES_MOT_DE_PASSE_MAITRE[0],
+            "SYNCRUST_MOT_DE_PASSE_MAITRE"
+        );
         assert!(envs.iter().any(|(k, v)| *k == "AUTRE" && v.is_some()));
     }
 
