@@ -2,6 +2,10 @@
 //!
 //! La chaîne comparée est le chemin relatif préfixé de `\`, avec `\` comme
 //! séparateur ; un dossier se termine par `\` (`\Sous\`, `\Sous\f.txt`).
+//!
+//! Compatibilité v0.1 : un motif DOS qui ne contient aucun `\` (ex. `Archives`,
+//! `Thumbs.db`, `*.tmp`) est aussi comparé au NOM SEUL de l'élément (dernier
+//! composant du chemin), fichier ou dossier.
 
 use crate::erreur::{Erreur, Result};
 use crate::profil::{Profil, TypeFiltre};
@@ -23,7 +27,11 @@ enum Jeton {
 /// Motif prêt à être comparé.
 #[derive(Debug, Clone)]
 enum Motif {
-    Dos(Vec<Jeton>),
+    Dos {
+        jetons: Vec<Jeton>,
+        /// Vrai si le motif ne contient aucun `\` : il est aussi comparé au nom seul.
+        nom_seul: bool,
+    },
     Regex(Regex),
 }
 
@@ -85,9 +93,13 @@ fn correspond_dos(jetons: &[Jeton], texte: &[char]) -> bool {
 }
 
 impl Motif {
-    fn correspond(&self, texte: &str, texte_minuscule: &[char]) -> bool {
+    /// `nom_minuscule` : dernier composant du chemin, en minuscules.
+    fn correspond(&self, texte: &str, texte_minuscule: &[char], nom_minuscule: &[char]) -> bool {
         match self {
-            Motif::Dos(jetons) => correspond_dos(jetons, texte_minuscule),
+            Motif::Dos { jetons, nom_seul } => {
+                correspond_dos(jetons, texte_minuscule)
+                    || (*nom_seul && correspond_dos(jetons, nom_minuscule))
+            }
             Motif::Regex(r) => r.is_match(texte),
         }
     }
@@ -100,7 +112,10 @@ fn compiler_liste(type_filtre: TypeFiltre, entrees: &[String]) -> Result<Vec<Mot
             // Une entrée DOS peut contenir plusieurs motifs séparés par `/`.
             TypeFiltre::Dos => {
                 for m in entree.split('/').filter(|m| !m.is_empty()) {
-                    motifs.push(Motif::Dos(compiler_dos(m)));
+                    motifs.push(Motif::Dos {
+                        jetons: compiler_dos(m),
+                        nom_seul: !m.contains('\\'),
+                    });
                 }
             }
             // Une expression régulière est prise telle quelle (un `/` y reste littéral).
@@ -165,7 +180,18 @@ impl Filtre {
             chaine.push('\\');
         }
         let minuscules: Vec<char> = chaine.chars().map(minuscule).collect();
-        let correspond = |liste: &[Motif]| liste.iter().any(|m| m.correspond(&chaine, &minuscules));
+        let nom_minuscules: Vec<char> = chemin_relatif
+            .rsplit('/')
+            .next()
+            .unwrap_or(chemin_relatif)
+            .chars()
+            .map(minuscule)
+            .collect();
+        let correspond = |liste: &[Motif]| {
+            liste
+                .iter()
+                .any(|m| m.correspond(&chaine, &minuscules, &nom_minuscules))
+        };
         if !self.inclusions.is_empty() && !correspond(&self.inclusions) {
             return false;
         }
@@ -254,9 +280,31 @@ mod tests {
     }
 
     #[test]
-    fn dos_motif_sans_separateur_initial_ne_correspond_jamais() {
+    fn dos_motif_avec_separateur_sans_separateur_initial_ne_correspond_jamais() {
+        // Contient un `\` : règle du chemin complet seulement, jamais le nom.
         assert!(!excl("temp\\*.txt", "temp/a.txt", false));
         assert!(!excl("temp\\*.txt", "x/temp/a.txt", false));
+        assert!(!excl("temp\\*.txt", "a.txt", false));
+    }
+
+    #[test]
+    fn dos_motif_sans_separateur_compare_aussi_le_nom_seul() {
+        // Dossier comme fichier, à n'importe quelle profondeur, sans tenir compte de la casse.
+        assert!(excl("Archives", "x/Archives", true));
+        assert!(excl("Archives", "archives", true));
+        assert!(excl("Thumbs.db", "a/b/THUMBS.DB", false));
+        assert!(excl("desktop.ini", "desktop.ini", false));
+        assert!(excl("*.tmp", "x.tmp", true));
+        assert!(excl("*.tmp", "a/b.tmp", false));
+        // Correspondance du nom entier, pas d'un morceau.
+        assert!(!excl("Archives", "x/Archives2", true));
+        assert!(!excl("Archives", "x/MesArchives", true));
+        assert!(!excl("Archives", "Archives/a.txt", false));
+        // Un motif avec `\` garde la règle du chemin complet.
+        assert!(!excl("\\Archives", "x/Archives", true));
+        assert!(!excl("Archives\\", "x/Archives", true));
+        // `/` reste un séparateur de motifs.
+        assert!(excl("Thumbs.db/Archives", "z/Archives", true));
     }
 
     #[test]

@@ -37,7 +37,7 @@ Toutes les nouvelles options ont une valeur par défaut : un profil v0.1 se lit 
 |---|---|---|
 | `type_filtre` | `dos` | `dos` (jokers) ou `regex` |
 | `inclusions` | vide (= tout) | motifs d'inclusion |
-| `exclusions` | `*.db-shm`, `*.db-wal`, `*.SBSECOR` | motifs d'exclusion (l'exclusion l'emporte) |
+| `exclusions` | `*.db-shm`, `*.db-wal` | motifs d'exclusion (l'exclusion l'emporte) |
 | `taille_min`, `taille_max` | 0 (désactivé) | octets |
 | `variables` | vide | variables utilisateur `%NOM%` |
 | `[autoinc]` | inactif, 1 à 2 147 483 646 | compteur `%AUTOINC%` |
@@ -54,7 +54,7 @@ Toutes les nouvelles options ont une valeur par défaut : un profil v0.1 se lit 
 - Regex : recherche non ancrée, insensible à la casse.
 - Plusieurs motifs dans une entrée séparés par `/` (après développement des variables).
 - Algorithme, du haut vers le bas : si `inclusions` n'est pas vide et que l'élément ne correspond à aucune ⇒ écarté (un dossier écarté n'est pas parcouru) ; sinon s'il correspond à une exclusion ⇒ écarté ; sinon retenu.
-- Compatibilité v0.1 : un motif sans `\` (ex. `*.db-wal`) reste valable car `*` traverse les dossiers.
+- Règle du nom (compatibilité v0.1) : un motif DOS qui ne contient aucun `\` (ex. `Archives`, `Thumbs.db`, `desktop.ini`, `*.tmp`) est aussi comparé au NOM SEUL de l'élément (dernier composant du chemin), fichier comme dossier ; `Archives` exclut donc tout dossier ou fichier nommé ainsi, à toute profondeur. Un motif contenant un `\` garde la règle du chemin complet (`temp\*.txt` ne correspond jamais, il faut `\temp\*.txt` ou `*\temp\*.txt`). Le `/` reste un séparateur de motifs.
 
 ### Décisions (`plan.rs`)
 Sauvegarde et miroir : `deux_cotes` (défaut `gauche_ecrase`), `seulement_gauche` (défaut `copier`), `seulement_droite` (défaut `rien` en sauvegarde, `supprimer` en miroir), `delai_suppression_jours`. Synchro : `conflit` (défaut `signaler`). Options communes : `ne_pas_remplacer_par_vide`, `methode_lente` (hachage si taille et date égales).

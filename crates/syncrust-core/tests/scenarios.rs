@@ -335,10 +335,8 @@ fn exclusions_et_journal() {
     let b = banc();
     ecrire(&b.g, "a.txt", "a", T0);
     ecrire(&b.g, "base.db-wal", "w", T0);
-    ecrire(&b.g, "x.SBSECOR", "s", T0);
     let r = b.lancer(Mode::Sauvegarde);
     assert!(!b.d.join("base.db-wal").exists());
-    assert!(!b.d.join("x.SBSECOR").exists());
     let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains("Début") && journal.contains("Fin"));
     assert!(journal.contains("Profil : essai") && journal.contains("Mode : sauvegarde"));

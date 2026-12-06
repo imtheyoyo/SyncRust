@@ -231,8 +231,28 @@ fn profil_v01_avec_exclusions_par_defaut() {
     ecrire(&b.g, "a.txt", "a");
     ecrire(&b.g, "Sous/base.db-wal", "w");
     ecrire(&b.g, "Sous/base.db-shm", "w");
-    ecrire(&b.g, "x.SBSECOR", "w");
+    ecrire(&b.g, "x.sbsecor", "w");
     let p = b.profil(Mode::Sauvegarde);
     b.lancer(&p, false);
-    assert_eq!(arbre(&b.d), vec!["Sous", "a.txt"]);
+    assert_eq!(arbre(&b.d), vec!["Sous", "a.txt", "x.sbsecor"]);
+}
+
+#[test]
+fn miroir_exclusion_par_nom_seul_epargne_le_dossier_de_droite() {
+    // Profil v0.1 : `exclusions = ["Archives"]` doit toujours exclure le dossier.
+    let b = banc();
+    ecrire(&b.g, "a.txt", "a");
+    ecrire(&b.d, "Archives/precieux.txt", "precieux");
+    ecrire(&b.d, "orphelin.txt", "o");
+    let mut p = b.profil(Mode::Miroir);
+    p.exclusions = vec!["Archives".to_string()];
+    let r = b.lancer(&p, false);
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+    assert_eq!(
+        fs::read_to_string(b.d.join("Archives/precieux.txt")).unwrap(),
+        "precieux"
+    );
+    // Seul l'orphelin non exclu est supprimé.
+    assert!(!b.d.join("orphelin.txt").exists());
+    assert_eq!(r.suppressions, 1);
 }

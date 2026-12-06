@@ -38,7 +38,6 @@ fn defaut_exclusions() -> Vec<String> {
     vec![
         "*.db-shm".to_string(),
         "*.db-wal".to_string(),
-        "*.SBSECOR".to_string(),
     ]
 }
 fn defaut_garde() -> u32 {
@@ -420,7 +419,7 @@ mod tests {
         assert_eq!(p.tolerance_s, 2);
         assert!(p.tolerance_heure);
         assert_eq!(p.garde_suppression_pct, 100);
-        assert_eq!(p.exclusions.len(), 3);
+        assert_eq!(p.exclusions, vec!["*.db-shm", "*.db-wal"]);
         assert_eq!(p.mode, Mode::Miroir);
         assert!(p.dossier_etat.is_none());
         assert_eq!(p.type_filtre, TypeFiltre::Dos);

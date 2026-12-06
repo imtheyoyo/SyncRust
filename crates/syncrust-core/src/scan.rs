@@ -188,8 +188,8 @@ mod tests {
         fs::create_dir_all(d.path().join("Sous/Plus")).unwrap();
         fs::write(d.path().join("Sous/Plus/Fichier.TXT"), b"abc").unwrap();
         fs::write(d.path().join("base.db-wal"), b"x").unwrap();
-        fs::write(d.path().join("a.SBSECOR"), b"x").unwrap();
-        let r = scan(d.path(), &filtre(&["*.db-shm", "*.db-wal", "*.sbsecor"]));
+        fs::write(d.path().join("a.TMP"), b"x").unwrap();
+        let r = scan(d.path(), &filtre(&["*.db-shm", "*.db-wal", "*.tmp"]));
         let cles: Vec<_> = r.keys().cloned().collect();
         assert_eq!(cles, vec!["sous", "sous/plus", "sous/plus/fichier.txt"]);
         let f = &r["sous/plus/fichier.txt"];
