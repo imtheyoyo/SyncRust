@@ -71,6 +71,8 @@ mod tests {
             est_dossier: false,
             taille,
             mtime,
+            attributs: 0,
+            lecture_seule: false,
         }
     }
 

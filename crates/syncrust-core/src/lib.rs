@@ -8,17 +8,20 @@ pub mod comparaison;
 pub mod erreur;
 pub mod etat;
 pub mod executer;
+pub mod filtre;
 pub mod garde;
 pub mod journal;
 pub mod moteur;
 pub mod plan;
 pub mod profil;
 pub mod scan;
+pub mod variables;
 
 pub use comparaison::{comparer, EtatComparaison, Tolerance};
 pub use erreur::{Erreur, Result};
 pub use etat::{Etat, FichierVu};
 pub use executer::{code_retour, executer, Rapport};
+pub use filtre::{filtrer_tailles, Filtre};
 pub use garde::{verifier, Abandon};
 pub use journal::Journal;
 pub use moteur::{lancer, lancer_avec};
@@ -28,4 +31,7 @@ pub use profil::{
     Garde, Mode, Profil, Programme, QuandApres, QuandVersionner, ResolutionConflit, TypeFiltre,
     Versions,
 };
-pub use scan::{scanner, Entree};
+pub use scan::{ignorer_selon_attributs, scanner, scanner_profil, Entree};
+pub use variables::{
+    autoinc_courant, autoinc_incrementer, developper, developper_profil, Contexte,
+};

@@ -242,6 +242,8 @@ mod tests {
                 est_dossier: false,
                 taille,
                 mtime,
+                attributs: 0,
+                lecture_seule: false,
             },
         )
     }
@@ -253,6 +255,8 @@ mod tests {
                 est_dossier: true,
                 taille: 0,
                 mtime: 0,
+                attributs: 0,
+                lecture_seule: false,
             },
         )
     }

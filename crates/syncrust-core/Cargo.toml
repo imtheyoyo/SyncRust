@@ -9,7 +9,8 @@ description = "Cœur de SyncRust : profils, comparaison, plan d'actions, exécut
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
-globset.workspace = true
+chrono.workspace = true
+regex.workspace = true
 filetime.workspace = true
 thiserror.workspace = true
 
