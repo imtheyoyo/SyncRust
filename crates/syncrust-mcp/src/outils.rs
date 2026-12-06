@@ -158,8 +158,11 @@ fn resoudre_champ(racine: &Path, champ: &str, valeur_developpee: &Path) -> Resul
 /// refuse un texte qui se développe différemment avec et sans l'environnement
 /// de la machine (variables d'environnement, THISPATH, THISDRIVE).
 fn developper_sans_fuite(texte: &str, avec: &Contexte, sans: &Contexte) -> Result<String, String> {
-    let a = developper_verifie(texte, avec).map_err(|e| e.to_string())?;
+    // Sans environnement d'abord : son erreur ne dépend pas de l'environnement.
+    // Toute erreur avec environnement devient un refus générique, sinon le seuil
+    // « trop long » révélerait la longueur d'une variable du serveur.
     let b = developper_verifie(texte, sans).map_err(|e| e.to_string())?;
+    let a = developper_verifie(texte, avec).map_err(|_| REFUS_ENVIRONNEMENT.to_string())?;
     if a != b {
         return Err(REFUS_ENVIRONNEMENT.to_string());
     }

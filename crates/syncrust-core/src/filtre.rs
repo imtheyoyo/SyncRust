@@ -9,7 +9,8 @@
 //!
 //! Une entrée DOS est découpée en motifs sur `/`. Un motif d'EXCLUSION composé
 //! uniquement de `*`, `?` et `\` (ex. `**` issu de `**/node_modules`, ou `\*`,
-//! `*\*`) exclurait tout ou presque : il est refusé à la construction du filtre.
+//! `*\*`) exclurait tout ou presque : il est refusé à la construction du filtre,
+//! sauf s'il finit par `\` (`*\`, `\*\` : seulement des dossiers, permis).
 //!
 //! Les messages d'erreur ne reproduisent jamais un motif développé (il peut
 //! contenir la valeur d'une variable d'environnement) : ils donnent la position

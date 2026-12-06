@@ -30,3 +30,24 @@ fn plan_refuse_un_developpement_trop_profond_comme_le_lancement() {
     let erreur = String::from_utf8_lossy(&sortie.stderr);
     assert!(erreur.contains("trop profond"), "{erreur}");
 }
+
+#[test]
+fn plan_refuse_une_exclusion_de_versions_qui_exclut_tout() {
+    let t = tempfile::tempdir().unwrap();
+    fs::create_dir_all(t.path().join("g")).unwrap();
+    let profil = t.path().join("p.toml");
+    fs::write(
+        &profil,
+        "nom = \"p\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\n[versions]\ndroite = true\nexclusions = [\"**\"]\n",
+    )
+    .unwrap();
+    let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))
+        .arg("plan")
+        .arg(&profil)
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert_eq!(sortie.status.code(), Some(2));
+    let erreur = String::from_utf8_lossy(&sortie.stderr);
+    assert!(erreur.contains("exclusion de versions"), "{erreur}");
+}

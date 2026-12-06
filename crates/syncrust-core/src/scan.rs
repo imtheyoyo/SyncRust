@@ -169,8 +169,6 @@ pub fn scanner_profil(
     Ok((gauche, droite))
 }
 
-/// Comme [`scanner_profil`], et renvoie aussi les avertissements « élément au
-/// nom réservé ignoré » (voir [`scanner_avec_reserves`]).
 /// Les exclusions de versions suivent les mêmes règles que les exclusions :
 /// un motif invalide ou qui exclurait tout est une erreur (vérifié aussi par
 /// `plan`, qui passe par le scan du profil).
@@ -189,6 +187,8 @@ pub fn valider_exclusions_versions(profil: &Profil) -> Result<()> {
     })
 }
 
+/// Comme [`scanner_profil`], et renvoie aussi les avertissements « élément au
+/// nom réservé ignoré » (voir [`scanner_avec_reserves`]).
 pub fn scanner_profil_avec_avertissements(
     profil: &Profil,
 ) -> Result<(CarteEntrees, CarteEntrees, Vec<String>)> {

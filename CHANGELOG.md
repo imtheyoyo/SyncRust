@@ -20,6 +20,7 @@ Limites connues :
 - L'état, le compteur et les journaux sont rangés à côté du profil : ne pas placer le profil dans un dossier synchronisé.
 - Pas de nouvelle vérification d'un fichier entre l'analyse et la copie ou la suppression.
 - Liens symboliques et jonctions : ignorés à l'analyse et refusés à l'écriture (copie des liens prévue en v0.3), ACL NTFS non copiées.
+- Serveur MCP : un filtre contenant un « % » littéral (ex. `50%.txt`) est refusé.
 - Serveur MCP avec `--autoriser-programmes` : les programmes peuvent lire l'environnement du serveur.
 
 ## 0.1.0 (30/11/2026)

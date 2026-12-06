@@ -579,3 +579,34 @@ fn reconstruction_de_reference_par_pourcent_refusee_sans_fuite() {
     }
     assert!(!t.path().join("p/journaux").exists(), "aucune exécution");
 }
+
+#[test]
+fn longueur_d_une_variable_d_environnement_non_revelee() {
+    // Autour du seuil de longueur, les réponses ne doivent pas dépendre de la
+    // valeur de la variable d'environnement (sinon une dichotomie en donnerait
+    // la longueur) : deux serveurs avec des valeurs de longueurs différentes
+    // doivent répondre exactement la même chose.
+    let reponses = |valeur: &str| -> Vec<String> {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = Serveur::demarrer(t.path(), &[], &[("SYNCRUST_TEST_SECRET_F3", valeur)], None);
+        s.ecrire("g/a.txt", "a");
+        let mut v = Vec::new();
+        for n in (32_700..32_780).step_by(2) {
+            let motif = format!("{}%SYNCRUST_TEST_SECRET_F3%%DAY%", "a".repeat(n));
+            s.ecrire(
+                "p/o.toml",
+                &format!(
+                    "nom = \"o\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\nexclusions = [\"{motif}\"]\n"
+                ),
+            );
+            let m = s.refus("syncrust_plan", json!({"profil":"p/o.toml"}));
+            assert!(!m.contains("hunter2"), "{m}");
+            v.push(m);
+        }
+        v
+    };
+    assert_eq!(
+        reponses("hunter2"),
+        reponses("hunter2-une-valeur-bien-plus-longue")
+    );
+}
