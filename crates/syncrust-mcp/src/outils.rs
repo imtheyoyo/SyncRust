@@ -2,7 +2,10 @@
 
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
-use syncrust_core::{code_retour, lancer_avec, planifier, scanner, Action, Etat, Mode, Profil};
+use syncrust_core::{
+    code_retour, developper, developper_profil, lancer_avec, planifier, scanner, scanner_profil,
+    Action, Attributs, Contexte, Etat, Filtre, Mode, Profil, TypeFiltre,
+};
 
 /// Résout `p` (relatif à la racine ou absolu) et refuse tout ce qui sort de la racine.
 pub fn resoudre(racine: &Path, p: &str) -> Result<PathBuf, String> {
@@ -89,6 +92,16 @@ pub fn liste() -> Value {
         o("syncrust_executer", "Exécute un profil (simulation par défaut). Renvoie rapport, code de retour et journal.",
           json!({"profil":{"type":"string"},"simulation":{"type":"boolean"},"verbeux":{"type":"boolean"}}),
           json!(["profil"])),
+        o("syncrust_tester_filtre",
+          "Teste un filtre (inclusions, exclusions) sur une liste de chemins relatifs, sans toucher au disque. Renvoie {chemin, retenu} pour chacun.",
+          json!({"type_filtre":{"type":"string","enum":["dos","regex"]},
+                 "inclusions":{"type":"array","items":{"type":"string"}},
+                 "exclusions":{"type":"array","items":{"type":"string"}},
+                 "chemins":{"type":"array","items":{"type":"object","properties":{"chemin":{"type":"string","description":"Chemin relatif avec / (ex. Sous/f.txt)"},"dossier":{"type":"boolean"}},"required":["chemin"]}}}),
+          json!(["chemins"])),
+        o("syncrust_developper",
+          "Développe les variables %NOM% d'un texte (variables d'environnement, du profil si `profil` est fourni, puis internes : date, heure, AUTOINC...).",
+          json!({"texte":{"type":"string"},"profil":{"type":"string"}}), json!(["texte"])),
         o("syncrust_etat", "Affiche l'état de base (synchro) d'un profil.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
         o("syncrust_lire_journal", "Lit un journal texte (ou liste ceux du dossier si `chemin` est un dossier).",
@@ -97,7 +110,12 @@ pub fn liste() -> Value {
 }
 
 fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
-    let m = scanner(dossier, &[]).map_err(|e| e.to_string())?;
+    // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé.
+    let regles = Attributs {
+        ignorer_temporaires: false,
+        ..Attributs::default()
+    };
+    let m = scanner(dossier, &Filtre::aucun(), &regles).map_err(|e| e.to_string())?;
     Ok(m.values()
         .map(|e| json!({"chemin":e.chemin_relatif,"dossier":e.est_dossier,"taille":e.taille,"mtime":e.mtime}))
         .collect())
@@ -106,9 +124,10 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
 fn charger(racine: &Path, a: &Value) -> Result<(Profil, PathBuf), String> {
     let chemin = resoudre(racine, texte(a, "profil")?)?;
     let p = Profil::charger(&chemin).map_err(|e| e.to_string())?;
-    // Les dossiers du profil doivent aussi rester dans la racine.
-    resoudre(racine, &s(&p.gauche))?;
-    resoudre(racine, &s(&p.droite))?;
+    // Les dossiers du profil (variables développées) doivent aussi rester dans la racine.
+    let dev = developper_profil(&p, &Contexte::depuis_profil(&p));
+    resoudre(racine, &s(&dev.gauche))?;
+    resoudre(racine, &s(&dev.droite))?;
     Ok((p, chemin))
 }
 
@@ -188,8 +207,8 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
         }
         "syncrust_plan" => {
             let (p, _) = charger(racine, a)?;
-            let g = scanner(&p.gauche, &p.exclusions).map_err(|e| e.to_string())?;
-            let d = scanner(&p.droite, &p.exclusions).map_err(|e| e.to_string())?;
+            let p = developper_profil(&p, &Contexte::depuis_profil(&p));
+            let (g, d) = scanner_profil(&p).map_err(|e| e.to_string())?;
             let base = Etat::charger(&p).map_err(|e| e.to_string())?;
             let plan = planifier(&p, &g, &d, base.as_ref());
             let actions: Vec<Value> = plan
@@ -225,6 +244,57 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
                 .as_ref()
                 .and_then(|j| std::fs::read_to_string(j).ok());
             Ok(json!({"code_retour":code_retour(&r),"rapport":r,"journal":journal}))
+        }
+        "syncrust_tester_filtre" => {
+            let type_filtre = match a.get("type_filtre").and_then(Value::as_str) {
+                None | Some("dos") => TypeFiltre::Dos,
+                Some("regex") => TypeFiltre::Regex,
+                Some(_) => return Err("type_filtre attendu : dos ou regex".into()),
+            };
+            let liste = |cle: &str| -> Vec<String> {
+                a.get(cle)
+                    .and_then(Value::as_array)
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let filtre = Filtre::nouveau(type_filtre, &liste("inclusions"), &liste("exclusions"))
+                .map_err(|e| e.to_string())?;
+            let chemins = a
+                .get("chemins")
+                .and_then(Value::as_array)
+                .ok_or("paramètre « chemins » manquant")?;
+            let mut resultat = Vec::new();
+            for c in chemins {
+                let chemin = c
+                    .get("chemin")
+                    .and_then(Value::as_str)
+                    .ok_or("chaque élément de « chemins » doit avoir un « chemin »")?;
+                let dossier = c.get("dossier").and_then(Value::as_bool).unwrap_or(false);
+                resultat.push(
+                    json!({"chemin":chemin,"dossier":dossier,"retenu":filtre.retenir(chemin, dossier)}),
+                );
+            }
+            Ok(json!(resultat))
+        }
+        "syncrust_developper" => {
+            let t = texte(a, "texte")?;
+            let ctx = match a.get("profil").and_then(Value::as_str) {
+                Some(_) => {
+                    let (p, _) = charger(racine, a)?;
+                    Contexte::depuis_profil(&p)
+                }
+                None => Contexte::depuis_profil(&Profil::nouveau(
+                    "",
+                    PathBuf::new(),
+                    PathBuf::new(),
+                    Mode::Sauvegarde,
+                )),
+            };
+            Ok(json!({"texte":developper(t, &ctx)}))
         }
         "syncrust_etat" => {
             let (p, _) = charger(racine, a)?;

@@ -1,10 +1,23 @@
 //! Parcours d'un dossier : fichiers et sous-dossiers avec taille et date.
 
 use crate::erreur::{Erreur, Result};
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use crate::filtre::{filtrer_tailles, Filtre};
+use crate::profil::{Attributs, Profil};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+/// Attribut Windows : fichier ou dossier caché.
+pub const ATTRIBUT_CACHE: u32 = 0x2;
+/// Attribut Windows : fichier ou dossier système.
+pub const ATTRIBUT_SYSTEME: u32 = 0x4;
+/// Attribut Windows : fichier temporaire.
+pub const ATTRIBUT_TEMPORAIRE: u32 = 0x100;
+
+/// Dossier de versions, toujours ignoré par le scan (insensible à la casse).
+const DOSSIER_VERSIONS: &str = "$SRV$";
+/// Suffixe des fichiers de copie en cours, toujours ignorés par le scan.
+const SUFFIXE_TEMPORAIRE: &str = ".syncrust.tmp";
 
 /// Un élément (fichier ou dossier) trouvé lors du scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +29,10 @@ pub struct Entree {
     pub taille: u64,
     /// Date de modification en secondes depuis l'époque Unix.
     pub mtime: i64,
+    /// Attributs Windows bruts (0 sur les autres systèmes).
+    pub attributs: u32,
+    /// Vrai si l'élément est en lecture seule.
+    pub lecture_seule: bool,
 }
 
 /// Clé de correspondance (insensible à la casse) d'un chemin relatif.
@@ -23,63 +40,108 @@ pub fn cle(chemin_relatif: &str) -> String {
     chemin_relatif.to_lowercase()
 }
 
-/// Construit l'ensemble des motifs d'exclusion (insensibles à la casse).
-pub fn construire_exclusions(motifs: &[String]) -> Result<GlobSet> {
-    let mut b = GlobSetBuilder::new();
-    for m in motifs {
-        b.add(GlobBuilder::new(m).case_insensitive(true).build()?);
+/// Décision pure : vrai si les règles `Attributs` écartent un élément portant
+/// ces attributs Windows. Les dossiers écartés ne sont pas parcourus.
+pub fn ignorer_selon_attributs(attributs: u32, est_dossier: bool, regles: &Attributs) -> bool {
+    if est_dossier {
+        (regles.ignorer_dossiers_caches && attributs & ATTRIBUT_CACHE != 0)
+            || (regles.ignorer_dossiers_systeme && attributs & ATTRIBUT_SYSTEME != 0)
+    } else {
+        (regles.ignorer_temporaires && attributs & ATTRIBUT_TEMPORAIRE != 0)
+            || (regles.ignorer_systeme && attributs & ATTRIBUT_SYSTEME != 0)
     }
-    Ok(b.build()?)
+}
+
+/// Attributs Windows bruts d'un élément (0 hors Windows).
+#[cfg(windows)]
+fn attributs_bruts(meta: &fs::Metadata) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes()
+}
+
+#[cfg(not(windows))]
+fn attributs_bruts(_meta: &fs::Metadata) -> u32 {
+    0
 }
 
 /// Scanne `racine` et renvoie les éléments indexés par chemin relatif en minuscules.
-/// Une racine inexistante donne un résultat vide. Les liens symboliques sont ignorés.
-pub fn scanner(racine: &Path, exclusions: &[String]) -> Result<BTreeMap<String, Entree>> {
-    let ensemble = construire_exclusions(exclusions)?;
+/// Le filtre et les règles d'attributs s'appliquent pendant le parcours : un
+/// dossier écarté n'est pas parcouru. Les dossiers `$SRV$` et les fichiers
+/// `*.syncrust.tmp` sont toujours ignorés. Une racine inexistante donne un
+/// résultat vide. Les liens symboliques sont ignorés.
+pub fn scanner(
+    racine: &Path,
+    filtre: &Filtre,
+    attributs: &Attributs,
+) -> Result<BTreeMap<String, Entree>> {
     let mut resultat = BTreeMap::new();
     if racine.is_dir() {
-        parcourir(racine, "", &ensemble, &mut resultat)?;
+        parcourir(racine, "", filtre, attributs, &mut resultat)?;
     }
     Ok(resultat)
+}
+
+/// Scanne les deux côtés d'un profil (variables déjà développées) avec son
+/// filtre et ses règles d'attributs, puis applique les bornes de taille.
+pub fn scanner_profil(
+    profil: &Profil,
+) -> Result<(BTreeMap<String, Entree>, BTreeMap<String, Entree>)> {
+    let filtre = Filtre::depuis_profil(profil)?;
+    let mut gauche = scanner(&profil.gauche, &filtre, &profil.attributs)?;
+    let mut droite = scanner(&profil.droite, &filtre, &profil.attributs)?;
+    filtrer_tailles(profil, &mut gauche, &mut droite);
+    Ok((gauche, droite))
 }
 
 fn parcourir(
     dossier: &Path,
     prefixe: &str,
-    exclusions: &GlobSet,
+    filtre: &Filtre,
+    attributs: &Attributs,
     resultat: &mut BTreeMap<String, Entree>,
 ) -> Result<()> {
     let lecture = fs::read_dir(dossier).map_err(|e| Erreur::io(dossier, e))?;
     for element in lecture {
         let element = element.map_err(|e| Erreur::io(dossier, e))?;
         let nom = element.file_name().to_string_lossy().into_owned();
-        let relatif = if prefixe.is_empty() {
-            nom.clone()
-        } else {
-            format!("{prefixe}/{nom}")
-        };
-        if exclusions.is_match(&nom) || exclusions.is_match(&relatif) {
-            continue;
-        }
         let meta = element
             .metadata()
             .map_err(|e| Erreur::io(&element.path(), e))?;
         if meta.file_type().is_symlink() {
             continue;
         }
-        let mtime = mtime_secondes(&meta);
         let est_dossier = meta.is_dir();
+        if est_dossier && nom.eq_ignore_ascii_case(DOSSIER_VERSIONS) {
+            continue;
+        }
+        if !est_dossier && nom.to_lowercase().ends_with(SUFFIXE_TEMPORAIRE) {
+            continue;
+        }
+        let relatif = if prefixe.is_empty() {
+            nom.clone()
+        } else {
+            format!("{prefixe}/{nom}")
+        };
+        if !filtre.retenir(&relatif, est_dossier) {
+            continue;
+        }
+        let bruts = attributs_bruts(&meta);
+        if ignorer_selon_attributs(bruts, est_dossier, attributs) {
+            continue;
+        }
         resultat.insert(
             cle(&relatif),
             Entree {
                 chemin_relatif: relatif.clone(),
                 est_dossier,
                 taille: if est_dossier { 0 } else { meta.len() },
-                mtime,
+                mtime: mtime_secondes(&meta),
+                attributs: bruts,
+                lecture_seule: meta.permissions().readonly(),
             },
         );
         if est_dossier {
-            parcourir(&element.path(), &relatif, exclusions, resultat)?;
+            parcourir(&element.path(), &relatif, filtre, attributs, resultat)?;
         }
     }
     Ok(())
@@ -109,6 +171,16 @@ fn mtime_secondes(meta: &std::fs::Metadata) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profil::TypeFiltre;
+
+    fn filtre(exclusions: &[&str]) -> Filtre {
+        let v: Vec<String> = exclusions.iter().map(|s| s.to_string()).collect();
+        Filtre::nouveau(TypeFiltre::Dos, &[], &v).unwrap()
+    }
+
+    fn scan(racine: &Path, f: &Filtre) -> BTreeMap<String, Entree> {
+        scanner(racine, f, &Attributs::default()).unwrap()
+    }
 
     #[test]
     fn scan_fichiers_dossiers_et_exclusions() {
@@ -117,11 +189,7 @@ mod tests {
         fs::write(d.path().join("Sous/Plus/Fichier.TXT"), b"abc").unwrap();
         fs::write(d.path().join("base.db-wal"), b"x").unwrap();
         fs::write(d.path().join("a.SBSECOR"), b"x").unwrap();
-        let r = scanner(
-            d.path(),
-            &["*.db-shm".into(), "*.db-wal".into(), "*.sbsecor".into()],
-        )
-        .unwrap();
+        let r = scan(d.path(), &filtre(&["*.db-shm", "*.db-wal", "*.sbsecor"]));
         let cles: Vec<_> = r.keys().cloned().collect();
         assert_eq!(cles, vec!["sous", "sous/plus", "sous/plus/fichier.txt"]);
         let f = &r["sous/plus/fichier.txt"];
@@ -134,7 +202,7 @@ mod tests {
     #[test]
     fn racine_inexistante_donne_vide() {
         let d = tempfile::tempdir().unwrap();
-        assert!(scanner(&d.path().join("absent"), &[]).unwrap().is_empty());
+        assert!(scan(&d.path().join("absent"), &Filtre::aucun()).is_empty());
     }
 
     #[test]
@@ -142,7 +210,84 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("tmp")).unwrap();
         fs::write(d.path().join("tmp/x.txt"), b"x").unwrap();
-        let r = scanner(d.path(), &["tmp".into()]).unwrap();
+        let r = scan(d.path(), &filtre(&["\\tmp\\"]));
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn versions_et_copies_temporaires_jamais_scannes() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("$SRV$")).unwrap();
+        fs::create_dir_all(d.path().join("a/$srv$")).unwrap();
+        fs::write(d.path().join("$SRV$/v.txt"), b"x").unwrap();
+        fs::write(d.path().join("a/$srv$/w.txt"), b"x").unwrap();
+        fs::write(d.path().join("a/b.txt.syncrust.tmp"), b"x").unwrap();
+        fs::write(d.path().join("a/C.SYNCRUST.TMP"), b"x").unwrap();
+        fs::write(d.path().join("a/ok.txt"), b"x").unwrap();
+        let r = scan(d.path(), &Filtre::aucun());
+        let cles: Vec<_> = r.keys().cloned().collect();
+        assert_eq!(cles, vec!["a", "a/ok.txt"]);
+    }
+
+    #[test]
+    fn entree_porte_lecture_seule_et_attributs() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), b"x").unwrap();
+        let r = scan(d.path(), &Filtre::aucun());
+        let e = &r["a.txt"];
+        assert!(!e.lecture_seule);
+        #[cfg(not(windows))]
+        assert_eq!(e.attributs, 0);
+    }
+
+    #[test]
+    fn scanner_profil_applique_les_tailles() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("g")).unwrap();
+        fs::write(d.path().join("g/petit.txt"), b"x").unwrap();
+        fs::write(d.path().join("g/grand.txt"), b"xxxxxxxx").unwrap();
+        let mut p = Profil::nouveau(
+            "t",
+            d.path().join("g"),
+            d.path().join("d"),
+            crate::profil::Mode::Sauvegarde,
+        );
+        p.taille_min = 4;
+        let (g, dr) = scanner_profil(&p).unwrap();
+        assert_eq!(g.keys().cloned().collect::<Vec<_>>(), vec!["grand.txt"]);
+        assert!(dr.is_empty());
+    }
+
+    #[test]
+    fn decision_attributs_fichiers() {
+        let mut r = Attributs {
+            ignorer_temporaires: false,
+            ..Attributs::default()
+        };
+        assert!(!ignorer_selon_attributs(ATTRIBUT_TEMPORAIRE, false, &r));
+        r.ignorer_temporaires = true;
+        assert!(ignorer_selon_attributs(ATTRIBUT_TEMPORAIRE, false, &r));
+        assert!(!ignorer_selon_attributs(0, false, &r));
+        // Système : seulement si la règle est active.
+        assert!(!ignorer_selon_attributs(ATTRIBUT_SYSTEME, false, &r));
+        r.ignorer_systeme = true;
+        assert!(ignorer_selon_attributs(ATTRIBUT_SYSTEME, false, &r));
+        // Un fichier caché reste retenu (la règle des cachés ne vise que les dossiers).
+        assert!(!ignorer_selon_attributs(ATTRIBUT_CACHE, false, &r));
+    }
+
+    #[test]
+    fn decision_attributs_dossiers() {
+        let mut r = Attributs::default();
+        assert!(!ignorer_selon_attributs(ATTRIBUT_CACHE, true, &r));
+        assert!(!ignorer_selon_attributs(ATTRIBUT_SYSTEME, true, &r));
+        r.ignorer_dossiers_caches = true;
+        assert!(ignorer_selon_attributs(ATTRIBUT_CACHE, true, &r));
+        assert!(!ignorer_selon_attributs(ATTRIBUT_SYSTEME, true, &r));
+        r.ignorer_dossiers_systeme = true;
+        assert!(ignorer_selon_attributs(ATTRIBUT_SYSTEME, true, &r));
+        // Les règles de fichiers ne s'appliquent pas aux dossiers.
+        let t = Attributs::default();
+        assert!(!ignorer_selon_attributs(ATTRIBUT_TEMPORAIRE, true, &t));
     }
 }

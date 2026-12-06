@@ -7,7 +7,8 @@ use crate::garde;
 use crate::journal::{horodatage_compact_maintenant, Journal};
 use crate::plan::planifier;
 use crate::profil::{Mode, Profil};
-use crate::scan::scanner;
+use crate::scan::scanner_profil;
+use crate::variables::{autoinc_incrementer, developper_profil, Contexte};
 use std::fs;
 use std::path::Path;
 
@@ -65,6 +66,10 @@ fn preparer_et_executer(
     simulation: bool,
     journal: &mut Journal,
 ) -> Result<Rapport> {
+    let profil_brut = profil;
+    let profil = &developper_profil(profil, &Contexte::depuis_profil(profil));
+    journal.info(&format!("Gauche : {}", profil.gauche.display()));
+    journal.info(&format!("Droite : {}", profil.droite.display()));
     if !profil.gauche.is_dir() {
         return Err(Erreur::Profil(format!(
             "le dossier de gauche n'existe pas : {}",
@@ -76,8 +81,7 @@ fn preparer_et_executer(
     }
     verifier_dossiers_distincts(profil)?;
 
-    let gauche = scanner(&profil.gauche, &profil.exclusions)?;
-    let droite = scanner(&profil.droite, &profil.exclusions)?;
+    let (gauche, droite) = scanner_profil(profil)?;
     journal.info(&format!(
         "Éléments analysés : {} à gauche, {} à droite",
         gauche.len(),
@@ -112,6 +116,7 @@ fn preparer_et_executer(
     if let Err(abandon) = garde::verifier(&plan, total, profil.garde_suppression_pct) {
         let msg = abandon.to_string();
         journal.erreur(&msg);
+        incrementer_compteur(profil_brut, simulation, true, journal);
         return Ok(Rapport {
             abandon: Some(msg),
             simulation,
@@ -122,7 +127,15 @@ fn preparer_et_executer(
 
     let mut rapport = executer(profil, &plan, simulation, journal);
     rapport.avertissements.extend(avertissements);
+    incrementer_compteur(profil_brut, simulation, rapport.abandon.is_some(), journal);
     Ok(rapport)
+}
+
+/// Incrémente `%AUTOINC%` en fin d'exécution ; une erreur n'est qu'un avertissement.
+fn incrementer_compteur(profil: &Profil, simulation: bool, abandon: bool, journal: &mut Journal) {
+    if let Err(e) = autoinc_incrementer(profil, simulation, abandon) {
+        journal.avertissement(&format!("Compteur AUTOINC non mis à jour : {e}"));
+    }
 }
 
 /// Refuse un couple de dossiers identiques ou imbriqués.

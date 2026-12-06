@@ -25,9 +25,9 @@ pub enum Erreur {
     /// Erreur JSON (fichier d'état).
     #[error("Erreur JSON : {0}")]
     Json(#[from] serde_json::Error),
-    /// Motif d'exclusion invalide.
-    #[error("Motif d'exclusion invalide : {0}")]
-    Motif(#[from] globset::Error),
+    /// Motif de filtre invalide (expression régulière incorrecte).
+    #[error("Motif de filtre invalide : {0}")]
+    Motif(String),
 }
 
 impl Erreur {

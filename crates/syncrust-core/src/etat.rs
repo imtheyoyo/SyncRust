@@ -5,7 +5,7 @@ use crate::comparaison::{comparer, EtatComparaison, Tolerance};
 use crate::erreur::{Erreur, Result};
 use crate::plan::{Action, Plan};
 use crate::profil::Profil;
-use crate::scan::{cle, scanner};
+use crate::scan::{cle, scanner_profil};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -90,8 +90,7 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
     }
     let ancien = Etat::charger(profil)?;
     let tol = Tolerance::depuis_profil(profil);
-    let g = scanner(&profil.gauche, &profil.exclusions)?;
-    let d = scanner(&profil.droite, &profil.exclusions)?;
+    let (g, d) = scanner_profil(profil)?;
     let mut nouvel = Etat::vide(profil);
     for (k, eg) in &g {
         let Some(ed) = d.get(k) else { continue };

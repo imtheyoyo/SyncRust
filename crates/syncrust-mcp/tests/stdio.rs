@@ -32,7 +32,7 @@ fn scenario_miroir_et_confinement() {
     );
     assert_eq!(r["result"]["serverInfo"]["name"], "syncrust-mcp");
     let r = echanger(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-    assert!(r["result"]["tools"].as_array().unwrap().len() >= 9);
+    assert!(r["result"]["tools"].as_array().unwrap().len() >= 11);
 
     echanger(appel(
         3,
@@ -66,6 +66,52 @@ fn scenario_miroir_et_confinement() {
     assert_eq!(texte["rapport"]["copies"], 2);
     assert_eq!(texte["rapport"]["suppressions"], 1);
     assert!(!t.path().join("d/orph.txt").exists());
+
+    // Outils v0.2 : test de filtre et développement de variables.
+    let contenu = |r: &Value| -> Value {
+        assert_eq!(r["result"]["isError"], Value::Null, "{r}");
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let r = echanger(appel(
+        10,
+        "syncrust_tester_filtre",
+        json!({"type_filtre":"dos","inclusions":["*.txt/*\\"],"exclusions":["\\temp\\"],
+               "chemins":[{"chemin":"a.txt"},{"chemin":"b.doc"},{"chemin":"Sous","dossier":true},
+                          {"chemin":"temp","dossier":true},{"chemin":"x/y.txt"}]}),
+    ));
+    let v = contenu(&r);
+    let retenus: Vec<bool> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["retenu"].as_bool().unwrap())
+        .collect();
+    assert_eq!(retenus, vec![true, false, true, false, true]);
+    let r = echanger(appel(
+        11,
+        "syncrust_tester_filtre",
+        json!({"type_filtre":"regex","exclusions":["(abc"],"chemins":[]}),
+    ));
+    assert_eq!(r["result"]["isError"], true);
+
+    echanger(appel(
+        12,
+        "syncrust_creer_profil",
+        json!({"profil":"p/var.toml","gauche":"g","droite":"d","mode":"sauvegarde",
+               "options":{"variables":{"MAVAR":"sauv_%PROFILENAME%"}}}),
+    ));
+    let r = echanger(appel(
+        13,
+        "syncrust_developper",
+        json!({"texte":"%MAVAR%-%YEAR%-%INCONNUE_ZZ%","profil":"p/var.toml"}),
+    ));
+    let texte = contenu(&r)["texte"].as_str().unwrap().to_string();
+    assert!(
+        texte.starts_with("sauv_var-2") && texte.ends_with("-%INCONNUE_ZZ%"),
+        "{texte}"
+    );
+    let r = echanger(appel(14, "syncrust_developper", json!({"texte":"%MONTH%"})));
+    assert_eq!(contenu(&r)["texte"].as_str().unwrap().len(), 2);
 
     // Évasion hors de la racine refusée.
     let r = echanger(appel(
