@@ -11,6 +11,13 @@ use std::path::{Path, PathBuf};
 /// Profondeur maximale de développement des variables du profil entre elles.
 const PROFONDEUR_MAX: usize = 10;
 
+/// Taille maximale (en caractères) du texte produit par le développement d'un
+/// texte, récursion comprise (chaque morceau littéral ou valeur obtenu y est
+/// compté une fois). Au-delà, le développement s'arrête et le reste est laissé
+/// tel quel : une variable qui se contient elle-même ne peut pas faire exploser
+/// le texte ni bloquer.
+const TAILLE_MAX_DEVELOPPEE: usize = 32_768;
+
 const JOURS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MOIS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -29,6 +36,10 @@ pub struct Contexte {
     pub maintenant: DateTime<Local>,
     /// Variables d'exécution fournies par le moteur (ex. `PROFILEFAILED`, `RUNRESULT`).
     pub supplementaires: BTreeMap<String, String>,
+    /// Si vrai, ni les variables d'environnement ni `THISPATH` / `THISDRIVE`
+    /// ne sont développées (elles restent telles quelles) : sert aux outils qui
+    /// ne doivent rien révéler de l'environnement de la machine.
+    pub sans_environnement: bool,
 }
 
 impl Contexte {
@@ -40,7 +51,14 @@ impl Contexte {
             autoinc: autoinc_courant(profil),
             maintenant: Local::now(),
             supplementaires: BTreeMap::new(),
+            sans_environnement: false,
         }
+    }
+
+    /// Désactive les variables d'environnement, `THISPATH` et `THISDRIVE`.
+    pub fn sans_environnement(mut self) -> Contexte {
+        self.sans_environnement = true;
+        self
     }
 
     /// Ajoute une variable d'exécution.
@@ -126,8 +144,8 @@ fn variable_interne(nom: &str, ctx: &Contexte) -> Option<String> {
         "MINUTE" => format!("{:02}", d.minute()),
         "SECOND" => format!("{:02}", d.second()),
         "PROFILENAME" => ctx.profil_nom.clone(),
-        "THISPATH" => dossier_exe(),
-        "THISDRIVE" => lecteur_exe(),
+        "THISPATH" if !ctx.sans_environnement => dossier_exe(),
+        "THISDRIVE" if !ctx.sans_environnement => lecteur_exe(),
         "AUTOINC" => ctx.autoinc?.to_string(),
         _ => return None,
     };
@@ -135,27 +153,46 @@ fn variable_interne(nom: &str, ctx: &Contexte) -> Option<String> {
 }
 
 /// Valeur d'une variable : environnement, profil, supplémentaires, internes.
-fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize) -> Option<String> {
-    if let Some(v) = environnement(nom) {
-        return Some(v);
+fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut usize) -> Option<String> {
+    // Chaque résolution coûte au moins 1, ce qui borne le nombre d'appels.
+    depenser(budget, 1);
+    let feuille = |v: String, budget: &mut usize| {
+        depenser(budget, v.chars().count());
+        Some(v)
+    };
+    if !ctx.sans_environnement {
+        if let Some(v) = environnement(nom) {
+            return feuille(v, budget);
+        }
     }
     if let Some(v) = chercher(&ctx.variables, nom) {
-        return Some(if profondeur < PROFONDEUR_MAX {
-            developper_rec(v, ctx, profondeur + 1)
+        return if profondeur < PROFONDEUR_MAX {
+            Some(developper_rec(v, ctx, profondeur + 1, budget))
         } else {
-            v.clone()
-        });
+            feuille(v.clone(), budget)
+        };
     }
     if let Some(v) = chercher(&ctx.supplementaires, nom) {
-        return Some(v.clone());
+        return feuille(v.clone(), budget);
     }
-    variable_interne(&nom.to_uppercase(), ctx)
+    let v = variable_interne(&nom.to_uppercase(), ctx)?;
+    feuille(v, budget)
 }
 
-fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize) -> String {
+/// Retire `n` caractères du budget de développement.
+fn depenser(budget: &mut usize, n: usize) {
+    *budget = budget.saturating_sub(n);
+}
+
+fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize, budget: &mut usize) -> String {
     let mut sortie = String::with_capacity(texte.len());
     let mut reste = texte;
     while let Some(debut) = reste.find('%') {
+        if *budget == 0 {
+            // Budget épuisé : le reste du texte est laissé tel quel.
+            break;
+        }
+        depenser(budget, debut);
         sortie.push_str(&reste[..debut]);
         let apres = &reste[debut + 1..];
         let Some(fin) = apres.find('%') else {
@@ -165,7 +202,10 @@ fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize) -> String {
         };
         let nom = &apres[..fin];
         let valide = !nom.is_empty() && !nom.chars().any(char::is_whitespace);
-        match valide.then(|| resoudre(nom, ctx, profondeur)).flatten() {
+        match valide
+            .then(|| resoudre(nom, ctx, profondeur, budget))
+            .flatten()
+        {
             Some(v) => {
                 sortie.push_str(&v);
                 reste = &apres[fin + 1..];
@@ -183,8 +223,11 @@ fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize) -> String {
 }
 
 /// Développe les `%NOM%` de `texte`. Une variable inconnue et `%%` sont laissés tels quels.
+/// Le texte développé est borné : au-delà de 32 768 caractères de travail, le
+/// reste est laissé tel quel.
 pub fn developper(texte: &str, ctx: &Contexte) -> String {
-    developper_rec(texte, ctx, 0)
+    let mut budget = TAILLE_MAX_DEVELOPPEE;
+    developper_rec(texte, ctx, 0, &mut budget)
 }
 
 fn developper_chemin(chemin: &Path, ctx: &Contexte) -> PathBuf {
@@ -289,6 +332,7 @@ mod tests {
             autoinc: None,
             maintenant: Local.with_ymd_and_hms(a, m, j, h, mi, s).unwrap(),
             supplementaires: BTreeMap::new(),
+            sans_environnement: false,
         }
     }
 
@@ -506,5 +550,44 @@ mod tests {
         autoinc_incrementer(&p, false, false).unwrap();
         assert_eq!(autoinc_courant(&p), Some(2));
         assert!(d.path().join("cpt.autoinc").exists());
+    }
+
+    #[test]
+    fn variable_qui_se_contient_vingt_fois_ne_bloque_pas() {
+        let mut c = ctx_a(2026, 3, 7, 4, 5, 9);
+        c.variables.insert("V".into(), "x%V%".repeat(20));
+        let debut = std::time::Instant::now();
+        let r = dev("a-%V%-b", &c);
+        assert!(debut.elapsed().as_secs() < 5, "développement trop long");
+        // Borné, et le texte non développé reste tel quel.
+        assert!(
+            r.len() <= 4 * TAILLE_MAX_DEVELOPPEE,
+            "{} caractères",
+            r.len()
+        );
+        assert!(r.starts_with("a-x"), "{}", &r[..20.min(r.len())]);
+        assert!(r.ends_with("-b"));
+    }
+
+    #[test]
+    fn un_texte_ordinaire_est_developpe_normalement_apres_la_borne() {
+        let mut c = ctx_a(2026, 3, 7, 4, 5, 9);
+        c.variables.insert("A".into(), "1".repeat(100));
+        assert_eq!(dev("%A%/%A%", &c), format!("{0}/{0}", "1".repeat(100)));
+    }
+
+    #[test]
+    fn sans_environnement_ne_developpe_ni_environnement_ni_chemins_de_l_exe() {
+        std::env::set_var("SYNCRUST_TEST_SECRET_I3", "valeur-secrete");
+        let c = ctx_a(2026, 3, 7, 4, 5, 9);
+        assert_eq!(dev("%SYNCRUST_TEST_SECRET_I3%", &c), "valeur-secrete");
+        let c = c.sans_environnement();
+        assert_eq!(
+            dev("%SYNCRUST_TEST_SECRET_I3%", &c),
+            "%SYNCRUST_TEST_SECRET_I3%"
+        );
+        assert_eq!(dev("%THISPATH%|%THISDRIVE%", &c), "%THISPATH%|%THISDRIVE%");
+        // Le reste fonctionne.
+        assert_eq!(dev("%YEAR%-%PROFILENAME%", &c), "2026-Mon profil");
     }
 }
