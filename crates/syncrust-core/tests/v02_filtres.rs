@@ -256,3 +256,20 @@ fn miroir_exclusion_par_nom_seul_epargne_le_dossier_de_droite() {
     assert!(!b.d.join("orphelin.txt").exists());
     assert_eq!(r.suppressions, 1);
 }
+
+#[test]
+fn exclusion_v01_en_forme_de_chemin_est_refusee_sans_rien_supprimer() {
+    let b = banc();
+    ecrire(&b.g, "a.txt", "a");
+    ecrire(&b.d, "orphelin.txt", "o");
+    let mut p = b.profil(Mode::Miroir);
+    p.exclusions = vec!["**/node_modules".to_string()];
+    let e = lancer(&p, false, &b.journaux).unwrap_err().to_string();
+    assert!(e.contains("motif d'exclusion qui exclut tout"), "{e}");
+    assert!(b.d.join("orphelin.txt").exists());
+    assert!(!b.d.join("a.txt").exists());
+    // Écrit avec `\` ou en nom seul : accepté.
+    p.exclusions = vec!["node_modules".to_string(), "\\Projets\\tmp\\".to_string()];
+    let r = b.lancer(&p, true);
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+}

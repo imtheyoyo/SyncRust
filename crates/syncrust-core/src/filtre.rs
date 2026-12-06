@@ -6,6 +6,10 @@
 //! Compatibilité v0.1 : un motif DOS qui ne contient aucun `\` (ex. `Archives`,
 //! `Thumbs.db`, `*.tmp`) est aussi comparé au NOM SEUL de l'élément (dernier
 //! composant du chemin), fichier ou dossier.
+//!
+//! Une entrée DOS est découpée en motifs sur `/`. Un motif d'EXCLUSION composé
+//! uniquement de `*` et de `?` (ex. `**` issu de `**/node_modules`) exclurait
+//! tout : il est refusé à la construction du filtre.
 
 use crate::erreur::{Erreur, Result};
 use crate::profil::{Profil, TypeFiltre};
@@ -105,13 +109,26 @@ impl Motif {
     }
 }
 
-fn compiler_liste(type_filtre: TypeFiltre, entrees: &[String]) -> Result<Vec<Motif>> {
+fn compiler_liste(
+    type_filtre: TypeFiltre,
+    entrees: &[String],
+    exclusion: bool,
+) -> Result<Vec<Motif>> {
     let mut motifs = Vec::new();
     for entree in entrees {
         match type_filtre {
             // Une entrée DOS peut contenir plusieurs motifs séparés par `/`.
             TypeFiltre::Dos => {
                 for m in entree.split('/').filter(|m| !m.is_empty()) {
+                    // Un morceau d'exclusion fait uniquement de `*` et de `?`
+                    // exclurait tout (ex. `**/node_modules` ancien style v0.1
+                    // devient `**` + `node_modules`) : erreur claire.
+                    if exclusion && m.chars().all(|c| c == '*' || c == '?') {
+                        return Err(Erreur::Motif(format!(
+                            "motif d'exclusion qui exclut tout : « {m} » dans « {entree} » \
+                             (`/` sépare les motifs ; écrire un chemin avec `\\`, ex. \\Projets\\tmp\\)"
+                        )));
+                    }
                     motifs.push(Motif::Dos {
                         jetons: compiler_dos(m),
                         nom_seul: !m.contains('\\'),
@@ -154,8 +171,8 @@ impl Filtre {
         exclusions: &[String],
     ) -> Result<Filtre> {
         Ok(Filtre {
-            inclusions: compiler_liste(type_filtre, inclusions)?,
-            exclusions: compiler_liste(type_filtre, exclusions)?,
+            inclusions: compiler_liste(type_filtre, inclusions, false)?,
+            exclusions: compiler_liste(type_filtre, exclusions, true)?,
         })
     }
 
@@ -354,6 +371,26 @@ mod tests {
         assert!(!f.retenir("Cache", true));
         assert!(f.retenir("Autre/Cache", true));
         assert!(f.retenir("a.txt", false));
+    }
+
+    #[test]
+    fn exclusion_qui_exclut_tout_est_refusee() {
+        for motif in ["**/node_modules", "*", "?*", "a/**", "**"] {
+            let e = Filtre::nouveau(TypeFiltre::Dos, &[], &[motif.to_string()])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("motif d'exclusion qui exclut tout"),
+                "{motif} : {e}"
+            );
+        }
+        // Inclusion `*` permise ; exclusions ordinaires et chemins avec `\` aussi.
+        let f = dos(&["*"], &["node_modules/\\Projets\\tmp\\"]);
+        assert!(f.retenir("a.txt", false));
+        assert!(!f.retenir("node_modules", true));
+        assert!(!f.retenir("Projets/tmp", true));
+        // Pas pour les expressions régulières.
+        assert!(Filtre::nouveau(TypeFiltre::Regex, &[], &[".*".to_string()]).is_ok());
     }
 
     #[test]

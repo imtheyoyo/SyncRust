@@ -116,6 +116,13 @@ fn preparer_et_executer(
 ) -> Result<Rapport> {
     let profil_brut = profil;
     let profil = &developper_profil_verifie(profil, ctx)?;
+    // Les exclusions de versions suivent les mêmes règles que les exclusions :
+    // un motif invalide ou qui exclurait tout est une erreur, pas un oubli silencieux.
+    crate::filtre::Filtre::nouveau(
+        crate::profil::TypeFiltre::Dos,
+        &[],
+        &profil.versions.exclusions,
+    )?;
     journal.info(&format!("Gauche : {}", profil.gauche.display()));
     journal.info(&format!("Droite : {}", profil.droite.display()));
     if !profil.gauche.is_dir() {
