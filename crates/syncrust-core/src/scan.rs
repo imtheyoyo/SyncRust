@@ -35,6 +35,9 @@ pub struct Entree {
     pub lecture_seule: bool,
 }
 
+/// Éléments d'un scan, indexés par chemin relatif en minuscules.
+pub type CarteEntrees = BTreeMap<String, Entree>;
+
 /// Clé de correspondance (insensible à la casse) d'un chemin relatif.
 pub fn cle(chemin_relatif: &str) -> String {
     chemin_relatif.to_lowercase()
@@ -116,11 +119,7 @@ pub fn scanner_profil(
 /// nom réservé ignoré » (voir [`scanner_avec_reserves`]).
 pub fn scanner_profil_avec_avertissements(
     profil: &Profil,
-) -> Result<(
-    BTreeMap<String, Entree>,
-    BTreeMap<String, Entree>,
-    Vec<String>,
-)> {
+) -> Result<(CarteEntrees, CarteEntrees, Vec<String>)> {
     let filtre = Filtre::depuis_profil(profil)?;
     let (mut gauche, rg) = scanner_avec_reserves(
         &profil.gauche,

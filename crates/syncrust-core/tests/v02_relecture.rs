@@ -3,7 +3,7 @@
 use filetime::{set_file_mtime, FileTime};
 use std::fs;
 use std::path::{Path, PathBuf};
-use syncrust_core::{code_retour, lancer, Mode, Profil, Rapport};
+use syncrust_core::{code_retour, executer, lancer, Action, Journal, Mode, Plan, Profil, Rapport};
 use tempfile::TempDir;
 
 const T0: i64 = 1_700_000_000;
@@ -210,4 +210,171 @@ fn d5_noms_reserves_ignores_et_signales() {
     let j = journal(&r);
     assert!(!j.contains("Sous/$SRV$"), "{j}");
     assert!(j.contains("perso.SyncRust.TMP"), "{j}");
+}
+
+// ---------------------------------------------------------------- I4
+
+#[cfg(unix)]
+mod liens {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn plan(actions: Vec<Action>) -> Plan {
+        Plan {
+            actions,
+            ..Plan::default()
+        }
+    }
+
+    #[test]
+    fn i4_copie_a_travers_un_lien_de_la_destination_refusee() {
+        for simulation in [true, false] {
+            let b = banc();
+            let externe = b.tmp.path().join("externe");
+            fs::create_dir_all(&externe).unwrap();
+            ecrire(&b.g, "lien/x.txt", "secret", T0);
+            symlink(&externe, b.d.join("lien")).unwrap();
+            let p = b.profil(Mode::Sauvegarde);
+            let r = b.lancer(&p, simulation);
+            assert!(!r.erreurs.is_empty(), "simulation={simulation}");
+            assert!(
+                r.erreurs
+                    .iter()
+                    .all(|e| e.contains("chemin traversant un lien : ")),
+                "{:?}",
+                r.erreurs
+            );
+            assert_eq!(r.copies, 0);
+            assert!(fs::read_dir(&externe).unwrap().next().is_none());
+            assert_eq!(code_retour(&r), 2);
+        }
+    }
+
+    #[test]
+    fn i4_ecriture_creation_et_suppression_refusees_via_un_plan() {
+        let b = banc();
+        let externe = b.tmp.path().join("externe");
+        ecrire(&externe, "cible.txt", "intact", T0);
+        ecrire(&b.g, "lien/neuf.txt", "neuf", T0);
+        symlink(&externe, b.d.join("lien")).unwrap();
+        let p = b.profil(Mode::Miroir);
+        let plan = plan(vec![
+            Action::CreerDossierDroite("lien/sous".into()),
+            Action::CopierGaucheVersDroite("lien/neuf.txt".into()),
+            Action::SupprimerDroite("lien/cible.txt".into()),
+        ]);
+        let mut j = Journal::new();
+        let r = executer(&p, &plan, false, &mut j);
+        assert_eq!(r.erreurs.len(), 3, "{:?}", r.erreurs);
+        assert!(r
+            .erreurs
+            .iter()
+            .all(|e| e.contains("chemin traversant un lien")));
+        assert_eq!(r.copies + r.suppressions + r.dossiers_crees, 0);
+        assert_eq!(lire(&externe, "cible.txt"), "intact");
+        assert!(!externe.join("sous").exists());
+        assert!(!externe.join("neuf.txt").exists());
+    }
+
+    #[test]
+    fn i4_dossier_de_versions_lien_refuse() {
+        let b = banc();
+        let externe = b.tmp.path().join("externe");
+        fs::create_dir_all(&externe).unwrap();
+        ecrire(&b.g, "a.txt", "neuf", T0);
+        ecrire(&b.d, "a.txt", "ancien", T0 - 9000);
+        symlink(&externe, b.d.join("$SRV$")).unwrap();
+        let mut p = b.profil(Mode::Sauvegarde);
+        p.versions.droite = true;
+        let r = b.lancer(&p, false);
+        assert!(r
+            .erreurs
+            .iter()
+            .any(|e| e.contains("chemin traversant un lien")));
+        assert_eq!(lire(&b.d, "a.txt"), "ancien");
+        assert!(fs::read_dir(&externe).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn i4_la_racine_peut_etre_un_lien() {
+        let b = banc();
+        let vraie = b.tmp.path().join("vraie_droite");
+        fs::create_dir_all(&vraie).unwrap();
+        let lien = b.tmp.path().join("lien_droite");
+        symlink(&vraie, &lien).unwrap();
+        ecrire(&b.g, "a.txt", "a", T0);
+        let mut p = b.profil(Mode::Sauvegarde);
+        p.droite = lien;
+        let r = b.lancer(&p, false);
+        assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+        assert_eq!(lire(&vraie, "a.txt"), "a");
+    }
+}
+
+// ---------------------------------------------------------------- I5
+
+#[test]
+fn i5_source_en_lecture_seule_copiee_avec_sa_date_et_sa_lecture_seule() {
+    let b = banc();
+    ecrire(&b.g, "ro.txt", "contenu", T0 - 777);
+    lecture_seule(&b.g.join("ro.txt"), true);
+    let p = b.profil(Mode::Sauvegarde);
+    let r = b.lancer(&p, false);
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+    assert_eq!(r.copies, 1);
+    assert_eq!(lire(&b.d, "ro.txt"), "contenu");
+    assert!(est_lecture_seule(&b.d.join("ro.txt")));
+    let mtime = fs::metadata(b.d.join("ro.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(
+        FileTime::from_system_time(mtime),
+        FileTime::from_unix_time(T0 - 777, 0)
+    );
+    // Aucun temporaire ne traîne.
+    assert!(!b.d.join("ro.txt.syncrust.tmp").exists());
+    // Deuxième passage : rien à refaire.
+    let r = b.lancer(&p, false);
+    assert_eq!((r.copies, r.erreurs.len()), (0, 0));
+}
+
+#[test]
+fn i5_remplacement_d_une_destination_en_lecture_seule() {
+    for versions in [false, true] {
+        let b = banc();
+        ecrire(&b.g, "a.txt", "nouveau", T0);
+        ecrire(&b.g, "b.txt", "nouveau b", T0);
+        ecrire(&b.d, "a.txt", "ancien", T0 - 5000);
+        ecrire(&b.d, "b.txt", "ancien b", T0 - 5000);
+        lecture_seule(&b.d.join("a.txt"), true);
+        lecture_seule(&b.d.join("b.txt"), true);
+        lecture_seule(&b.g.join("b.txt"), true);
+        let mut p = b.profil(Mode::Sauvegarde);
+        p.versions.droite = versions;
+        let r = b.lancer(&p, false);
+        assert!(r.erreurs.is_empty(), "versions={versions} {:?}", r.erreurs);
+        assert_eq!(lire(&b.d, "a.txt"), "nouveau");
+        assert_eq!(lire(&b.d, "b.txt"), "nouveau b");
+        assert!(!est_lecture_seule(&b.d.join("a.txt")));
+        assert!(est_lecture_seule(&b.d.join("b.txt")));
+    }
+}
+
+// ---------------------------------------------------------------- I6
+
+#[test]
+fn i6_miroir_dossier_orphelin_au_contenu_exclu_n_est_pas_une_erreur() {
+    let b = banc();
+    ecrire(&b.g, "a.txt", "a", T0);
+    ecrire(&b.d, "vieux/x.db-wal", "journal", T0);
+    ecrire(&b.d, "orphelin.txt", "o", T0);
+    let p = b.profil(Mode::Miroir);
+    for passage in 1..=2 {
+        let r = b.lancer(&p, false);
+        assert!(r.erreurs.is_empty(), "passage {passage} : {:?}", r.erreurs);
+        assert_eq!(code_retour(&r), 0, "passage {passage}");
+        assert_eq!(lire(&b.d, "vieux/x.db-wal"), "journal");
+        assert!(!b.d.join("orphelin.txt").exists());
+    }
 }

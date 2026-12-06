@@ -84,6 +84,24 @@ impl Contexte<'_> {
         }
     }
 
+    /// Refuse toute écriture ou suppression à travers un lien symbolique ou un
+    /// point de réanalyse sous la racine du côté `cote` (le chemin de l'élément
+    /// et, si une version est prévue, celui de son dossier de versions).
+    fn verifier_sans_lien(
+        &self,
+        cote: Cote,
+        chemin: &str,
+        avec_versions: bool,
+    ) -> Result<(), String> {
+        let racine = self.racine(cote);
+        verifier_chemin_sans_lien(racine, &joindre(racine, chemin))?;
+        if avec_versions {
+            let dossier = versions::dossier_versions(racine, chemin, &self.profil.versions);
+            verifier_chemin_sans_lien(racine, &dossier)?;
+        }
+        Ok(())
+    }
+
     /// Une version doit-elle être conservée pour ce fichier de ce côté ?
     fn doit_versionner(&self, cote: Cote, remplacement: bool, chemin: &str) -> bool {
         let actif = match cote {
@@ -194,6 +212,80 @@ fn erreur(r: &mut Rapport, journal: &mut Journal, msg: String) {
     r.erreurs.push(msg);
 }
 
+/// Vrai si l'élément est un lien symbolique, ou (Windows, composant
+/// intermédiaire) un point de réanalyse : jonction, etc. Le dernier composant
+/// n'est refusé que s'il est un lien symbolique, pour ne pas rejeter les
+/// fichiers « à la demande » d'un service de synchronisation en ligne.
+fn est_lien(meta: &fs::Metadata, dernier: bool) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if !dernier && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = dernier;
+    false
+}
+
+/// Vérifie qu'aucun composant de `cible` situé SOUS `racine` n'est un lien.
+/// Les composants inexistants (à créer) sont acceptés ; la racine elle-même
+/// peut être un lien.
+fn verifier_chemin_sans_lien(racine: &Path, cible: &Path) -> Result<(), String> {
+    let Ok(relatif) = cible.strip_prefix(racine) else {
+        return Ok(());
+    };
+    let composants: Vec<_> = relatif.components().collect();
+    let mut courant = racine.to_path_buf();
+    for (i, c) in composants.iter().enumerate() {
+        courant.push(c.as_os_str());
+        match fs::symlink_metadata(&courant) {
+            Ok(m) if est_lien(&m, i + 1 == composants.len()) => {
+                return Err(format!("chemin traversant un lien : {}", courant.display()));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(format!(
+                    "chemin non vérifiable ({e}) : {}",
+                    courant.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Retire la lecture seule d'un élément. Renvoie ses anciennes permissions
+/// s'il a été modifié (pour les rétablir), `None` s'il n'y avait rien à faire.
+fn rendre_modifiable(chemin: &Path) -> io::Result<Option<fs::Permissions>> {
+    let ancien = fs::metadata(chemin)?.permissions();
+    let mut nouveau = ancien.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if ancien.mode() & 0o200 != 0 {
+            return Ok(None);
+        }
+        nouveau.set_mode(ancien.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    {
+        if !ancien.readonly() {
+            return Ok(None);
+        }
+        #[allow(clippy::permissions_set_readonly_false)]
+        nouveau.set_readonly(false);
+    }
+    fs::set_permissions(chemin, nouveau)?;
+    Ok(Some(ancien))
+}
+
 /// Le chemin est-il un fichier ordinaire (lien symbolique exclu) ?
 fn est_fichier(chemin: &Path) -> bool {
     fs::symlink_metadata(chemin).is_ok_and(|m| m.is_file())
@@ -217,6 +309,9 @@ fn copier(
     };
     let remplace = est_fichier(&dst);
     let versionne = remplace && ctx.doit_versionner(dst_cote, true, chemin);
+    if let Err(m) = ctx.verifier_sans_lien(dst_cote, chemin, versionne) {
+        return erreur(r, journal, format!("Copie de {chemin} refusée : {m}"));
+    }
     if ctx.simulation {
         r.copies += 1;
         r.octets += meta.len();
@@ -326,6 +421,8 @@ fn copier_verifie(
     chemin: &str,
     journal: &mut Journal,
 ) -> Result<u64, EchecCopie> {
+    // Un reste de copie précédente en lecture seule empêcherait de recopier dessus.
+    let _ = rendre_modifiable(tmp);
     if !copie.verifier {
         return Ok((ctx.copieur)(src, tmp)?);
     }
@@ -334,6 +431,7 @@ fn copier_verifie(
         if tentative > 1 && copie.pause_s > 0 {
             std::thread::sleep(Duration::from_secs(u64::from(copie.pause_s)));
         }
+        let _ = rendre_modifiable(tmp);
         let octets = (ctx.copieur)(src, tmp)?;
         if hacher(src)? == hacher(tmp)? {
             if tentative > 1 {
@@ -374,23 +472,39 @@ fn copier_fichier(
     let tmp = dst.with_file_name(nom);
     let resultat = (|| {
         let octets = copier_verifie(ctx, &ctx.profil.copie, src, &tmp, chemin, journal)?;
+        // `fs::copy` reporte la lecture seule de la source sur le temporaire :
+        // on la retire pour poser la date, puis on la rétablit après le renommage.
+        let lecture_seule_retiree = rendre_modifiable(&tmp)?.is_some();
         fs::OpenOptions::new()
             .write(true)
             .open(&tmp)?
             .set_modified(meta.modified()?)?;
         let version = match racine_versionnee {
-            Some(racine) => Some(
-                versions::creer_version(
+            Some(racine) => {
+                let (v, detail) = versions::creer_version_avec_detail(
                     racine,
                     chemin,
                     &ctx.profil.versions,
                     versions::maintenant_local(),
                 )
-                .map_err(|e| EchecCopie::Autre(format!("mise en version impossible : {e}")))?,
-            ),
+                .map_err(|e| EchecCopie::Autre(format!("mise en version impossible : {e}")))?;
+                if let Some(d) = detail {
+                    journal.detail(&d);
+                }
+                Some(v)
+            }
             None => None,
         };
+        // Une destination existante en lecture seule (remplacement autorisé)
+        // ne peut pas être écrasée par le renommage sous Windows.
+        let permissions_destination = match fs::symlink_metadata(dst) {
+            Ok(m) if m.is_file() => rendre_modifiable(dst).ok().flatten(),
+            _ => None,
+        };
         if let Err(e) = fs::rename(&tmp, dst) {
+            if let Some(p) = permissions_destination {
+                let _ = fs::set_permissions(dst, p);
+            }
             if let Some(v) = &version {
                 if let Err(e2) = fs::rename(v, dst) {
                     return Err(EchecCopie::Autre(format!(
@@ -400,6 +514,11 @@ fn copier_fichier(
                 }
             }
             return Err(e.into());
+        }
+        if lecture_seule_retiree {
+            if let Err(e) = fs::set_permissions(dst, meta.permissions()) {
+                journal.detail(&format!("Lecture seule non rétablie sur {chemin} : {e}"));
+            }
         }
         Ok(SuccesCopie { octets, version })
     })();
@@ -411,6 +530,13 @@ fn copier_fichier(
 
 fn creer_dossier(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal: &mut Journal) {
     journal.detail(&format!("Création du dossier ({}) : {chemin}", cote.nom()));
+    if let Err(m) = ctx.verifier_sans_lien(cote, chemin, false) {
+        return erreur(
+            r,
+            journal,
+            format!("Création du dossier {chemin} refusée : {m}"),
+        );
+    }
     if ctx.simulation {
         r.dossiers_crees += 1;
         return;
@@ -422,6 +548,20 @@ fn creer_dossier(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, jour
             journal,
             format!("Création du dossier {chemin} impossible : {e}"),
         ),
+    }
+}
+
+/// Supprime un fichier ; un refus d'accès sur un fichier en lecture seule
+/// (autorisé par le profil) est retenté après avoir retiré la lecture seule.
+fn supprimer_fichier(cible: &Path) -> io::Result<()> {
+    match fs::remove_file(cible) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => match rendre_modifiable(cible) {
+            Ok(Some(ancien)) => fs::remove_file(cible).inspect_err(|_| {
+                let _ = fs::set_permissions(cible, ancien);
+            }),
+            _ => Err(e),
+        },
+        autre => autre,
     }
 }
 
@@ -462,6 +602,9 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
     let versionne = !est_dossier
         && meta.as_ref().is_ok_and(|m| m.is_file())
         && ctx.doit_versionner(cote, false, chemin);
+    if let Err(m) = ctx.verifier_sans_lien(cote, chemin, versionne) {
+        return erreur(r, journal, format!("Suppression de {chemin} refusée : {m}"));
+    }
     if ctx.simulation {
         r.suppressions += 1;
         if versionne {
@@ -470,13 +613,16 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
         return;
     }
     if versionne {
-        match versions::creer_version(
+        match versions::creer_version_avec_detail(
             ctx.racine(cote),
             chemin,
             &ctx.profil.versions,
             versions::maintenant_local(),
         ) {
-            Ok(v) => {
+            Ok((v, detail)) => {
+                if let Some(d) = detail {
+                    journal.detail(&d);
+                }
                 r.suppressions += 1;
                 r.versions_creees += 1;
                 journal.detail(&format!("Version conservée : {}", v.display()));
@@ -492,11 +638,18 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
     }
     let res = match meta {
         Ok(_) if est_dossier => fs::remove_dir(&cible),
-        Ok(_) => fs::remove_file(&cible),
+        Ok(_) => supprimer_fichier(&cible),
         Err(e) => Err(e),
     };
     match res {
         Ok(()) => r.suppressions += 1,
+        // Dossier orphelin dont le contenu est exclu ou ignoré : il est conservé,
+        // sans erreur ni avertissement (sinon le code de retour ne serait jamais 0).
+        Err(e) if est_dossier && e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+            journal.detail(&format!(
+                "Dossier conservé (il contient des éléments exclus ou ignorés) : {chemin}"
+            ));
+        }
         Err(e) => erreur(
             r,
             journal,
