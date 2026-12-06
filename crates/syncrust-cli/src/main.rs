@@ -124,7 +124,7 @@ fn executer() -> Result<i32, String> {
             let r = lancer(&p, simulation, &dossier).map_err(|e| e.to_string())?;
             println!(
                 "Copies : {}  Suppressions : {}  Dossiers créés : {}  Versions : {}  Erreurs : {}  Conflits : {}{}",
-                r.copies, r.suppressions, r.dossiers_crees, r.erreurs.len(), r.conflits.len(),
+                r.copies, r.suppressions, r.dossiers_crees, r.versions_creees, r.erreurs.len(), r.conflits.len(),
                 if simulation { "  (simulation)" } else { "" }
             );
             if let Some(a) = &r.abandon {
