@@ -142,35 +142,48 @@ pub fn lister_versions(
     for element in lecture {
         let element = element.map_err(|e| Erreur::io(&dossier, e))?;
         let nom = element.file_name().to_string_lossy().into_owned();
-        if let Some(date) = lire_horodatage(&nom, radical, ext) {
-            versions.push(VersionExistante {
-                chemin: element.path(),
-                date,
-            });
+        if let Some((date, n)) = lire_horodatage(&nom, radical, ext) {
+            versions.push((
+                n,
+                VersionExistante {
+                    chemin: element.path(),
+                    date,
+                },
+            ));
         }
     }
-    // Plus récente d'abord ; à date égale, le suffixe le plus grand est le plus récent.
-    versions.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.chemin.cmp(&a.chemin)));
-    Ok(versions)
+    // Plus récente d'abord ; à date égale, le plus grand suffixe numérique
+    // (` (10)` après ` (9)`, pas de suffixe = 1) est le plus récent.
+    versions.sort_by(|a, b| {
+        b.1.date
+            .cmp(&a.1.date)
+            .then_with(|| b.0.cmp(&a.0))
+            .then_with(|| b.1.chemin.cmp(&a.1.chemin))
+    });
+    Ok(versions.into_iter().map(|(_, v)| v).collect())
 }
 
-/// Extrait l'horodatage d'un nom de version de `radical` + `ext`.
-fn lire_horodatage(nom: &str, radical: &str, ext: &str) -> Option<NaiveDateTime> {
+/// Extrait l'horodatage et le numéro (suffixe ` (n)`, 1 sans suffixe) d'un nom
+/// de version de `radical` + `ext`.
+fn lire_horodatage(nom: &str, radical: &str, ext: &str) -> Option<(NaiveDateTime, u32)> {
     let nom_min = nom.to_lowercase();
     let debut = format!("{} [", radical.to_lowercase());
     let reste = nom_min.strip_prefix(&debut)?;
     let reste = reste.strip_suffix(&ext.to_lowercase())?;
     // `reste` = « AAAA-MM-JJ HHhMMmSSs] » éventuellement suivi de « (n) ».
     let (horodatage, fin) = reste.split_once(']')?;
-    let fin_ok = fin.is_empty()
-        || fin
-            .strip_prefix(" (")
-            .and_then(|f| f.strip_suffix(')'))
-            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    if !fin_ok {
-        return None;
-    }
-    NaiveDateTime::parse_from_str(horodatage, FORMAT_HORODATAGE).ok()
+    let numero = if fin.is_empty() {
+        1
+    } else {
+        let n = fin.strip_prefix(" (").and_then(|f| f.strip_suffix(')'))?;
+        if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        // Un nombre trop grand pour un u32 passe pour le plus récent.
+        n.parse::<u32>().unwrap_or(u32::MAX)
+    };
+    let date = NaiveDateTime::parse_from_str(horodatage, FORMAT_HORODATAGE).ok()?;
+    Some((date, numero))
 }
 
 /// Purge les versions d'un fichier : d'abord ne garde que les `max_versions`
@@ -269,7 +282,11 @@ mod tests {
     #[test]
     fn horodatage_relu() {
         let d = lire_horodatage("a [2026-03-04 05h06m07s] (12).txt", "a", ".txt");
-        assert_eq!(d, Some(date(2026, 3, 4, 5, 6, 7)));
+        assert_eq!(d, Some((date(2026, 3, 4, 5, 6, 7), 12)));
+        assert_eq!(
+            lire_horodatage("a [2026-03-04 05h06m07s].txt", "a", ".txt"),
+            Some((date(2026, 3, 4, 5, 6, 7), 1))
+        );
         assert_eq!(
             lire_horodatage("a [2026-03-04 05h06m07s].txt", "a", ""),
             None
@@ -279,5 +296,73 @@ mod tests {
             None
         );
         assert_eq!(lire_horodatage("a [pas une date].txt", "a", ".txt"), None);
+    }
+
+    /// Crée un fichier-version vide `<nom>` dans le dossier de versions de `a.txt`.
+    fn poser_version(racine: &Path, nom: &str) {
+        let dossier = racine.join(NOM_DOSSIER_VERSIONS);
+        fs::create_dir_all(&dossier).unwrap();
+        fs::write(dossier.join(nom), nom).unwrap();
+    }
+
+    fn noms_restants(racine: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(racine.join(NOM_DOSSIER_VERSIONS))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn purge_garde_la_plus_recente_a_date_egale() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = date(2026, 3, 4, 5, 6, 7);
+        poser_version(dir.path(), "a [2026-03-04 05h06m07s].txt");
+        poser_version(dir.path(), "a [2026-03-04 05h06m07s] (2).txt");
+        let cfg = Versions {
+            max_versions: 1,
+            ..Versions::default()
+        };
+        assert_eq!(purger(dir.path(), "a.txt", &cfg, t).unwrap(), 1);
+        assert_eq!(
+            noms_restants(dir.path()),
+            vec!["a [2026-03-04 05h06m07s] (2).txt"]
+        );
+    }
+
+    #[test]
+    fn purge_numero_10_apres_numero_9() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = date(2026, 3, 4, 5, 6, 7);
+        for n in ["", " (2)", " (9)", " (10)"] {
+            poser_version(dir.path(), &format!("a [2026-03-04 05h06m07s]{n}.txt"));
+        }
+        let cfg = Versions {
+            max_versions: 2,
+            ..Versions::default()
+        };
+        let liste = lister_versions(dir.path(), "a.txt", &cfg).unwrap();
+        let ordre: Vec<String> = liste
+            .iter()
+            .map(|v| v.chemin.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            ordre,
+            vec![
+                "a [2026-03-04 05h06m07s] (10).txt",
+                "a [2026-03-04 05h06m07s] (9).txt",
+                "a [2026-03-04 05h06m07s] (2).txt",
+                "a [2026-03-04 05h06m07s].txt",
+            ]
+        );
+        assert_eq!(purger(dir.path(), "a.txt", &cfg, t).unwrap(), 2);
+        assert_eq!(
+            noms_restants(dir.path()),
+            vec![
+                "a [2026-03-04 05h06m07s] (10).txt",
+                "a [2026-03-04 05h06m07s] (9).txt"
+            ]
+        );
     }
 }
