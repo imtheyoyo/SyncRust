@@ -35,10 +35,7 @@ fn defaut_vrai() -> bool {
     true
 }
 fn defaut_exclusions() -> Vec<String> {
-    vec![
-        "*.db-shm".to_string(),
-        "*.db-wal".to_string(),
-    ]
+    vec!["*.db-shm".to_string(), "*.db-wal".to_string()]
 }
 fn defaut_garde() -> u32 {
     100

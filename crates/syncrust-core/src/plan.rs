@@ -149,6 +149,13 @@ impl Contexte<'_> {
             Cote::Gauche => (g, d),
             Cote::Droite => (d, g),
         };
+        if self.profil.attributs.ne_pas_ecraser_lecture_seule && destination.lecture_seule {
+            self.avertissements.push(format!(
+                "{} : remplacement évité (fichier de destination en lecture seule)",
+                g.chemin_relatif
+            ));
+            return;
+        }
         if self.profil.decisions.ne_pas_remplacer_par_vide
             && source.taille == 0
             && destination.taille > 0
@@ -176,6 +183,30 @@ impl Contexte<'_> {
         let jours = i64::from(self.profil.decisions.delai_suppression_jours);
         if jours > 0 && e.mtime >= self.maintenant.saturating_sub(jours.saturating_mul(86_400)) {
             self.differees += 1;
+            return;
+        }
+        self.planifier_suppression_fichier(cote, e, cle);
+    }
+
+    /// Propagation d'une suppression en synchro (sans délai) : un dossier est
+    /// traité à la fin selon son contenu, un fichier tout de suite.
+    fn propager_suppression(&mut self, cote: Cote, e: &Entree, cle: &str) {
+        if e.est_dossier {
+            self.dossiers_a_supprimer.push((cle.to_string(), cote));
+        } else {
+            self.planifier_suppression_fichier(cote, e, cle);
+        }
+    }
+
+    /// Inscrit la suppression d'un fichier, sauf s'il est en lecture seule et
+    /// protégé par `ne_pas_supprimer_lecture_seule` (avertissement, le fichier
+    /// n'est alors pas compté comme supprimé : son dossier est donc conservé).
+    fn planifier_suppression_fichier(&mut self, cote: Cote, e: &Entree, cle: &str) {
+        if self.profil.attributs.ne_pas_supprimer_lecture_seule && e.lecture_seule {
+            self.avertissements.push(format!(
+                "{} : suppression évitée (fichier en lecture seule)",
+                e.chemin_relatif
+            ));
             return;
         }
         let (action, supprimes) = match cote {
@@ -455,10 +486,7 @@ fn seul_gauche(ctx: &mut Contexte, cle: &str, g: &Entree) {
     if ctx.mode == Mode::Synchro {
         if let Some(vu) = ctx.vu(cle) {
             if ctx.inchange(g, vu) {
-                ctx.suppressions.push((
-                    cle.to_string(),
-                    Action::SupprimerGauche(g.chemin_relatif.clone()),
-                ));
+                ctx.propager_suppression(Cote::Gauche, g, cle);
             } else {
                 ctx.conflit(&g.chemin_relatif, "Supprimé à droite mais modifié à gauche");
             }
@@ -483,10 +511,7 @@ fn seul_droite(ctx: &mut Contexte, cle: &str, d: &Entree) {
     if ctx.mode == Mode::Synchro {
         if let Some(vu) = ctx.vu(cle) {
             if ctx.inchange(d, vu) {
-                ctx.suppressions.push((
-                    cle.to_string(),
-                    Action::SupprimerDroite(d.chemin_relatif.clone()),
-                ));
+                ctx.propager_suppression(Cote::Droite, d, cle);
             } else {
                 ctx.conflit(&d.chemin_relatif, "Supprimé à gauche mais modifié à droite");
             }
@@ -695,5 +720,117 @@ mod tests {
                 Action::SupprimerGauche("b".into()),
             ]
         );
+    }
+
+    fn ro(mut e: (String, Entree)) -> (String, Entree) {
+        e.1.lecture_seule = true;
+        e
+    }
+
+    #[test]
+    fn suppression_de_lecture_seule_evitee_dans_tous_les_modes() {
+        let g = carte(vec![fic("a", 1, 100)]);
+        let d = carte(vec![
+            fic("a", 1, 100),
+            ro(fic("protege", 1, 1)),
+            fic("libre", 1, 1),
+            dos("rep"),
+            ro(fic("rep/p", 1, 1)),
+        ]);
+        let p = profil_avec(Mode::Miroir, |p| {
+            p.attributs.ne_pas_supprimer_lecture_seule = true
+        });
+        let plan = planifier_a(&p, &g, &d, None, 1_000_000_000);
+        // Le fichier protégé reste, et le dossier qui le contient aussi.
+        assert_eq!(plan.actions, vec![Action::SupprimerDroite("libre".into())]);
+        assert!(plan
+            .avertissements
+            .iter()
+            .any(|a| a.contains("protege") && a.contains("lecture seule")));
+        // Option désactivée : tout part.
+        let p = profil(Mode::Miroir);
+        let plan = planifier_a(&p, &g, &d, None, 1_000_000_000);
+        assert_eq!(plan.nb_suppressions(), 5 - 1);
+        // Option activée mais fichier modifiable : supprimé.
+        let d2 = carte(vec![fic("libre", 1, 1)]);
+        let p = profil_avec(Mode::Miroir, |p| {
+            p.attributs.ne_pas_supprimer_lecture_seule = true
+        });
+        let plan = planifier_a(&p, &g, &d2, None, 1_000_000_000);
+        assert_eq!(plan.nb_suppressions(), 1);
+    }
+
+    #[test]
+    fn suppression_propagee_en_synchro_evitee_si_lecture_seule() {
+        let b = base(&[("a", 1, 100), ("b", 1, 100), ("rep", 0, 0)]);
+        let g = carte(vec![
+            ro(fic("a", 1, 100)),
+            fic("b", 1, 100),
+            dos("rep"),
+            ro(fic("rep/x", 1, 100)),
+        ]);
+        let d = carte(vec![]);
+        let mut b = b;
+        b.fichiers_vus.insert(
+            "rep".into(),
+            FichierVu {
+                est_dossier: true,
+                taille: 0,
+                mtime: 0,
+            },
+        );
+        b.fichiers_vus.insert(
+            "rep/x".into(),
+            FichierVu {
+                est_dossier: false,
+                taille: 1,
+                mtime: 100,
+            },
+        );
+        let p = profil_avec(Mode::Synchro, |p| {
+            p.attributs.ne_pas_supprimer_lecture_seule = true
+        });
+        let plan = planifier_a(&p, &g, &d, Some(&b), 1_000_000_000);
+        assert_eq!(plan.actions, vec![Action::SupprimerGauche("b".into())]);
+        assert_eq!(
+            plan.avertissements
+                .iter()
+                .filter(|a| a.contains("suppression évitée"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn ecrasement_de_lecture_seule_evite_dans_tous_les_modes() {
+        let g = carte(vec![fic("a", 1, 900), fic("b", 1, 900)]);
+        let d = carte(vec![ro(fic("a", 2, 100)), fic("b", 2, 100)]);
+        for mode in [Mode::Sauvegarde, Mode::Miroir, Mode::Synchro] {
+            let p = profil_avec(mode, |p| p.attributs.ne_pas_ecraser_lecture_seule = true);
+            let plan = planifier_a(&p, &g, &d, None, 1_000_000_000);
+            assert_eq!(
+                plan.actions,
+                vec![Action::CopierGaucheVersDroite("b".into())],
+                "{mode:?}"
+            );
+            assert!(
+                plan.avertissements
+                    .iter()
+                    .any(|a| a.contains("a :") && a.contains("remplacement évité")),
+                "{mode:?}"
+            );
+            // Sans l'option : les deux fichiers sont copiés.
+            let plan = planifier_a(&profil(mode), &g, &d, None, 1_000_000_000);
+            assert_eq!(plan.actions.len(), 2, "{mode:?}");
+        }
+        // Synchro : la destination est à gauche quand la droite est plus récente.
+        let g = carte(vec![ro(fic("a", 1, 100))]);
+        let d = carte(vec![fic("a", 2, 900)]);
+        let p = profil_avec(Mode::Synchro, |p| {
+            p.attributs.ne_pas_ecraser_lecture_seule = true
+        });
+        let plan = planifier_a(&p, &g, &d, None, 1_000_000_000);
+        assert!(plan.actions.is_empty());
+        assert_eq!(plan.avertissements.len(), 1);
     }
 }
