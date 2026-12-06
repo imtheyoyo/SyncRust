@@ -95,13 +95,32 @@ pub fn creer_version(
     cfg: &Versions,
     maintenant: NaiveDateTime,
 ) -> Result<PathBuf> {
+    creer_version_avec_detail(racine, chemin_relatif, cfg, maintenant).map(|(chemin, _)| chemin)
+}
+
+/// Comme [`creer_version`] ; renvoie aussi, si le dossier de versions vient
+/// d'être créé et n'a pas pu être caché (Windows), un message de détail à
+/// porter au journal (l'échec n'empêche pas la mise en version).
+pub fn creer_version_avec_detail(
+    racine: &Path,
+    chemin_relatif: &str,
+    cfg: &Versions,
+    maintenant: NaiveDateTime,
+) -> Result<(PathBuf, Option<String>)> {
     let source = joindre(racine, chemin_relatif);
     let dossier = dossier_versions(racine, chemin_relatif, cfg);
     let nouveau_dossier = !dossier.exists();
     fs::create_dir_all(&dossier).map_err(|e| Erreur::io(&dossier, e))?;
-    if nouveau_dossier {
-        masquer_dossier(&dossier);
-    }
+    let detail = if nouveau_dossier {
+        masquer_dossier(&dossier).err().map(|e| {
+            format!(
+                "Dossier de versions non caché ({}) : {e}",
+                dossier.display()
+            )
+        })
+    } else {
+        None
+    };
     let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
     let horodatage = maintenant.format(FORMAT_HORODATAGE).to_string();
     let mut n = 1u32;
@@ -114,7 +133,7 @@ pub fn creer_version(
         let cible = dossier.join(format!("{radical} [{horodatage}]{suffixe}{ext}"));
         if fs::symlink_metadata(&cible).is_err() {
             fs::rename(&source, &cible).map_err(|e| Erreur::io(&source, e))?;
-            return Ok(cible);
+            return Ok((cible, detail));
         }
         n += 1;
     }
@@ -214,12 +233,38 @@ pub fn purger(
     Ok(supprimees)
 }
 
-/// Rend le dossier de versions caché (Windows).
-///
-/// TODO : poser l'attribut `FILE_ATTRIBUTE_HIDDEN` demande `SetFileAttributesW`
-/// (API Win32, donc `unsafe` ou une dépendance dédiée), interdit dans ce lot :
-/// le dossier reste visible pour l'instant. Sans effet hors Windows.
-fn masquer_dossier(_dossier: &Path) {}
+/// Rend le dossier de versions caché (attribut `FILE_ATTRIBUTE_HIDDEN`) sous
+/// Windows ; sans effet ailleurs.
+#[cfg(windows)]
+fn masquer_dossier(dossier: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, INVALID_FILE_ATTRIBUTES,
+    };
+    let chemin: Vec<u16> = dossier
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `chemin` est une chaîne UTF-16 terminée par 0, vivante pendant
+    // toute la durée des deux appels ; les fonctions ne la conservent pas et
+    // ne reçoivent aucun autre pointeur.
+    unsafe {
+        let attributs = GetFileAttributesW(chemin.as_ptr());
+        if attributs == INVALID_FILE_ATTRIBUTES {
+            return Err(std::io::Error::last_os_error());
+        }
+        if SetFileAttributesW(chemin.as_ptr(), attributs | FILE_ATTRIBUTE_HIDDEN) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn masquer_dossier(_dossier: &Path) -> std::io::Result<()> {
+    Ok(())
+}
 
 /// Fichier exclu du versionnage : motifs DOS de `versions.exclusions`
 /// (même moteur que les filtres du profil ; un motif invalide n'exclut rien).
