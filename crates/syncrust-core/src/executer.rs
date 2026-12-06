@@ -3,10 +3,11 @@
 use crate::etat;
 use crate::journal::Journal;
 use crate::plan::{Action, Plan};
-use crate::profil::{Copie, Mode, Profil};
+use crate::profil::{Copie, EmplacementVersions, Mode, Profil};
 use crate::scan::joindre;
 use crate::versions;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -74,9 +75,48 @@ struct Contexte<'a> {
     profil: &'a Profil,
     simulation: bool,
     copieur: &'a Copieur<'a>,
+    /// Suppressions prévues par le plan, par côté (chemins relatifs) : sert à
+    /// prédire, en simulation, quels dossiers seront réellement supprimés.
+    prevues_gauche: BTreeSet<&'a str>,
+    prevues_droite: BTreeSet<&'a str>,
 }
 
 impl Contexte<'_> {
+    /// Simulation : le dossier sera-t-il vide (donc supprimé) une fois toutes
+    /// les suppressions du plan faites ? Reproduit l'exécution réelle : un
+    /// élément non prévu, ou un `$SRV$` (existant, ou créé par la mise en version
+    /// d'un fichier supprimé), fait conserver le dossier.
+    fn serait_vide(&self, cote: Cote, chemin: &str) -> bool {
+        let prevues = match cote {
+            Cote::Gauche => &self.prevues_gauche,
+            Cote::Droite => &self.prevues_droite,
+        };
+        let Ok(lecture) = fs::read_dir(joindre(self.racine(cote), chemin)) else {
+            return false;
+        };
+        for element in lecture {
+            let Ok(element) = element else {
+                return false;
+            };
+            let nom = element.file_name().to_string_lossy().into_owned();
+            let enfant = format!("{chemin}/{nom}");
+            if !prevues.contains(enfant.as_str()) {
+                return false;
+            }
+            let est_dossier = element.file_type().is_ok_and(|t| t.is_dir());
+            if est_dossier {
+                if !self.serait_vide(cote, &enfant) {
+                    return false;
+                }
+            } else if self.doit_versionner(cote, false, &enfant)
+                && self.profil.versions.emplacement == EmplacementVersions::ParDossier
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     fn racine(&self, cote: Cote) -> &Path {
         match cote {
             Cote::Gauche => &self.profil.gauche,
@@ -132,10 +172,22 @@ pub fn executer_avec_copieur(
     journal: &mut Journal,
     copieur: &Copieur<'_>,
 ) -> Rapport {
+    let prevues = |gauche: bool| -> BTreeSet<&str> {
+        plan.actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SupprimerGauche(c) if gauche => Some(c.as_str()),
+                Action::SupprimerDroite(c) if !gauche => Some(c.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
     let ctx = Contexte {
         profil,
         simulation,
         copieur,
+        prevues_gauche: prevues(true),
+        prevues_droite: prevues(false),
     };
     let mut r = Rapport {
         simulation,
@@ -470,6 +522,26 @@ fn copier_fichier(
     let mut nom = dst.file_name().unwrap_or_default().to_os_string();
     nom.push(".syncrust.tmp");
     let tmp = dst.with_file_name(nom);
+    // Un temporaire qui serait un lien ne doit jamais être suivi (la copie et
+    // le changement de permissions écriraient ailleurs) : il est supprimé sans
+    // être suivi ; un dossier à cet emplacement bloque l'action.
+    if let Ok(m) = fs::symlink_metadata(&tmp) {
+        if est_lien(&m, false) {
+            fs::remove_file(&tmp)
+                .or_else(|_| fs::remove_dir(&tmp))
+                .map_err(|e| {
+                    EchecCopie::Autre(format!(
+                        "temporaire {} est un lien impossible à supprimer : {e}",
+                        tmp.display()
+                    ))
+                })?;
+        } else if m.is_dir() {
+            return Err(EchecCopie::Autre(format!(
+                "temporaire {} est un dossier",
+                tmp.display()
+            )));
+        }
+    }
     let resultat = (|| {
         let octets = copier_verifie(ctx, &ctx.profil.copie, src, &tmp, chemin, journal)?;
         // `fs::copy` reporte la lecture seule de la source sur le temporaire :
@@ -523,6 +595,8 @@ fn copier_fichier(
         Ok(SuccesCopie { octets, version })
     })();
     if resultat.is_err() {
+        // Sous Windows, un fichier en lecture seule ne peut pas être supprimé.
+        let _ = rendre_modifiable(&tmp);
         let _ = fs::remove_file(&tmp);
     }
     resultat
@@ -606,6 +680,13 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
         return erreur(r, journal, format!("Suppression de {chemin} refusée : {m}"));
     }
     if ctx.simulation {
+        // Comme en réel : un dossier qui ne sera pas vide est conservé, pas compté.
+        if est_dossier && !ctx.serait_vide(cote, chemin) {
+            journal.detail(&format!(
+                "Dossier conservé (il contient des éléments exclus ou ignorés) : {chemin}"
+            ));
+            return;
+        }
         r.suppressions += 1;
         if versionne {
             r.versions_creees += 1;

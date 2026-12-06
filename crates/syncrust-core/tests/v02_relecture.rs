@@ -439,3 +439,42 @@ fn i2_suppression_sautee_conserve_l_etat_de_base() {
     let r = b.lancer(&p, false);
     assert!(!b.d.join("f.txt").exists(), "{:?}", r.copies);
 }
+
+// ---------------------------------------------------------------- détails
+
+/// Un `x.syncrust.tmp` qui est un lien n'est jamais suivi : la cible reste
+/// intacte et la copie aboutit.
+#[cfg(unix)]
+#[test]
+fn temporaire_qui_est_un_lien_n_est_pas_suivi() {
+    let b = banc();
+    let hors = b.tmp.path().join("hors.txt");
+    fs::write(&hors, "intact").unwrap();
+    ecrire(&b.g, "a.txt", "contenu", T0);
+    std::os::unix::fs::symlink(&hors, b.d.join("a.txt.syncrust.tmp")).unwrap();
+    let r = b.lancer(&b.profil(Mode::Sauvegarde), false);
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+    assert_eq!(fs::read_to_string(&hors).unwrap(), "intact");
+    assert_eq!(lire(&b.d, "a.txt"), "contenu");
+    assert!(fs::symlink_metadata(b.d.join("a.txt.syncrust.tmp")).is_err());
+}
+
+/// I6 : un dossier conservé (contenu exclu) n'est compté ni en simulation ni en réel.
+#[test]
+fn i6_simulation_et_reel_comptent_les_memes_suppressions_de_dossiers() {
+    let b = banc();
+    ecrire(&b.g, "a.txt", "a", T0);
+    ecrire(&b.d, "a.txt", "a", T0);
+    ecrire(&b.d, "garde/x.keep", "x", T0);
+    ecrire(&b.d, "vide/y.txt", "y", T0);
+    let mut p = b.profil(Mode::Miroir);
+    p.exclusions = vec!["*.keep".to_string()];
+    let sim = b.lancer(&p, true);
+    let reel = b.lancer(&p, false);
+    assert!(reel.erreurs.is_empty(), "{:?}", reel.erreurs);
+    assert!(b.d.join("garde/x.keep").exists());
+    assert!(!b.d.join("vide").exists());
+    // vide/y.txt + vide : 2 suppressions ; garde : conservé, non compté.
+    assert_eq!(reel.suppressions, 2);
+    assert_eq!(sim.suppressions, reel.suppressions);
+}

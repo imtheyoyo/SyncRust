@@ -109,18 +109,22 @@ pub fn creer_version_avec_detail(
 ) -> Result<(PathBuf, Option<String>)> {
     let source = joindre(racine, chemin_relatif);
     let dossier = dossier_versions(racine, chemin_relatif, cfg);
-    let nouveau_dossier = !dossier.exists();
     fs::create_dir_all(&dossier).map_err(|e| Erreur::io(&dossier, e))?;
-    let detail = if nouveau_dossier {
-        masquer_dossier(&dossier).err().map(|e| {
-            format!(
-                "Dossier de versions non caché ({}) : {e}",
-                dossier.display()
-            )
-        })
-    } else {
-        None
-    };
+    // Masquage idempotent, à chaque création de version : couvre aussi un `$SRV$`
+    // déjà existant. Avec `emplacement = racine`, le dossier `<racine>/$SRV$`
+    // lui-même est caché, pas seulement ses sous-dossiers.
+    let mut a_masquer = vec![dossier.clone()];
+    if cfg.emplacement == EmplacementVersions::Racine {
+        let base = racine.join(NOM_DOSSIER_VERSIONS);
+        if base != dossier {
+            a_masquer.push(base);
+        }
+    }
+    let detail = a_masquer.iter().find_map(|d| {
+        masquer_dossier(d)
+            .err()
+            .map(|e| format!("Dossier de versions non caché ({}) : {e}", d.display()))
+    });
     let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
     let horodatage = maintenant.format(FORMAT_HORODATAGE).to_string();
     let mut n = 1u32;
@@ -409,5 +413,31 @@ mod tests {
                 "a [2026-03-04 05h06m07s] (9).txt"
             ]
         );
+    }
+
+    /// Avec `emplacement = racine`, le dossier `<racine>/$SRV$` lui-même est
+    /// caché (Windows), y compris s'il existait déjà.
+    #[cfg(windows)]
+    #[test]
+    fn emplacement_racine_cache_aussi_le_dossier_srv_de_la_racine() {
+        use crate::profil::EmplacementVersions;
+        use std::os::windows::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("sous")).unwrap();
+        fs::write(dir.path().join("sous").join("f.txt"), "x").unwrap();
+        // `$SRV$` préexistant, non caché.
+        fs::create_dir_all(dir.path().join(NOM_DOSSIER_VERSIONS)).unwrap();
+        let cfg = Versions {
+            emplacement: EmplacementVersions::Racine,
+            ..Versions::default()
+        };
+        creer_version(dir.path(), "sous/f.txt", &cfg, date(2026, 3, 4, 5, 6, 7)).unwrap();
+        for d in [
+            dir.path().join(NOM_DOSSIER_VERSIONS),
+            dir.path().join(NOM_DOSSIER_VERSIONS).join("sous"),
+        ] {
+            let attributs = fs::metadata(&d).unwrap().file_attributes();
+            assert!(attributs & 0x2 != 0, "{} n'est pas caché", d.display());
+        }
     }
 }
