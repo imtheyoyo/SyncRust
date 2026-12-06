@@ -279,7 +279,7 @@
    "s": "Sécurité",
    "t": "Écriture à travers une jonction de la destination refusée",
    "steps": "Profil j1 sauvegarde\nNew-Item -ItemType Directory \"$T\\j1\\externe\" -Force | Out-Null\nF j1\\g\\lien\\x.txt \"secret\"\nNew-Item -ItemType Junction -Path \"$T\\j1\\d\\lien\" -Target \"$T\\j1\\externe\" | Out-Null\nRun j1\nL j1\nGet-Content (Get-ChildItem \"$T\\journaux\\j1_*.log\" | Select-Object -Last 1) | Select-String \"traversant\"",
-   "att": "Erreurs : 1, code=2. Le dossier j1\\externe\\ reste vide. Le journal contient « chemin traversant un lien : … »."
+   "att": "Erreurs : 2 (création du dossier et copie refusées), code=2. Le dossier j1\\externe\\ reste vide. Le journal contient « chemin traversant un lien : … »."
   },
   {
    "id": "R-40",
