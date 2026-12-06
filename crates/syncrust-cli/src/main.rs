@@ -123,7 +123,7 @@ fn executer() -> Result<i32, String> {
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
             let r = lancer(&p, simulation, &dossier).map_err(|e| e.to_string())?;
             println!(
-                "Copies : {}  Suppressions : {}  Dossiers créés : {}  Erreurs : {}  Conflits : {}{}",
+                "Copies : {}  Suppressions : {}  Dossiers créés : {}  Versions : {}  Erreurs : {}  Conflits : {}{}",
                 r.copies, r.suppressions, r.dossiers_crees, r.erreurs.len(), r.conflits.len(),
                 if simulation { "  (simulation)" } else { "" }
             );

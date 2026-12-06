@@ -1,0 +1,283 @@
+//! Versionnage : avant de remplacer ou supprimer un fichier d'un côté
+//! versionné, il est déplacé (renommage, même volume) dans un dossier `$SRV$`.
+//!
+//! Nom d'une version : `<nom> [AAAA-MM-JJ HHhMMmSSs].<ext>` (heure locale de
+//! création de la version) ; en cas de collision, ` (2)`, ` (3)`… est ajouté
+//! après l'horodatage. L'horodatage du nom sert à la purge.
+
+use crate::erreur::{Erreur, Result};
+use crate::profil::{EmplacementVersions, QuandVersionner, Versions};
+use crate::scan::joindre;
+use chrono::{Duration, Local, NaiveDateTime};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Nom du dossier de versions.
+pub const NOM_DOSSIER_VERSIONS: &str = "$SRV$";
+
+/// Format de l'horodatage dans le nom d'une version.
+const FORMAT_HORODATAGE: &str = "%Y-%m-%d %Hh%Mm%Ss";
+
+/// Instant présent en heure locale (valeur à passer comme « maintenant »).
+pub fn maintenant_local() -> NaiveDateTime {
+    Local::now().naive_local()
+}
+
+/// Vrai si le nom (d'un élément d'un dossier) est un dossier de versions.
+pub fn est_dossier_versions(nom: &str) -> bool {
+    nom.eq_ignore_ascii_case(NOM_DOSSIER_VERSIONS)
+}
+
+/// Indique si une opération doit conserver une version du fichier.
+///
+/// `cote_versionne` : le côté concerné est-il versionné (`versions.gauche` ou
+/// `versions.droite`) ; `remplacement` : vrai pour un remplacement, faux pour
+/// une suppression ; `chemin_relatif` : chemin du fichier (séparateur `/`).
+pub fn doit_versionner(
+    cfg: &Versions,
+    cote_versionne: bool,
+    remplacement: bool,
+    chemin_relatif: &str,
+) -> bool {
+    if !cote_versionne {
+        return false;
+    }
+    let quand_ok = match cfg.quand {
+        QuandVersionner::RemplaceEtSupprime => true,
+        QuandVersionner::Remplace => remplacement,
+        QuandVersionner::Supprime => !remplacement,
+    };
+    quand_ok && !est_exclu(&cfg.exclusions, chemin_relatif)
+}
+
+/// Dossier de versions d'un fichier.
+///
+/// `par_dossier` : `<dossier du fichier>/$SRV$` ; `racine` :
+/// `<racine>/$SRV$/<dossier relatif du fichier>`.
+pub fn dossier_versions(racine: &Path, chemin_relatif: &str, cfg: &Versions) -> PathBuf {
+    let parent_relatif = match chemin_relatif.rfind('/') {
+        Some(i) => &chemin_relatif[..i],
+        None => "",
+    };
+    match cfg.emplacement {
+        EmplacementVersions::ParDossier => {
+            joindre(racine, parent_relatif).join(NOM_DOSSIER_VERSIONS)
+        }
+        EmplacementVersions::Racine => {
+            let base = racine.join(NOM_DOSSIER_VERSIONS);
+            if parent_relatif.is_empty() {
+                base
+            } else {
+                joindre(&base, parent_relatif)
+            }
+        }
+    }
+}
+
+/// Sépare un nom de fichier en (radical, extension avec le point ou vide).
+fn separer_nom(nom: &str) -> (&str, &str) {
+    match nom.rfind('.') {
+        Some(i) if i > 0 => (&nom[..i], &nom[i..]),
+        _ => (nom, ""),
+    }
+}
+
+fn nom_fichier(chemin_relatif: &str) -> &str {
+    chemin_relatif.rsplit('/').next().unwrap_or(chemin_relatif)
+}
+
+/// Déplace `<racine>/<chemin_relatif>` dans son dossier de versions et renvoie
+/// le chemin de la version. Le fichier n'est jamais copié ni supprimé : un
+/// simple renommage. En cas d'échec, le fichier reste à sa place.
+pub fn creer_version(
+    racine: &Path,
+    chemin_relatif: &str,
+    cfg: &Versions,
+    maintenant: NaiveDateTime,
+) -> Result<PathBuf> {
+    let source = joindre(racine, chemin_relatif);
+    let dossier = dossier_versions(racine, chemin_relatif, cfg);
+    let nouveau_dossier = !dossier.exists();
+    fs::create_dir_all(&dossier).map_err(|e| Erreur::io(&dossier, e))?;
+    if nouveau_dossier {
+        masquer_dossier(&dossier);
+    }
+    let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
+    let horodatage = maintenant.format(FORMAT_HORODATAGE).to_string();
+    let mut n = 1u32;
+    loop {
+        let suffixe = if n == 1 {
+            String::new()
+        } else {
+            format!(" ({n})")
+        };
+        let cible = dossier.join(format!("{radical} [{horodatage}]{suffixe}{ext}"));
+        if fs::symlink_metadata(&cible).is_err() {
+            fs::rename(&source, &cible).map_err(|e| Erreur::io(&source, e))?;
+            return Ok(cible);
+        }
+        n += 1;
+    }
+}
+
+/// Une version existante d'un fichier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionExistante {
+    pub chemin: PathBuf,
+    pub date: NaiveDateTime,
+}
+
+/// Liste les versions d'un fichier, de la plus récente à la plus ancienne.
+pub fn lister_versions(
+    racine: &Path,
+    chemin_relatif: &str,
+    cfg: &Versions,
+) -> Result<Vec<VersionExistante>> {
+    let dossier = dossier_versions(racine, chemin_relatif, cfg);
+    let Ok(lecture) = fs::read_dir(&dossier) else {
+        return Ok(Vec::new());
+    };
+    let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
+    let mut versions = Vec::new();
+    for element in lecture {
+        let element = element.map_err(|e| Erreur::io(&dossier, e))?;
+        let nom = element.file_name().to_string_lossy().into_owned();
+        if let Some(date) = lire_horodatage(&nom, radical, ext) {
+            versions.push(VersionExistante {
+                chemin: element.path(),
+                date,
+            });
+        }
+    }
+    // Plus récente d'abord ; à date égale, le suffixe le plus grand est le plus récent.
+    versions.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.chemin.cmp(&a.chemin)));
+    Ok(versions)
+}
+
+/// Extrait l'horodatage d'un nom de version de `radical` + `ext`.
+fn lire_horodatage(nom: &str, radical: &str, ext: &str) -> Option<NaiveDateTime> {
+    let nom_min = nom.to_lowercase();
+    let debut = format!("{} [", radical.to_lowercase());
+    let reste = nom_min.strip_prefix(&debut)?;
+    let reste = reste.strip_suffix(&ext.to_lowercase())?;
+    // `reste` = « AAAA-MM-JJ HHhMMmSSs] » éventuellement suivi de « (n) ».
+    let (horodatage, fin) = reste.split_once(']')?;
+    let fin_ok = fin.is_empty()
+        || fin
+            .strip_prefix(" (")
+            .and_then(|f| f.strip_suffix(')'))
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if !fin_ok {
+        return None;
+    }
+    NaiveDateTime::parse_from_str(horodatage, FORMAT_HORODATAGE).ok()
+}
+
+/// Purge les versions d'un fichier : d'abord ne garde que les `max_versions`
+/// plus récentes (0 = illimité), puis supprime celles de plus de `max_jours`
+/// jours (0 = illimité, âge calculé depuis l'horodatage du nom). Renvoie le
+/// nombre de versions supprimées.
+pub fn purger(
+    racine: &Path,
+    chemin_relatif: &str,
+    cfg: &Versions,
+    maintenant: NaiveDateTime,
+) -> Result<usize> {
+    let versions = lister_versions(racine, chemin_relatif, cfg)?;
+    let mut supprimees = 0;
+    let limite = if cfg.max_jours == 0 {
+        None
+    } else {
+        maintenant.checked_sub_signed(Duration::days(i64::from(cfg.max_jours)))
+    };
+    for (rang, v) in versions.iter().enumerate() {
+        let trop_nombreuse = cfg.max_versions > 0 && rang >= cfg.max_versions as usize;
+        let trop_ancienne = limite.is_some_and(|l| v.date < l);
+        if trop_nombreuse || trop_ancienne {
+            fs::remove_file(&v.chemin).map_err(|e| Erreur::io(&v.chemin, e))?;
+            supprimees += 1;
+        }
+    }
+    Ok(supprimees)
+}
+
+/// Rend le dossier de versions caché (Windows).
+///
+/// TODO : poser l'attribut `FILE_ATTRIBUTE_HIDDEN` demande `SetFileAttributesW`
+/// (API Win32, donc `unsafe` ou une dépendance dédiée), interdit dans ce lot :
+/// le dossier reste visible pour l'instant. Sans effet hors Windows.
+fn masquer_dossier(_dossier: &Path) {}
+
+/// Fichier exclu du versionnage : motifs DOS de `versions.exclusions`
+/// (même moteur que les filtres du profil ; un motif invalide n'exclut rien).
+fn est_exclu(exclusions: &[String], chemin_relatif: &str) -> bool {
+    if exclusions.is_empty() {
+        return false;
+    }
+    match crate::filtre::Filtre::nouveau(crate::profil::TypeFiltre::Dos, &[], exclusions) {
+        Ok(f) => !f.retenir(chemin_relatif, false),
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn date(a: i32, m: u32, j: u32, h: u32, mi: u32, s: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(a, m, j)
+            .unwrap()
+            .and_hms_opt(h, mi, s)
+            .unwrap()
+    }
+
+    #[test]
+    fn motifs_dos() {
+        let ex = |m: &str, c: &str| est_exclu(&[m.to_string()], c);
+        assert!(ex("*.tmp", "a/b.TMP"));
+        assert!(ex("\\Sous\\*", "sous/f.txt"));
+        assert!(ex("*\\cache\\*", "x/Cache/y.bin"));
+        assert!(ex("\\a?.txt", "ab.txt"));
+        assert!(!ex("\\a?.txt", "abc.txt"));
+        assert!(!ex("*.tmp", "a/b.txt"));
+        assert!(ex("*.log/*.tmp", "z.tmp"));
+        assert!(!est_exclu(&[], "a.txt"));
+    }
+
+    #[test]
+    fn noms_de_versions() {
+        let t = date(2026, 3, 4, 5, 6, 7);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let cfg = Versions::default();
+        let v = creer_version(dir.path(), "a.txt", &cfg, t).unwrap();
+        assert_eq!(
+            v,
+            dir.path()
+                .join("$SRV$")
+                .join("a [2026-03-04 05h06m07s].txt")
+        );
+        fs::write(dir.path().join("a.txt"), "y").unwrap();
+        let v2 = creer_version(dir.path(), "a.txt", &cfg, t).unwrap();
+        assert!(v2.ends_with("a [2026-03-04 05h06m07s] (2).txt"));
+        fs::write(dir.path().join("sans_ext"), "z").unwrap();
+        let v3 = creer_version(dir.path(), "sans_ext", &cfg, t).unwrap();
+        assert!(v3.ends_with("sans_ext [2026-03-04 05h06m07s]"));
+    }
+
+    #[test]
+    fn horodatage_relu() {
+        let d = lire_horodatage("a [2026-03-04 05h06m07s] (12).txt", "a", ".txt");
+        assert_eq!(d, Some(date(2026, 3, 4, 5, 6, 7)));
+        assert_eq!(
+            lire_horodatage("a [2026-03-04 05h06m07s].txt", "a", ""),
+            None
+        );
+        assert_eq!(
+            lire_horodatage("b [2026-03-04 05h06m07s].txt", "a", ".txt"),
+            None
+        );
+        assert_eq!(lire_horodatage("a [pas une date].txt", "a", ".txt"), None);
+    }
+}

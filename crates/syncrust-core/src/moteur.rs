@@ -7,6 +7,7 @@ use crate::garde;
 use crate::journal::{horodatage_compact_maintenant, Journal};
 use crate::plan::planifier;
 use crate::profil::{Mode, Profil};
+use crate::programmes::{self, DecisionAvant};
 use crate::scan::scanner_profil;
 use crate::variables::{autoinc_incrementer, developper_profil, Contexte};
 use std::fs;
@@ -42,15 +43,50 @@ pub fn lancer_avec(
         horodatage_compact_maintenant()
     ));
 
-    let mut rapport = match preparer_et_executer(profil, simulation, &mut journal) {
-        Ok(r) => r,
-        Err(e) => {
-            journal.erreur(&e.to_string());
-            journal.info("Fin (échec)");
-            let _ = journal.ecrire_fichier(&chemin_journal);
-            return Err(e);
+    // Programme « avant » : avant tout accès aux dossiers (il peut les monter).
+    let mut avertissements_avant = Vec::new();
+    let mut abandon_avant = None;
+    let ctx = Contexte::depuis_profil(profil);
+    let profil_dev = developper_profil(profil, &ctx);
+    if let Some(p) = &profil_dev.programme_avant {
+        match programmes::executer_avant(p, simulation, &mut journal) {
+            DecisionAvant::Continuer(avert) => avertissements_avant.extend(avert),
+            DecisionAvant::Abandonner(msg) => abandon_avant = Some(msg),
         }
+    }
+
+    let mut rapport = match abandon_avant {
+        Some(msg) => Rapport {
+            abandon: Some(msg),
+            simulation,
+            ..Rapport::default()
+        },
+        None => match preparer_et_executer(profil, simulation, &mut journal) {
+            Ok(r) => r,
+            Err(e) => {
+                journal.erreur(&e.to_string());
+                journal.info("Fin (échec)");
+                let _ = journal.ecrire_fichier(&chemin_journal);
+                return Err(e);
+            }
+        },
     };
+    rapport.avertissements.extend(avertissements_avant);
+    // Programme « après » (exécution, échec ou abandon).
+    let ctx_apres = ctx
+        .avec_supplementaire(
+            "PROFILEFAILED",
+            if rapport.abandon.is_some() || !rapport.erreurs.is_empty() {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .avec_supplementaire("RUNRESULT", programmes::resultat_execution(&rapport));
+    if let Some(p) = &developper_profil(profil, &ctx_apres).programme_apres {
+        let avert = programmes::executer_apres(p, simulation, &rapport, &mut journal);
+        rapport.avertissements.extend(avert);
+    }
     journal.info("Fin");
     match journal.ecrire_fichier(&chemin_journal) {
         Ok(()) => rapport.journal = Some(chemin_journal),
