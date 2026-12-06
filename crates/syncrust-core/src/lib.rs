@@ -23,7 +23,7 @@ pub use comparaison::{comparer, contenus_identiques, hacher_fichier, EtatCompara
 pub use erreur::{Erreur, Result};
 pub use etat::{Etat, FichierVu};
 pub use executer::{code_retour, executer, Rapport};
-pub use filtre::{filtrer_tailles, Filtre};
+pub use filtre::{avertissements_barre_oblique, filtrer_tailles, Filtre};
 pub use garde::{verifier, verifier_tout, Abandon, GardeFou};
 pub use journal::Journal;
 pub use moteur::{lancer, lancer_avec};
@@ -37,8 +37,8 @@ pub use programmes::{
     codes_acceptes, lancer_programme, lancer_programme_avec_env, ResultatProgramme,
 };
 pub use scan::{
-    ignorer_selon_attributs, scanner, scanner_avec_reserves, scanner_profil,
-    scanner_profil_avec_avertissements, Entree,
+    ignorer_selon_attributs, retirer_ecartes_par_attributs, scanner, scanner_avec_reserves,
+    scanner_detaille, scanner_profil, scanner_profil_avec_avertissements, Entree,
 };
 pub use variables::{
     autoinc_courant, autoinc_incrementer, developper, developper_profil, developper_profil_verifie,

@@ -3,7 +3,7 @@
 use crate::erreur::{Erreur, Result};
 use crate::filtre::{filtrer_tailles, Filtre};
 use crate::profil::{Attributs, Profil};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -67,6 +67,19 @@ fn attributs_bruts(_meta: &fs::Metadata) -> u32 {
     0
 }
 
+/// Résultat détaillé du scan d'un côté.
+#[derive(Debug, Default)]
+pub struct ResultatScan {
+    /// Éléments retenus, indexés par chemin relatif en minuscules.
+    pub entrees: CarteEntrees,
+    /// Chemins relatifs des éléments ignorés à cause d'un nom réservé.
+    pub reserves: Vec<String>,
+    /// Clés (chemins relatifs en minuscules) des éléments écartés par les
+    /// règles d'attributs. Un dossier écarté n'est pas parcouru : son contenu
+    /// n'y figure pas, mais [`retirer_ecartes_par_attributs`] l'écarte aussi.
+    pub ecartes_attributs: Vec<String>,
+}
+
 /// Scanne `racine` et renvoie les éléments indexés par chemin relatif en minuscules.
 /// Le filtre et les règles d'attributs s'appliquent pendant le parcours : un
 /// dossier écarté n'est pas parcouru. Les dossiers `$SRV$` et les fichiers
@@ -77,7 +90,7 @@ pub fn scanner(
     filtre: &Filtre,
     attributs: &Attributs,
 ) -> Result<BTreeMap<String, Entree>> {
-    Ok(scanner_avec_reserves(racine, filtre, attributs, true)?.0)
+    Ok(scanner_detaille(racine, filtre, attributs, true)?.entrees)
 }
 
 /// Comme [`scanner`], et renvoie aussi les chemins relatifs des éléments
@@ -91,19 +104,60 @@ pub fn scanner_avec_reserves(
     attributs: &Attributs,
     versionne: bool,
 ) -> Result<(BTreeMap<String, Entree>, Vec<String>)> {
-    let mut resultat = BTreeMap::new();
-    let mut reserves = Vec::new();
+    let r = scanner_detaille(racine, filtre, attributs, versionne)?;
+    Ok((r.entrees, r.reserves))
+}
+
+/// Comme [`scanner_avec_reserves`], et remonte aussi les éléments écartés par
+/// les règles d'attributs (voir [`ResultatScan`]).
+pub fn scanner_detaille(
+    racine: &Path,
+    filtre: &Filtre,
+    attributs: &Attributs,
+    versionne: bool,
+) -> Result<ResultatScan> {
+    let mut resultat = ResultatScan::default();
     if racine.is_dir() {
         let mut ctx = Parcours {
             filtre,
             attributs,
             versionne,
             resultat: &mut resultat,
-            reserves: &mut reserves,
         };
         parcourir(racine, "", &mut ctx)?;
     }
-    Ok((resultat, reserves))
+    Ok(resultat)
+}
+
+/// Retire des deux cartes les éléments écartés par les attributs d'UN côté
+/// (`ecartes_gauche`, `ecartes_droite` : clés en minuscules). Sans cela, un
+/// fichier qui prend un attribut ignoré d'un seul côté serait vu comme supprimé
+/// de ce côté, et sa copie de l'autre côté serait supprimée en synchro. Un
+/// dossier écarté entraîne tout son contenu.
+pub fn retirer_ecartes_par_attributs(
+    gauche: &mut CarteEntrees,
+    droite: &mut CarteEntrees,
+    ecartes_gauche: &[String],
+    ecartes_droite: &[String],
+) {
+    if ecartes_gauche.is_empty() && ecartes_droite.is_empty() {
+        return;
+    }
+    let ecartes: BTreeSet<&str> = ecartes_gauche
+        .iter()
+        .chain(ecartes_droite)
+        .map(String::as_str)
+        .collect();
+    // Vrai si la clé, ou l'un de ses dossiers parents, est écartée.
+    let est_ecarte = |cle: &str| -> bool {
+        if ecartes.contains(cle) {
+            return true;
+        }
+        cle.match_indices('/')
+            .any(|(i, _)| ecartes.contains(&cle[..i]))
+    };
+    gauche.retain(|k, _| !est_ecarte(k));
+    droite.retain(|k, _| !est_ecarte(k));
 }
 
 /// Scanne les deux côtés d'un profil (variables déjà développées) avec son
@@ -121,19 +175,28 @@ pub fn scanner_profil_avec_avertissements(
     profil: &Profil,
 ) -> Result<(CarteEntrees, CarteEntrees, Vec<String>)> {
     let filtre = Filtre::depuis_profil(profil)?;
-    let (mut gauche, rg) = scanner_avec_reserves(
+    let sg = scanner_detaille(
         &profil.gauche,
         &filtre,
         &profil.attributs,
         profil.versions.gauche,
     )?;
-    let (mut droite, rd) = scanner_avec_reserves(
+    let sd = scanner_detaille(
         &profil.droite,
         &filtre,
         &profil.attributs,
         profil.versions.droite,
     )?;
+    let (mut gauche, mut droite) = (sg.entrees, sd.entrees);
+    // Les attributs jugés d'un seul côté feraient passer l'élément pour supprimé.
+    retirer_ecartes_par_attributs(
+        &mut gauche,
+        &mut droite,
+        &sg.ecartes_attributs,
+        &sd.ecartes_attributs,
+    );
     filtrer_tailles(profil, &mut gauche, &mut droite);
+    let (rg, rd) = (sg.reserves, sd.reserves);
     let avertissements = rg
         .iter()
         .map(|r| (r, "gauche"))
@@ -148,8 +211,7 @@ struct Parcours<'a> {
     filtre: &'a Filtre,
     attributs: &'a Attributs,
     versionne: bool,
-    resultat: &'a mut BTreeMap<String, Entree>,
-    reserves: &'a mut Vec<String>,
+    resultat: &'a mut ResultatScan,
 }
 
 fn parcourir(dossier: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<()> {
@@ -171,12 +233,12 @@ fn parcourir(dossier: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<()> {
         };
         if est_dossier && nom.eq_ignore_ascii_case(DOSSIER_VERSIONS) {
             if !ctx.versionne {
-                ctx.reserves.push(relatif);
+                ctx.resultat.reserves.push(relatif);
             }
             continue;
         }
         if !est_dossier && nom.to_lowercase().ends_with(SUFFIXE_TEMPORAIRE) {
-            ctx.reserves.push(relatif);
+            ctx.resultat.reserves.push(relatif);
             continue;
         }
         if !ctx.filtre.retenir(&relatif, est_dossier) {
@@ -184,9 +246,10 @@ fn parcourir(dossier: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<()> {
         }
         let bruts = attributs_bruts(&meta);
         if ignorer_selon_attributs(bruts, est_dossier, ctx.attributs) {
+            ctx.resultat.ecartes_attributs.push(cle(&relatif));
             continue;
         }
-        ctx.resultat.insert(
+        ctx.resultat.entrees.insert(
             cle(&relatif),
             Entree {
                 chemin_relatif: relatif.clone(),
