@@ -19,6 +19,15 @@ pub enum Action {
     CreerDossierDroite(String),
     /// Conflit non résolu : chemin et raison.
     Conflit(String, String),
+    /// Recrée à droite le lien (symbolique ou jonction) de la gauche (`copier_lien`).
+    CopierLienGaucheVersDroite(String),
+    /// Recrée à gauche le lien de la droite (`copier_lien`).
+    CopierLienDroiteVersGauche(String),
+    /// Copie la seule sécurité NTFS de la gauche vers la droite
+    /// (`securite.comparer` : le contenu est identique).
+    CopierSecuriteGaucheVersDroite(String),
+    /// Copie la seule sécurité NTFS de la droite vers la gauche.
+    CopierSecuriteDroiteVersGauche(String),
 }
 
 /// Conflit signalé (également présent dans les actions).
@@ -41,6 +50,12 @@ pub struct Plan {
     /// les modifications des deux côtés restent détectées au passage suivant.
     #[serde(skip)]
     pub base_conservee: Vec<String>,
+    /// Groupes de liens physiques à recréer à droite après les copies
+    /// (`liens.liens_physiques`, lot A) : chaque groupe liste les chemins
+    /// relatifs (casse d'origine, séparateur `/`) d'au moins deux fichiers de
+    /// la gauche partageant la même identité ; le premier est la référence.
+    #[serde(skip)]
+    pub groupes_liens_physiques: Vec<Vec<String>>,
 }
 
 impl Plan {
@@ -328,6 +343,7 @@ pub fn planifier_a(
         conflits: ctx.conflits,
         avertissements,
         base_conservee: ctx.base_conservee.into_iter().collect(),
+        groupes_liens_physiques: Vec::new(),
     }
 }
 
@@ -354,6 +370,13 @@ fn resoudre_dossiers(
             continue;
         }
         let Some(e) = carte.get(&cle) else { continue };
+        // Un dossier dont une partie du contenu a été écartée (filtre,
+        // attributs, nom réservé, lien ignoré) n'est jamais « vide » : ni
+        // action, ni avertissement « seront supprimé(s) » pour un dossier
+        // que l'exécution conserverait de toute façon.
+        if e.contient_ecartes {
+            continue;
+        }
         supprimes.insert(cle.clone());
         let action = match cote {
             Cote::Gauche => Action::SupprimerGauche(e.chemin_relatif.clone()),
@@ -562,6 +585,7 @@ mod tests {
                 mtime,
                 attributs: 0,
                 lecture_seule: false,
+                ..Default::default()
             },
         )
     }
@@ -575,6 +599,7 @@ mod tests {
                 mtime: 0,
                 attributs: 0,
                 lecture_seule: false,
+                ..Default::default()
             },
         )
     }

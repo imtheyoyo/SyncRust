@@ -97,6 +97,7 @@ mod tests {
             mtime,
             attributs: 0,
             lecture_seule: false,
+            ..Default::default()
         }
     }
 

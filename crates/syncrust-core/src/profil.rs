@@ -268,6 +268,251 @@ impl Default for AutoInc {
     }
 }
 
+/// Élévation (droits d'administrateur) demandée par le profil.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Elevation {
+    /// Aucune exigence (défaut).
+    #[default]
+    Indifferent,
+    /// Le processus doit être élevé : sinon la CLI interactive relance
+    /// l'exécution élevée, et toute autre exécution échoue clairement.
+    Toujours,
+    /// Le processus ne doit pas être élevé : s'il l'est, l'exécution échoue.
+    Jamais,
+}
+
+/// Copie de la sécurité NTFS (propriétaire, groupe, DACL, SACL).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Securite {
+    /// Copie la sécurité à la copie d'un fichier et à la création d'un dossier.
+    pub copier: bool,
+    /// Composant copié si `copier` : le propriétaire.
+    pub proprietaire: bool,
+    /// Composant copié si `copier` : le groupe principal.
+    pub groupe: bool,
+    /// Composant copié si `copier` : la liste de contrôle d'accès (DACL).
+    pub dacl: bool,
+    /// Composant copié si `copier` : la liste d'audit (SACL), qui exige le
+    /// privilège `SeSecurityPrivilege`.
+    pub sacl: bool,
+    /// Une sécurité seule différente donne une action « sécurité »
+    /// (sauvegarde et miroir ; exige `copier`).
+    pub comparer: bool,
+}
+
+impl Default for Securite {
+    fn default() -> Self {
+        Securite {
+            copier: false,
+            proprietaire: true,
+            groupe: true,
+            dacl: true,
+            sacl: false,
+            comparer: false,
+        }
+    }
+}
+
+/// Traitement d'un lien symbolique ou d'une jonction rencontré au scan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraitementLien {
+    /// Le lien est ignoré (comportement v0.2, défaut).
+    #[default]
+    Ignorer,
+    /// Le lien est suivi : le contenu de la cible est copié en éléments réels.
+    Suivre,
+    /// Le lien est recréé à l'identique à destination.
+    CopierLien,
+}
+
+/// Liens symboliques, jonctions et liens physiques.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Liens {
+    /// Liens vers des fichiers.
+    pub fichiers: TraitementLien,
+    /// Liens vers des dossiers, jonctions comprises.
+    pub dossiers: TraitementLien,
+    /// `copier_lien` : réécrit les cibles ABSOLUES situées sous la racine source.
+    pub corriger_cible: bool,
+    /// Une jonction cachée et système (compatibilité) n'est jamais suivie.
+    pub ignorer_jonctions_systeme: bool,
+    /// Recrée à destination les liens physiques entre fichiers du même groupe.
+    pub liens_physiques: bool,
+}
+
+impl Default for Liens {
+    fn default() -> Self {
+        Liens {
+            fichiers: TraitementLien::Ignorer,
+            dossiers: TraitementLien::Ignorer,
+            corriger_cible: true,
+            ignorer_jonctions_systeme: true,
+            liens_physiques: false,
+        }
+    }
+}
+
+/// Quand lire un fichier dans un instantané VSS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeVss {
+    /// Jamais d'instantané (défaut).
+    #[default]
+    Non,
+    /// Instantané créé au premier fichier verrouillé.
+    SiVerrouille,
+    /// Scan et copie depuis un instantané créé avant le scan.
+    Toujours,
+}
+
+/// Fichiers verrouillés ou inaccessibles en lecture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Verrous {
+    /// Nouvelles tentatives sur un fichier verrouillé (0 = échec immédiat).
+    pub essais: u32,
+    /// Pause en secondes entre deux tentatives.
+    pub pause_s: u32,
+    /// Lecture depuis un instantané VSS.
+    pub vss: ModeVss,
+    /// Accès refusé : relecture avec le privilège de sauvegarde.
+    pub lecture_sauvegarde: bool,
+}
+
+impl Default for Verrous {
+    fn default() -> Self {
+        Verrous {
+            essais: 0,
+            pause_s: 5,
+            vss: ModeVss::Non,
+            lecture_sauvegarde: false,
+        }
+    }
+}
+
+/// Connexion à un partage réseau (un côté du profil).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnexionReseau {
+    /// NOM d'une entrée du coffre de secrets (jamais l'identifiant ni le mot de passe).
+    pub identifiant: String,
+    /// Essayer les identifiants du coffre avant l'identité courante.
+    pub identifiant_d_abord: bool,
+    /// Ne jamais utiliser l'identité courante.
+    pub sans_identite_courante: bool,
+    /// Laisser la connexion ouverte après l'exécution.
+    pub ne_pas_deconnecter: bool,
+}
+
+/// Connexions réseau du profil (sections `[reseau.gauche]` et `[reseau.droite]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reseau {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gauche: Option<ConnexionReseau>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub droite: Option<ConnexionReseau>,
+}
+
+/// Protection du coffre de secrets choisie par le profil.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectionSecrets {
+    /// Clé aléatoire rangée à côté du coffre, dans `data\secrets\` (défaut) :
+    /// les tâches planifiées tournent sans saisie.
+    #[default]
+    FichierCle,
+    /// Mot de passe maître (variable `SYNCRUST_MOT_DE_PASSE` ou saisie).
+    MotDePasse,
+}
+
+/// Coffre de secrets (identifiants réseau, mots de passe d'archive).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Secrets {
+    pub protection: ProtectionSecrets,
+}
+
+/// Compression des fichiers écrits à droite.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeCompression {
+    /// Pas de compression (défaut).
+    #[default]
+    Aucune,
+    /// Une archive par fichier : `x.ext` devient `x.ext.zip`.
+    ParFichier,
+    /// Une seule archive dans `droite`.
+    Unique,
+}
+
+/// Chiffrement des archives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Chiffrement {
+    #[default]
+    Aucun,
+    /// AES-256 (format AE-2).
+    Aes256,
+}
+
+fn defaut_nom_archive() -> String {
+    "%PROFILENAME%.zip".to_string()
+}
+fn defaut_niveau() -> u32 {
+    6
+}
+fn defaut_non_compresses() -> Vec<String> {
+    [
+        "jpg", "jpeg", "png", "gif", "webp", "zip", "7z", "rar", "gz", "bz2", "xz", "zst", "mp3",
+        "m4a", "ogg", "flac", "mp4", "mkv", "avi", "mov", "docx", "xlsx", "pptx", "odt", "ods",
+        "odp",
+    ]
+    .iter()
+    .map(|e| e.to_string())
+    .collect()
+}
+
+/// Compression et chiffrement de la destination (ZIP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Compression {
+    pub mode: ModeCompression,
+    /// Niveau Deflate de 0 (stocké) à 9.
+    pub niveau: u32,
+    pub chiffrement: Chiffrement,
+    /// NOM d'une entrée du coffre de secrets, jamais le mot de passe.
+    pub mot_de_passe: String,
+    /// Mode `unique` : nom de fichier simple de l'archive dans `droite`
+    /// (variables permises).
+    pub nom_archive: String,
+    /// Extensions stockées sans compression (sans point, sans casse).
+    pub non_compresses: Vec<String>,
+}
+
+impl Default for Compression {
+    fn default() -> Self {
+        Compression {
+            mode: ModeCompression::Aucune,
+            niveau: defaut_niveau(),
+            chiffrement: Chiffrement::Aucun,
+            mot_de_passe: String::new(),
+            nom_archive: defaut_nom_archive(),
+            non_compresses: defaut_non_compresses(),
+        }
+    }
+}
+
+/// Vrai si la valeur est celle par défaut (le champ n'est alors pas écrit :
+/// un profil v0.2 enregistré par la v0.3 reste identique).
+fn est_defaut<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
 /// Profil de synchronisation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profil {
@@ -303,6 +548,9 @@ pub struct Profil {
     /// Ignorer les fichiers plus grands que ce nombre d'octets (0 = désactivé).
     #[serde(default)]
     pub taille_max: u64,
+    /// Élévation exigée (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub elevation: Elevation,
     /// Variables utilisateur du profil (`%NOM%`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub variables: std::collections::BTreeMap<String, String>,
@@ -318,6 +566,24 @@ pub struct Profil {
     pub copie: Copie,
     #[serde(default)]
     pub versions: Versions,
+    /// Copie de la sécurité NTFS (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub securite: Securite,
+    /// Liens symboliques, jonctions, liens physiques (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub liens: Liens,
+    /// Fichiers verrouillés, VSS, lecture de sauvegarde (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub verrous: Verrous,
+    /// Connexions réseau (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub reseau: Reseau,
+    /// Coffre de secrets (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub secrets: Secrets,
+    /// Compression et chiffrement de la destination (v0.3).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub compression: Compression,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub programme_avant: Option<Programme>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -351,6 +617,7 @@ impl Profil {
             inclusions: Vec::new(),
             taille_min: 0,
             taille_max: 0,
+            elevation: Elevation::default(),
             variables: Default::default(),
             autoinc: AutoInc::default(),
             decisions: Decisions::default(),
@@ -358,6 +625,12 @@ impl Profil {
             attributs: Attributs::default(),
             copie: Copie::default(),
             versions: Versions::default(),
+            securite: Securite::default(),
+            liens: Liens::default(),
+            verrous: Verrous::default(),
+            reseau: Reseau::default(),
+            secrets: Secrets::default(),
+            compression: Compression::default(),
             programme_avant: None,
             programme_apres: None,
             dossier_etat: None,
@@ -382,6 +655,115 @@ impl Profil {
     pub fn sauver(&self, chemin: &Path) -> Result<()> {
         let texte = toml::to_string_pretty(self)?;
         fs::write(chemin, texte).map_err(|e| Erreur::io(chemin, e))
+    }
+
+    /// Vérifie la cohérence des options entre elles (fonction pure, sans accès
+    /// au disque). Appelée par le moteur, par `calculer_plan` et à la création
+    /// d'un profil par le serveur MCP. Refuse, avec un message clair :
+    ///
+    /// - une compression en mode `synchro` ;
+    /// - une compression avec une décision qui écrirait à gauche depuis
+    ///   l'archive (`deux_cotes` autre que `gauche_ecrase` ou `rien`,
+    ///   `seulement_droite = copier`) ou qui supprimerait la source
+    ///   (`seulement_gauche = supprimer`) ;
+    /// - une compression avec `methode_lente`, `securite.copier`, `copier_lien`
+    ///   ou `liens_physiques` ;
+    /// - le mode `unique` avec `versions.droite` ;
+    /// - en mode `unique`, un `nom_archive` vide, `.`, `..` ou contenant `\`, `/` ou `:` ;
+    /// - `aes256` sans compression ou sans `mot_de_passe` ;
+    /// - un `niveau` supérieur à 9 ;
+    /// - `suivre` en `synchro` ;
+    /// - `securite.comparer` sans `copier`, ou en `synchro`.
+    ///
+    /// Un profil v0.2 est toujours cohérent.
+    pub fn verifier_coherence(&self) -> Result<()> {
+        let refus = |m: &str| Err(Erreur::Profil(m.to_string()));
+        let c = &self.compression;
+        let compresse = c.mode != ModeCompression::Aucune;
+        if c.niveau > 9 {
+            return refus("compression.niveau doit être compris entre 0 et 9");
+        }
+        if c.chiffrement == Chiffrement::Aes256 {
+            if !compresse {
+                return refus("compression.chiffrement exige un mode de compression");
+            }
+            if c.mot_de_passe.trim().is_empty() {
+                return refus(
+                    "compression.chiffrement exige compression.mot_de_passe \
+                     (nom d'une entrée du coffre de secrets)",
+                );
+            }
+        }
+        if compresse {
+            if self.mode == Mode::Synchro {
+                return refus("la compression est incompatible avec le mode synchro");
+            }
+            let d = &self.decisions;
+            if !matches!(
+                d.deux_cotes,
+                None | Some(DecisionDeuxCotes::GaucheEcrase) | Some(DecisionDeuxCotes::Rien)
+            ) {
+                return refus(
+                    "compression : « deux_cotes » doit être gauche_ecrase ou rien \
+                     (l'archive n'écrase jamais la source)",
+                );
+            }
+            if d.seulement_droite == Some(DecisionUnCote::Copier) {
+                return refus(
+                    "compression : « seulement_droite = copier » est impossible \
+                     (l'archive n'écrit jamais dans la source)",
+                );
+            }
+            if d.seulement_gauche == Some(DecisionUnCote::Supprimer) {
+                return refus(
+                    "compression : « seulement_gauche = supprimer » est impossible \
+                     (la source n'est jamais modifiée)",
+                );
+            }
+            if d.methode_lente {
+                return refus("la compression est incompatible avec methode_lente");
+            }
+            if self.securite.copier {
+                return refus("la compression est incompatible avec securite.copier");
+            }
+            if self.liens.fichiers == TraitementLien::CopierLien
+                || self.liens.dossiers == TraitementLien::CopierLien
+            {
+                return refus("la compression est incompatible avec liens = copier_lien");
+            }
+            if self.liens.liens_physiques {
+                return refus("la compression est incompatible avec liens.liens_physiques");
+            }
+        }
+        if c.mode == ModeCompression::Unique {
+            if self.versions.droite {
+                return refus(
+                    "le mode de compression « unique » est incompatible avec versions.droite \
+                     (utilisez la rotation %AUTOINC%)",
+                );
+            }
+            let nom = c.nom_archive.trim();
+            if nom.is_empty() || nom == "." || nom == ".." || nom.contains(['\\', '/', ':']) {
+                return refus(
+                    "compression.nom_archive doit être un nom de fichier simple \
+                     (ni vide, ni « \\ », « / » ou « : »)",
+                );
+            }
+        }
+        if self.mode == Mode::Synchro {
+            if self.liens.fichiers == TraitementLien::Suivre
+                || self.liens.dossiers == TraitementLien::Suivre
+            {
+                return refus("liens = suivre est incompatible avec le mode synchro");
+            }
+            if self.securite.comparer {
+                return refus("securite.comparer est incompatible avec le mode synchro");
+            }
+        }
+        if self.securite.comparer && !self.securite.copier {
+            return refus("securite.comparer exige securite.copier");
+        }
+        Ok(())
     }
 
     /// Nom de profil utilisable dans un nom de fichier.
@@ -470,6 +852,388 @@ codes_acceptes = "0, 1"
         assert_eq!(relu.chemin_fichier.as_deref(), Some(f.as_path()));
         relu.chemin_fichier = None;
         assert_eq!(relu, p);
+    }
+
+    #[test]
+    fn profil_v02_lu_avec_les_valeurs_par_defaut_v03() {
+        let toml = "nom = \"t\"\ngauche = \"a\"\ndroite = \"b\"\nmode = \"synchro\"\n";
+        let p: Profil = toml::from_str(toml).unwrap();
+        assert_eq!(p.elevation, Elevation::Indifferent);
+        assert!(!p.securite.copier && p.securite.proprietaire && p.securite.groupe);
+        assert!(p.securite.dacl && !p.securite.sacl && !p.securite.comparer);
+        assert_eq!(p.liens.fichiers, TraitementLien::Ignorer);
+        assert_eq!(p.liens.dossiers, TraitementLien::Ignorer);
+        assert!(p.liens.corriger_cible && p.liens.ignorer_jonctions_systeme);
+        assert!(!p.liens.liens_physiques);
+        assert_eq!((p.verrous.essais, p.verrous.pause_s), (0, 5));
+        assert_eq!(p.verrous.vss, ModeVss::Non);
+        assert!(!p.verrous.lecture_sauvegarde);
+        assert!(p.reseau.gauche.is_none() && p.reseau.droite.is_none());
+        assert_eq!(p.secrets.protection, ProtectionSecrets::FichierCle);
+        assert_eq!(p.compression.mode, ModeCompression::Aucune);
+        assert_eq!(p.compression.niveau, 6);
+        assert_eq!(p.compression.chiffrement, Chiffrement::Aucun);
+        assert_eq!(p.compression.nom_archive, "%PROFILENAME%.zip");
+        assert!(p.compression.non_compresses.iter().any(|e| e == "jpg"));
+        assert!(p.verifier_coherence().is_ok());
+    }
+
+    #[test]
+    fn profil_v02_enregistre_a_l_identique() {
+        // Aucune section v0.3 n'est écrite pour un profil v0.2.
+        let p = Profil::nouveau("essai", "g", "d", Mode::Miroir);
+        let texte = toml::to_string_pretty(&p).unwrap();
+        for absent in [
+            "elevation",
+            "securite",
+            "liens",
+            "verrous",
+            "reseau",
+            "secrets",
+            "compression",
+        ] {
+            assert!(!texte.contains(absent), "{absent} dans :\n{texte}");
+        }
+        let relu: Profil = toml::from_str(&texte).unwrap();
+        assert_eq!(relu, p);
+    }
+
+    #[test]
+    fn exemples_du_plan_se_lisent_et_font_l_aller_retour() {
+        let a = r#"
+nom = "Documents vers NAS"
+gauche = 'D:\Documents'
+droite = '\\nas\sauvegardes\Documents'
+mode = "miroir"
+elevation = "toujours"
+[decisions]
+seulement_droite = "supprimer"
+[securite]
+copier = true
+comparer = true
+[liens]
+fichiers = "copier_lien"
+dossiers = "copier_lien"
+liens_physiques = true
+[verrous]
+essais = 2
+vss = "si_verrouille"
+lecture_sauvegarde = true
+[reseau.droite]
+identifiant = "nas-sauvegarde"
+identifiant_d_abord = true
+[secrets]
+protection = "mot_de_passe"
+"#;
+        let p: Profil = toml::from_str(a).unwrap();
+        assert_eq!(p.elevation, Elevation::Toujours);
+        assert_eq!(p.liens.fichiers, TraitementLien::CopierLien);
+        assert_eq!(p.verrous.vss, ModeVss::SiVerrouille);
+        assert_eq!(
+            p.reseau.droite.as_ref().unwrap().identifiant,
+            "nas-sauvegarde"
+        );
+        assert!(p.reseau.gauche.is_none());
+        assert_eq!(p.secrets.protection, ProtectionSecrets::MotDePasse);
+        assert!(p.verifier_coherence().is_ok());
+        let relu: Profil = toml::from_str(&toml::to_string_pretty(&p).unwrap()).unwrap();
+        assert_eq!(relu, p);
+
+        let b = r#"
+nom = "Projets chiffrés"
+gauche = 'D:\Projets'
+droite = '%LABEL=SAUVEGARDE%Archives'
+mode = "sauvegarde"
+[autoinc]
+actif = true
+max = 7
+[compression]
+mode = "unique"
+nom_archive = "projets_%AUTOINC%.zip"
+chiffrement = "aes256"
+mot_de_passe = "archive-projets"
+non_compresses = ["jpg", "png"]
+[verrous]
+vss = "toujours"
+"#;
+        let p: Profil = toml::from_str(b).unwrap();
+        assert_eq!(p.compression.mode, ModeCompression::Unique);
+        assert_eq!(p.compression.chiffrement, Chiffrement::Aes256);
+        assert!(p.verifier_coherence().is_ok());
+        let relu: Profil = toml::from_str(&toml::to_string_pretty(&p).unwrap()).unwrap();
+        assert_eq!(relu, p);
+    }
+
+    #[test]
+    fn aller_retour_json_pour_le_serveur_mcp() {
+        let mut p = Profil::nouveau("t", "g", "d", Mode::Sauvegarde);
+        p.liens.fichiers = TraitementLien::Suivre;
+        p.reseau.gauche = Some(ConnexionReseau::default());
+        p.compression.mode = ModeCompression::ParFichier;
+        let v = serde_json::to_value(&p).unwrap();
+        let relu: Profil = serde_json::from_value(v).unwrap();
+        assert_eq!(relu, p);
+    }
+
+    fn p(mode: Mode) -> Profil {
+        Profil::nouveau("t", "g", "d", mode)
+    }
+
+    fn avec(mode: Mode, f: impl FnOnce(&mut Profil)) -> Profil {
+        let mut x = p(mode);
+        f(&mut x);
+        x
+    }
+
+    #[test]
+    fn coherence_table() {
+        use ModeCompression::{ParFichier, Unique};
+        let cas: Vec<(&str, Profil, bool)> = vec![
+            ("défaut sauvegarde", p(Mode::Sauvegarde), true),
+            ("défaut miroir", p(Mode::Miroir), true),
+            ("défaut synchro", p(Mode::Synchro), true),
+            (
+                "compression par fichier en sauvegarde",
+                avec(Mode::Sauvegarde, |x| x.compression.mode = ParFichier),
+                true,
+            ),
+            (
+                "compression unique en miroir",
+                avec(Mode::Miroir, |x| x.compression.mode = Unique),
+                true,
+            ),
+            (
+                "compression en synchro",
+                avec(Mode::Synchro, |x| x.compression.mode = Unique),
+                false,
+            ),
+            (
+                "deux_cotes plus_recent avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.decisions.deux_cotes = Some(DecisionDeuxCotes::PlusRecent);
+                }),
+                false,
+            ),
+            (
+                "deux_cotes rien avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.decisions.deux_cotes = Some(DecisionDeuxCotes::Rien);
+                }),
+                true,
+            ),
+            (
+                "seulement_droite copier avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.decisions.seulement_droite = Some(DecisionUnCote::Copier);
+                }),
+                false,
+            ),
+            (
+                "seulement_gauche supprimer avec compression",
+                avec(Mode::Miroir, |x| {
+                    x.compression.mode = ParFichier;
+                    x.decisions.seulement_gauche = Some(DecisionUnCote::Supprimer);
+                }),
+                false,
+            ),
+            (
+                "methode_lente avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.decisions.methode_lente = true;
+                }),
+                false,
+            ),
+            (
+                "securite.copier avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.securite.copier = true;
+                }),
+                false,
+            ),
+            (
+                "copier_lien (dossiers) avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.liens.dossiers = TraitementLien::CopierLien;
+                }),
+                false,
+            ),
+            (
+                "suivre avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.liens.fichiers = TraitementLien::Suivre;
+                }),
+                true,
+            ),
+            (
+                "liens_physiques avec compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.liens.liens_physiques = true;
+                }),
+                false,
+            ),
+            (
+                "unique avec versions.droite",
+                avec(Mode::Miroir, |x| {
+                    x.compression.mode = Unique;
+                    x.versions.droite = true;
+                }),
+                false,
+            ),
+            (
+                "par_fichier avec versions.droite",
+                avec(Mode::Miroir, |x| {
+                    x.compression.mode = ParFichier;
+                    x.versions.droite = true;
+                }),
+                true,
+            ),
+            (
+                "nom_archive vide",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = Unique;
+                    x.compression.nom_archive = "  ".into();
+                }),
+                false,
+            ),
+            (
+                "nom_archive avec antislash",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = Unique;
+                    x.compression.nom_archive = "a\\b.zip".into();
+                }),
+                false,
+            ),
+            (
+                "nom_archive avec barre",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = Unique;
+                    x.compression.nom_archive = "a/b.zip".into();
+                }),
+                false,
+            ),
+            (
+                "nom_archive avec deux-points",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = Unique;
+                    x.compression.nom_archive = "C:a.zip".into();
+                }),
+                false,
+            ),
+            (
+                "nom_archive ..",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = Unique;
+                    x.compression.nom_archive = "..".into();
+                }),
+                false,
+            ),
+            (
+                "nom_archive simple",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = Unique;
+                    x.compression.nom_archive = "projets.zip".into();
+                }),
+                true,
+            ),
+            (
+                "aes256 sans compression",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.chiffrement = Chiffrement::Aes256;
+                    x.compression.mot_de_passe = "m".into();
+                }),
+                false,
+            ),
+            (
+                "aes256 sans mot de passe",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.compression.chiffrement = Chiffrement::Aes256;
+                }),
+                false,
+            ),
+            (
+                "aes256 complet",
+                avec(Mode::Sauvegarde, |x| {
+                    x.compression.mode = ParFichier;
+                    x.compression.chiffrement = Chiffrement::Aes256;
+                    x.compression.mot_de_passe = "archive".into();
+                }),
+                true,
+            ),
+            (
+                "niveau 9",
+                avec(Mode::Sauvegarde, |x| x.compression.niveau = 9),
+                true,
+            ),
+            (
+                "niveau 10",
+                avec(Mode::Sauvegarde, |x| x.compression.niveau = 10),
+                false,
+            ),
+            (
+                "suivre en synchro (fichiers)",
+                avec(Mode::Synchro, |x| x.liens.fichiers = TraitementLien::Suivre),
+                false,
+            ),
+            (
+                "suivre en synchro (dossiers)",
+                avec(Mode::Synchro, |x| x.liens.dossiers = TraitementLien::Suivre),
+                false,
+            ),
+            (
+                "suivre en miroir",
+                avec(Mode::Miroir, |x| x.liens.dossiers = TraitementLien::Suivre),
+                true,
+            ),
+            (
+                "copier_lien en synchro",
+                avec(Mode::Synchro, |x| {
+                    x.liens.fichiers = TraitementLien::CopierLien
+                }),
+                true,
+            ),
+            (
+                "securite.comparer sans copier",
+                avec(Mode::Sauvegarde, |x| x.securite.comparer = true),
+                false,
+            ),
+            (
+                "securite.comparer en synchro",
+                avec(Mode::Synchro, |x| {
+                    x.securite.copier = true;
+                    x.securite.comparer = true;
+                }),
+                false,
+            ),
+            (
+                "securite.comparer en miroir",
+                avec(Mode::Miroir, |x| {
+                    x.securite.copier = true;
+                    x.securite.comparer = true;
+                }),
+                true,
+            ),
+            (
+                "securite.copier en synchro",
+                avec(Mode::Synchro, |x| x.securite.copier = true),
+                true,
+            ),
+        ];
+        for (nom, profil, attendu) in cas {
+            let r = profil.verifier_coherence();
+            assert_eq!(r.is_ok(), attendu, "{nom} : {r:?}");
+            if let Err(e) = r {
+                assert!(matches!(e, Erreur::Profil(_)), "{nom}");
+            }
+        }
     }
 
     #[test]

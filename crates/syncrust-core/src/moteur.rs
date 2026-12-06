@@ -1,16 +1,26 @@
 //! Fonction de haut niveau : scan, plan, garde, exécution, état et journal.
 
+use crate::compression;
+use crate::elevation;
+use crate::emplacement::{executer_vers_emplacement, Emplacement};
 use crate::erreur::{Erreur, Result};
 use crate::etat::Etat;
-use crate::executer::{executer, Rapport};
-use crate::filtre::avertissements_barre_oblique;
+use crate::executer::{executer_session, Rapport};
+use crate::filtre::{avertissements_barre_oblique, Filtre};
 use crate::garde;
 use crate::journal::{horodatage_compact_maintenant, Journal};
-use crate::plan::planifier;
-use crate::profil::{Mode, Profil};
+use crate::plan::{planifier, Plan};
+use crate::profil::{Mode, ModeVss, Profil};
 use crate::programmes::{self, DecisionAvant};
-use crate::scan::scanner_profil_avec_avertissements;
+use crate::reseau;
+use crate::scan::{
+    combiner_scans, scanner_avec, valider_exclusions_versions, CarteEntrees, OptionsScan,
+};
+use crate::securite;
+use crate::session::{OptionsLancement, Session};
 use crate::variables::{autoinc_incrementer, developper_profil_verifie, Contexte};
+use crate::verrous::LecteurSource;
+use crate::vss::Instantanes;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -19,17 +29,43 @@ pub fn lancer(profil: &Profil, simulation: bool, dossier_journaux: &Path) -> Res
     lancer_avec(profil, simulation, dossier_journaux, false)
 }
 
-/// Lance un profil de bout en bout. Une erreur d'exécution fichier par fichier
-/// ou un abandon du garde-fou ne sont pas des `Err` : ils sont décrits dans le
-/// [`Rapport`] (voir [`crate::code_retour`]). Le journal est toujours écrit
-/// dans `dossier_journaux`, même en simulation.
+/// Lance un profil de bout en bout, sans restriction (VSS autorisé, console
+/// non interactive). Enveloppe de [`lancer_avec_options`].
 pub fn lancer_avec(
     profil: &Profil,
     simulation: bool,
     dossier_journaux: &Path,
     verbeux: bool,
 ) -> Result<Rapport> {
-    let mut journal = Journal::new().avec_verbeux(verbeux);
+    lancer_avec_options(
+        profil,
+        simulation,
+        dossier_journaux,
+        &OptionsLancement {
+            verbeux,
+            autoriser_vss: true,
+            ..OptionsLancement::default()
+        },
+    )
+}
+
+/// Lance un profil de bout en bout. Une erreur d'exécution fichier par fichier
+/// ou un abandon du garde-fou ne sont pas des `Err` : ils sont décrits dans le
+/// [`Rapport`] (voir [`crate::code_retour`]). Le journal est toujours écrit
+/// dans `dossier_journaux`, même en simulation, sous un nom unique.
+///
+/// Enchaînement (voir `docs/ARCHITECTURE.md`) : journal « Début », variables et
+/// cohérence du profil, élévation, programme « avant », connexions réseau,
+/// contrôle des dossiers, instantanés VSS, sécurité, scans, plan, garde-fous,
+/// exécution, état et `%AUTOINC%`, libération des instantanés, programme
+/// « après », déconnexion, journal.
+pub fn lancer_avec_options(
+    profil: &Profil,
+    simulation: bool,
+    dossier_journaux: &Path,
+    o: &OptionsLancement,
+) -> Result<Rapport> {
+    let mut journal = Journal::new().avec_verbeux(o.verbeux);
     journal.info("Début");
     journal.info(&format!("Profil : {}", profil.nom));
     journal.info(&format!("Mode : {}", profil.mode.nom()));
@@ -38,20 +74,27 @@ pub fn lancer_avec(
         if simulation { "oui" } else { "non" }
     ));
 
-    let chemin_journal = dossier_journaux.join(format!(
-        "{}_{}.log",
-        profil.nom_fichier(),
-        horodatage_compact_maintenant()
-    ));
+    // Nom du journal : horodatage du début, suffixe en cas de collision.
+    let nom_journal = Nommage {
+        dossier: dossier_journaux,
+        base: profil.nom_fichier(),
+        horodatage: horodatage_compact_maintenant(),
+    };
+
+    // Variables, cohérence, autorisations et élévation : avant le programme
+    // « avant » (qui ne s'exécute jamais si le profil est refusé).
+    let ctx = Contexte::depuis_profil(profil);
+    let profil_dev = match developper_profil_verifie(profil, &ctx) {
+        Ok(p) => p,
+        Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
+    };
+    if let Err(e) = verifier_profil(&profil_dev, o) {
+        return Err(echec(&mut journal, &nom_journal, e));
+    }
 
     // Programme « avant » : avant tout accès aux dossiers (il peut les monter).
     let mut avertissements_avant = Vec::new();
     let mut abandon_avant = None;
-    let ctx = Contexte::depuis_profil(profil);
-    let profil_dev = match developper_profil_verifie(profil, &ctx) {
-        Ok(p) => p,
-        Err(e) => return Err(echec(&mut journal, &chemin_journal, e)),
-    };
     if let Some(p) = &profil_dev.programme_avant {
         match programmes::executer_avant(p, simulation, &mut journal) {
             DecisionAvant::Continuer(avert) => avertissements_avant.extend(avert),
@@ -59,18 +102,35 @@ pub fn lancer_avec(
         }
     }
 
+    let mut session = Session::locale(&profil_dev);
     let mut rapport = match abandon_avant {
         Some(msg) => Rapport {
             abandon: Some(msg),
             simulation,
             ..Rapport::default()
         },
-        None => match preparer_et_executer(profil, &ctx, simulation, &mut journal) {
-            Ok(r) => r,
-            Err(e) => return Err(echec(&mut journal, &chemin_journal, e)),
-        },
+        None => {
+            // Connexions réseau : avant tout accès aux dossiers.
+            match reseau::connecter_profil(&profil_dev, o.coffre.as_deref(), o, &mut journal) {
+                Ok(c) => session.connexions = c,
+                Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
+            }
+            match preparer_et_executer(
+                profil,
+                &profil_dev,
+                simulation,
+                &mut journal,
+                o,
+                &mut session,
+            ) {
+                Ok(r) => r,
+                Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
+            }
+        }
     };
     rapport.avertissements.extend(avertissements_avant);
+    // Les instantanés sont libérés avant le programme « après ».
+    session.liberer_instantanes(&profil_dev);
     // Programme « après » (exécution, échec ou abandon).
     let ctx_apres = ctx
         .avec_supplementaire(
@@ -95,9 +155,11 @@ pub fn lancer_avec(
             rapport.avertissements.push(msg);
         }
     }
+    // Déconnexion réseau (connexions créées ici), après le programme « après ».
+    drop(session);
     journal.info("Fin");
-    match journal.ecrire_fichier(&chemin_journal) {
-        Ok(()) => rapport.journal = Some(chemin_journal),
+    match nom_journal.ecrire(&journal) {
+        Ok(chemin) => rapport.journal = Some(chemin),
         Err(e) => rapport
             .avertissements
             .push(format!("Écriture du journal impossible : {e}")),
@@ -105,27 +167,105 @@ pub fn lancer_avec(
     Ok(rapport)
 }
 
+/// Où et sous quel nom écrire le journal.
+struct Nommage<'a> {
+    dossier: &'a Path,
+    base: String,
+    horodatage: String,
+}
+
+impl Nommage<'_> {
+    fn ecrire(&self, journal: &Journal) -> std::io::Result<PathBuf> {
+        journal.ecrire_fichier_unique_horodate(self.dossier, &self.base, &self.horodatage)
+    }
+}
+
+/// Contrôles du profil développé, avant tout effet : cohérence des options,
+/// instantanés autorisés, élévation du processus.
+fn verifier_profil(profil: &Profil, o: &OptionsLancement) -> Result<()> {
+    profil.verifier_coherence()?;
+    if !o.autoriser_vss && profil.verrous.vss != ModeVss::Non {
+        return Err(Erreur::Profil(
+            "les instantanés VSS ne sont pas autorisés dans ce contexte \
+             (verrous.vss doit valoir « non »)"
+                .into(),
+        ));
+    }
+    elevation::verifier(profil)
+}
+
 /// Écrit l'erreur dans le journal (écriture au mieux) puis la rend à l'appelant.
-fn echec(journal: &mut Journal, chemin_journal: &Path, e: Erreur) -> Erreur {
+fn echec(journal: &mut Journal, nom: &Nommage, e: Erreur) -> Erreur {
     journal.erreur(&e.to_string());
     journal.info("Fin (échec)");
-    let _ = journal.ecrire_fichier(chemin_journal);
+    let _ = nom.ecrire(journal);
     e
 }
 
-/// `ctx` est le contexte créé une seule fois par `lancer_avec` : même instant
-/// pour le programme « avant » et pour les chemins.
-fn preparer_et_executer(
+/// Scan des deux côtés : la gauche depuis `racine_gauche`, la droite depuis
+/// `racine_droite` ou, si `destination` est fournie (archive), depuis son
+/// listing. Combine ensuite les deux scans.
+fn scanner_cotes(
     profil: &Profil,
-    ctx: &Contexte,
+    racine_gauche: &Path,
+    racine_droite: &Path,
+    destination: Option<&mut Box<dyn Emplacement>>,
+    confinement: Option<&Path>,
+) -> Result<(CarteEntrees, CarteEntrees, Vec<String>)> {
+    let filtre = Filtre::depuis_profil(profil)?;
+    let sg = scanner_avec(
+        racine_gauche,
+        &OptionsScan::depuis_profil(profil, &filtre, profil.versions.gauche, confinement),
+    )?;
+    let sd = match destination {
+        Some(dest) => dest.lister(&filtre)?,
+        None => scanner_avec(
+            racine_droite,
+            &OptionsScan::depuis_profil(profil, &filtre, profil.versions.droite, confinement),
+        )?,
+    };
+    Ok(combiner_scans(profil, sg, sd))
+}
+
+/// Calcule le plan d'un profil SANS rien modifier ni créer d'instantané VSS
+/// (CLI `plan`, outil MCP `syncrust_plan`). Développe les variables, vérifie la
+/// cohérence du profil, connecte les partages réseau le temps du calcul et lit
+/// l'état de base (une erreur de lecture est renvoyée).
+///
+/// Renvoie le plan et les avertissements du scan (noms réservés, liens ignorés…) ;
+/// les avertissements du plan sont dans `Plan::avertissements`.
+pub fn calculer_plan(p: &Profil, o: &OptionsLancement) -> Result<(Plan, Vec<String>)> {
+    let profil = developper_profil_verifie(p, &Contexte::depuis_profil(p))?;
+    profil.verifier_coherence()?;
+    valider_exclusions_versions(&profil)?;
+    let mut journal = Journal::new();
+    let _connexions = reseau::connecter_profil(&profil, o.coffre.as_deref(), o, &mut journal)?;
+    let mut destination = compression::ouvrir_destination(&profil, o.coffre.as_deref())?;
+    let (gauche, droite, avertissements) = scanner_cotes(
+        &profil,
+        &profil.gauche,
+        &profil.droite,
+        destination.as_mut(),
+        o.confinement.as_deref(),
+    )?;
+    let base = Etat::charger(&profil)?;
+    let plan = planifier(&profil, &gauche, &droite, base.as_ref());
+    Ok((plan, avertissements))
+}
+
+/// `profil_brut` sert au compteur `%AUTOINC%` ; `profil` est le profil développé
+/// (même contexte que le programme « avant »).
+fn preparer_et_executer(
+    profil_brut: &Profil,
+    profil: &Profil,
     simulation: bool,
     journal: &mut Journal,
+    o: &OptionsLancement,
+    session: &mut Session,
 ) -> Result<Rapport> {
-    let profil_brut = profil;
-    let profil = &developper_profil_verifie(profil, ctx)?;
     // Les exclusions de versions suivent les mêmes règles que les exclusions :
     // un motif invalide ou qui exclurait tout est une erreur, pas un oubli silencieux.
-    crate::scan::valider_exclusions_versions(profil)?;
+    valider_exclusions_versions(profil)?;
     // Motifs v0.1 de type chemin (`docs/old`) : signalés dans le journal seulement
     // (pas dans le rapport : ce n'est pas une erreur d'exécution).
     for a in avertissements_barre_oblique(profil) {
@@ -144,8 +284,37 @@ fn preparer_et_executer(
     if !profil.droite.exists() && !simulation {
         fs::create_dir_all(&profil.droite).map_err(|e| Erreur::io(&profil.droite, e))?;
     }
+    // Destination qui n'est pas un dossier ordinaire (archive ZIP).
+    let mut destination = compression::ouvrir_destination(profil, o.coffre.as_deref())?;
+    if let Some(d) = &destination {
+        journal.info(&format!("Destination : {}", d.description()));
+    }
 
-    let (gauche, droite, reserves) = scanner_profil_avec_avertissements(profil)?;
+    let mut avertissements = Vec::new();
+    // Instantanés VSS (mode « toujours » ; jamais en simulation) : la gauche est
+    // lue dans l'instantané. La droite n'est lue dans l'instantané qu'en
+    // synchro ; en sauvegarde et miroir elle est la destination, lue en direct.
+    session.instantanes = Instantanes::preparer(profil, simulation, o, journal);
+    session.racine_lecture_gauche = session.instantanes.racine_lecture(&profil.gauche);
+    session.racine_lecture_droite = if profil.mode == Mode::Synchro {
+        session.instantanes.racine_lecture(&profil.droite)
+    } else {
+        profil.droite.clone()
+    };
+    // Sécurité NTFS : privilèges, système de fichiers capable d'ACL.
+    session.securite = securite::preparer(profil, simulation);
+    for a in &session.securite.avertissements {
+        journal.avertissement(a);
+        avertissements.push(a.clone());
+    }
+
+    let (gauche, droite, reserves) = scanner_cotes(
+        profil,
+        &session.racine_lecture_gauche,
+        &session.racine_lecture_droite,
+        destination.as_mut(),
+        o.confinement.as_deref(),
+    )?;
     for r in &reserves {
         journal.avertissement(r);
     }
@@ -155,7 +324,6 @@ fn preparer_et_executer(
         droite.len()
     ));
 
-    let mut avertissements = Vec::new();
     let base = if profil.mode == Mode::Synchro {
         match Etat::charger(profil) {
             Ok(b) => b,
@@ -183,6 +351,9 @@ fn preparer_et_executer(
     if let Err(abandon) = garde::verifier_tout(profil, &plan, &gauche, &droite) {
         let msg = abandon.to_string();
         journal.erreur(&msg);
+        if let Some(d) = destination.as_mut() {
+            d.abandonner();
+        }
         incrementer_compteur(profil_brut, simulation, true, journal);
         return Ok(Rapport {
             abandon: Some(msg),
@@ -192,7 +363,13 @@ fn preparer_et_executer(
         });
     }
 
-    let mut rapport = executer(profil, &plan, simulation, journal);
+    let mut rapport = match destination.as_mut() {
+        Some(dest) => {
+            let lecteur = LecteurSource::nouveau(&profil.verrous, &session.instantanes);
+            executer_vers_emplacement(profil, &plan, simulation, journal, &lecteur, dest.as_mut())
+        }
+        None => executer_session(profil, &plan, simulation, journal, session),
+    };
     rapport.avertissements.extend(avertissements);
     incrementer_compteur(profil_brut, simulation, rapport.abandon.is_some(), journal);
     Ok(rapport)

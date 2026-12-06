@@ -126,6 +126,7 @@ fn entree(rel: &str, dossier: bool) -> Entree {
         mtime: 1_700_000_000,
         attributs: 0,
         lecture_seule: false,
+        ..Default::default()
     }
 }
 

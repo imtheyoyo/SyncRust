@@ -2,9 +2,13 @@
 
 use crate::etat;
 use crate::journal::Journal;
+use crate::liens;
 use crate::plan::{Action, Plan};
 use crate::profil::{Copie, EmplacementVersions, Mode, Profil};
 use crate::scan::joindre;
+use crate::securite;
+use crate::session::Session;
+use crate::verrous::{ContenuCopie, LecteurSource, OrigineLecture};
 use crate::versions;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -37,6 +41,16 @@ pub struct Rapport {
     pub verifications_echouees: usize,
     /// Fichier de journal écrit, le cas échéant.
     pub journal: Option<std::path::PathBuf>,
+    /// Liens symboliques et jonctions recréés (ou à recréer, en simulation).
+    pub liens_copies: usize,
+    /// Liens physiques recréés à destination.
+    pub liens_physiques_crees: usize,
+    /// Sécurités NTFS copiées SEULES (action « sécurité » : contenu inchangé).
+    pub securites_copiees: usize,
+    /// Fichiers lus depuis un instantané VSS.
+    pub lus_depuis_instantane: usize,
+    /// Nouvelles tentatives de lecture (fichiers verrouillés), tous fichiers confondus.
+    pub reessais: usize,
 }
 
 /// Code de retour : 0 succès, 1 avertissements/conflits, 2 erreurs, 3 abandon du garde-fou.
@@ -74,7 +88,10 @@ impl Cote {
 struct Contexte<'a> {
     profil: &'a Profil,
     simulation: bool,
-    copieur: &'a Copieur<'a>,
+    /// Copieur injecté (tests) ; `None` : copie par le [`LecteurSource`].
+    copieur: Option<&'a Copieur<'a>>,
+    session: &'a Session,
+    lecteur: LecteurSource<'a>,
     /// Suppressions prévues par le plan, par côté (chemins relatifs) : sert à
     /// prédire, en simulation, quels dossiers seront réellement supprimés.
     prevues_gauche: BTreeSet<&'a str>,
@@ -91,7 +108,7 @@ impl Contexte<'_> {
             Cote::Gauche => &self.prevues_gauche,
             Cote::Droite => &self.prevues_droite,
         };
-        let Ok(lecture) = fs::read_dir(joindre(self.racine(cote), chemin)) else {
+        let Ok(lecture) = fs::read_dir(joindre(self.racine_ecriture(cote), chemin)) else {
             return false;
         };
         for element in lecture {
@@ -117,10 +134,40 @@ impl Contexte<'_> {
         true
     }
 
-    fn racine(&self, cote: Cote) -> &Path {
+    /// Racine où ÉCRIRE ou SUPPRIMER du côté `cote` : toujours le dossier du
+    /// profil, jamais un instantané.
+    fn racine_ecriture(&self, cote: Cote) -> &Path {
         match cote {
             Cote::Gauche => &self.profil.gauche,
             Cote::Droite => &self.profil.droite,
+        }
+    }
+
+    /// Racine où LIRE le côté `cote` : celle de la session (dossier vivant, ou
+    /// instantané VSS en mode `toujours`).
+    fn racine_lecture(&self, cote: Cote) -> &Path {
+        match cote {
+            Cote::Gauche => &self.session.racine_lecture_gauche,
+            Cote::Droite => &self.session.racine_lecture_droite,
+        }
+    }
+
+    /// Copie `src` vers `dst` : par le copieur injecté (tests) ou par le
+    /// lecteur de sources (verrous, instantané). La date renvoyée est celle du
+    /// contenu réellement lu, lue AVANT la copie.
+    fn copier_contenu(&self, src: &Path, dst: &Path) -> io::Result<ContenuCopie> {
+        match self.copieur {
+            Some(f) => {
+                let mtime = fs::metadata(src)?.modified()?;
+                let octets = f(src, dst)?;
+                Ok(ContenuCopie {
+                    octets,
+                    mtime,
+                    origine: OrigineLecture::Directe,
+                    tentatives: 1,
+                })
+            }
+            None => self.lecteur.copier(src, dst),
         }
     }
 
@@ -133,7 +180,7 @@ impl Contexte<'_> {
         chemin: &str,
         avec_versions: bool,
     ) -> Result<(), String> {
-        let racine = self.racine(cote);
+        let racine = self.racine_ecriture(cote);
         verifier_chemin_sans_lien(racine, &joindre(racine, chemin))?;
         if avec_versions {
             let dossier = versions::dossier_versions(racine, chemin, &self.profil.versions);
@@ -158,9 +205,21 @@ impl Contexte<'_> {
 /// Gère la vérification après copie (`profil.copie`), les versions
 /// (`profil.versions`) et l'abandon au-delà de `profil.garde.max_erreurs`.
 pub fn executer(profil: &Profil, plan: &Plan, simulation: bool, journal: &mut Journal) -> Rapport {
-    executer_avec_copieur(profil, plan, simulation, journal, &|src, dst| {
-        fs::copy(src, dst)
-    })
+    executer_session(profil, plan, simulation, journal, &Session::locale(profil))
+}
+
+/// Comme [`executer`], avec la [`Session`] de l'exécution : racines de lecture
+/// (instantanés VSS), capacités de sécurité NTFS. Les lectures passent par
+/// `session.racine_lecture_*`, les écritures et suppressions restent sur les
+/// dossiers du profil.
+pub fn executer_session(
+    profil: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    journal: &mut Journal,
+    session: &Session,
+) -> Rapport {
+    executer_interne(profil, plan, simulation, journal, session, None)
 }
 
 /// Comme [`executer`], avec une fonction de copie fournie (tests de corruption).
@@ -171,6 +230,24 @@ pub fn executer_avec_copieur(
     simulation: bool,
     journal: &mut Journal,
     copieur: &Copieur<'_>,
+) -> Rapport {
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        &Session::locale(profil),
+        Some(copieur),
+    )
+}
+
+fn executer_interne(
+    profil: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    journal: &mut Journal,
+    session: &Session,
+    copieur: Option<&Copieur<'_>>,
 ) -> Rapport {
     let prevues = |gauche: bool| -> BTreeSet<&str> {
         plan.actions
@@ -186,6 +263,8 @@ pub fn executer_avec_copieur(
         profil,
         simulation,
         copieur,
+        session,
+        lecteur: LecteurSource::nouveau(&profil.verrous, &session.instantanes),
         prevues_gauche: prevues(true),
         prevues_droite: prevues(false),
     };
@@ -216,14 +295,42 @@ pub fn executer_avec_copieur(
                 &mut r,
                 journal,
             ),
-            Action::CreerDossierGauche(c) => creer_dossier(&ctx, Cote::Gauche, c, &mut r, journal),
-            Action::CreerDossierDroite(c) => creer_dossier(&ctx, Cote::Droite, c, &mut r, journal),
+            Action::CreerDossierGauche(c) => {
+                creer_dossier(&ctx, Cote::Droite, Cote::Gauche, c, &mut r, journal)
+            }
+            Action::CreerDossierDroite(c) => {
+                creer_dossier(&ctx, Cote::Gauche, Cote::Droite, c, &mut r, journal)
+            }
             Action::SupprimerGauche(c) => supprimer(&ctx, Cote::Gauche, c, &mut r, journal),
             Action::SupprimerDroite(c) => supprimer(&ctx, Cote::Droite, c, &mut r, journal),
             Action::Conflit(c, raison) => {
                 let msg = format!("{c} : {raison}");
                 journal.avertissement(&format!("Conflit non résolu, {msg}"));
                 r.conflits.push(msg);
+            }
+            Action::CopierLienGaucheVersDroite(c) => copier_lien(
+                &ctx,
+                Cote::Gauche,
+                Cote::Droite,
+                c,
+                "gauche -> droite",
+                &mut r,
+                journal,
+            ),
+            Action::CopierLienDroiteVersGauche(c) => copier_lien(
+                &ctx,
+                Cote::Droite,
+                Cote::Gauche,
+                c,
+                "droite -> gauche",
+                &mut r,
+                journal,
+            ),
+            Action::CopierSecuriteGaucheVersDroite(c) => {
+                copier_securite(&ctx, Cote::Gauche, Cote::Droite, c, &mut r, journal)
+            }
+            Action::CopierSecuriteDroiteVersGauche(c) => {
+                copier_securite(&ctx, Cote::Droite, Cote::Gauche, c, &mut r, journal)
             }
         }
         if let Some(max) = profil.garde.max_erreurs {
@@ -237,6 +344,25 @@ pub fn executer_avec_copieur(
                 r.abandon = Some(msg);
                 break;
             }
+        }
+    }
+    // Liens physiques : après toutes les copies (les fichiers existent à
+    // destination). Le lot A écrit `liens::creer_liens_physiques`.
+    if r.abandon.is_none() && !plan.groupes_liens_physiques.is_empty() {
+        let res = liens::creer_liens_physiques(
+            &plan.groupes_liens_physiques,
+            &profil.droite,
+            &profil.versions,
+            simulation,
+            journal,
+        );
+        r.liens_physiques_crees += res.crees;
+        for m in res.erreurs {
+            erreur(&mut r, journal, m);
+        }
+        for a in res.avertissements {
+            journal.avertissement(&a);
+            r.avertissements.push(a);
         }
     }
     if profil.mode == Mode::Synchro && !simulation && r.erreurs.is_empty() && r.abandon.is_none() {
@@ -256,6 +382,22 @@ pub fn executer_avec_copieur(
         r.conflits.len(),
         r.erreurs.len()
     ));
+    if r.liens_copies
+        + r.liens_physiques_crees
+        + r.securites_copiees
+        + r.lus_depuis_instantane
+        + r.reessais
+        > 0
+    {
+        journal.info(&format!(
+            "Résumé v0.3 : {} lien(s) copié(s), {} lien(s) physique(s), {} sécurité(s) copiée(s), {} lu(s) depuis un instantané, {} nouvelle(s) tentative(s)",
+            r.liens_copies,
+            r.liens_physiques_crees,
+            r.securites_copiees,
+            r.lus_depuis_instantane,
+            r.reessais
+        ));
+    }
     r
 }
 
@@ -288,7 +430,7 @@ fn est_lien(meta: &fs::Metadata, dernier: bool) -> bool {
 /// Vérifie qu'aucun composant de `cible` situé SOUS `racine` n'est un lien.
 /// Les composants inexistants (à créer) sont acceptés ; la racine elle-même
 /// peut être un lien.
-fn verifier_chemin_sans_lien(racine: &Path, cible: &Path) -> Result<(), String> {
+pub(crate) fn verifier_chemin_sans_lien(racine: &Path, cible: &Path) -> Result<(), String> {
     let Ok(relatif) = cible.strip_prefix(racine) else {
         return Ok(());
     };
@@ -352,8 +494,8 @@ fn copier(
     r: &mut Rapport,
     journal: &mut Journal,
 ) {
-    let src = joindre(ctx.racine(src_cote), chemin);
-    let dst = joindre(ctx.racine(dst_cote), chemin);
+    let src = joindre(ctx.racine_lecture(src_cote), chemin);
+    let dst = joindre(ctx.racine_ecriture(dst_cote), chemin);
     journal.detail(&format!("Copie ({sens}) : {chemin}"));
     let meta = match fs::metadata(&src) {
         Ok(m) => m,
@@ -372,11 +514,15 @@ fn copier(
         }
         return;
     }
-    let racine_versionnee = versionne.then(|| ctx.racine(dst_cote));
+    let racine_versionnee = versionne.then(|| ctx.racine_ecriture(dst_cote));
     match copier_fichier(ctx, &src, &dst, chemin, &meta, racine_versionnee, journal) {
         Ok(succes) => {
             r.copies += 1;
             r.octets += succes.octets;
+            if succes.origine == OrigineLecture::Instantane {
+                r.lus_depuis_instantane += 1;
+            }
+            r.reessais += succes.tentatives.saturating_sub(1) as usize;
             if let Some(v) = succes.version {
                 r.versions_creees += 1;
                 journal.detail(&format!("Version conservée : {}", v.display()));
@@ -407,7 +553,7 @@ fn purger_versions(
     journal: &mut Journal,
 ) {
     if let Err(e) = versions::purger(
-        ctx.racine(cote),
+        ctx.racine_ecriture(cote),
         chemin,
         &ctx.profil.versions,
         versions::maintenant_local(),
@@ -451,6 +597,10 @@ impl From<io::Error> for EchecCopie {
 
 struct SuccesCopie {
     octets: u64,
+    /// D'où le contenu a été lu (instantané VSS, sauvegarde…).
+    origine: OrigineLecture,
+    /// Tentatives de lecture de la dernière copie (1 = du premier coup).
+    tentatives: u32,
     /// Version créée à partir du fichier remplacé, le cas échéant.
     version: Option<PathBuf>,
 }
@@ -463,6 +613,15 @@ fn hacher(chemin: &Path) -> io::Result<blake3::Hash> {
     Ok(h.finalize())
 }
 
+/// Hachage de la SOURCE, ouverte par le lecteur de sources (même chemin de
+/// lecture que la copie : instantané, privilège de sauvegarde).
+fn hacher_source(ctx: &Contexte, src: &Path) -> io::Result<blake3::Hash> {
+    let mut lecture = ctx.lecteur.ouvrir(src)?;
+    let mut h = blake3::Hasher::new();
+    io::copy(&mut lecture.fichier, &mut h)?;
+    Ok(h.finalize())
+}
+
 /// Copie `src` vers `tmp` ; avec `copie.verifier`, compare les hachages et
 /// recommence (jusqu'à `essais` fois, `pause_s` secondes entre deux copies).
 fn copier_verifie(
@@ -472,11 +631,11 @@ fn copier_verifie(
     tmp: &Path,
     chemin: &str,
     journal: &mut Journal,
-) -> Result<u64, EchecCopie> {
+) -> Result<ContenuCopie, EchecCopie> {
     // Un reste de copie précédente en lecture seule empêcherait de recopier dessus.
     let _ = rendre_modifiable(tmp);
     if !copie.verifier {
-        return Ok((ctx.copieur)(src, tmp)?);
+        return Ok(ctx.copier_contenu(src, tmp)?);
     }
     let tentatives = copie.essais.saturating_add(1);
     for tentative in 1..=tentatives {
@@ -484,14 +643,14 @@ fn copier_verifie(
             std::thread::sleep(Duration::from_secs(u64::from(copie.pause_s)));
         }
         let _ = rendre_modifiable(tmp);
-        let octets = (ctx.copieur)(src, tmp)?;
-        if hacher(src)? == hacher(tmp)? {
+        let contenu = ctx.copier_contenu(src, tmp)?;
+        if hacher_source(ctx, src)? == hacher(tmp)? {
             if tentative > 1 {
                 journal.avertissement(&format!(
                     "Vérification de {chemin} réussie à la tentative {tentative}"
                 ));
             }
-            return Ok(octets);
+            return Ok(contenu);
         }
         journal.avertissement(&format!(
             "Vérification de {chemin} échouée (tentative {tentative}/{tentatives})"
@@ -543,14 +702,22 @@ fn copier_fichier(
         }
     }
     let resultat = (|| {
-        let octets = copier_verifie(ctx, &ctx.profil.copie, src, &tmp, chemin, journal)?;
+        let contenu = copier_verifie(ctx, &ctx.profil.copie, src, &tmp, chemin, journal)?;
         // `fs::copy` reporte la lecture seule de la source sur le temporaire :
         // on la retire pour poser la date, puis on la rétablit après le renommage.
         let lecture_seule_retiree = rendre_modifiable(&tmp)?.is_some();
+        // La date posée est celle du contenu RÉELLEMENT lu (instantané compris),
+        // lue avant la copie : jamais la date « vivante » du fichier source.
         fs::OpenOptions::new()
             .write(true)
             .open(&tmp)?
-            .set_modified(meta.modified()?)?;
+            .set_modified(contenu.mtime)?;
+        // Sécurité NTFS : appliquée au temporaire AVANT la mise en version et le
+        // renommage. Un échec laisse la destination inchangée.
+        if ctx.session.securite.actif {
+            securite::appliquer(src, &tmp, &ctx.session.securite)
+                .map_err(|m| EchecCopie::Autre(format!("sécurité NTFS non appliquée : {m}")))?;
+        }
         let version = match racine_versionnee {
             Some(racine) => {
                 let (v, detail) = versions::creer_version_avec_detail(
@@ -592,7 +759,12 @@ fn copier_fichier(
                 journal.detail(&format!("Lecture seule non rétablie sur {chemin} : {e}"));
             }
         }
-        Ok(SuccesCopie { octets, version })
+        Ok(SuccesCopie {
+            octets: contenu.octets,
+            origine: contenu.origine,
+            tentatives: contenu.tentatives,
+            version,
+        })
     })();
     if resultat.is_err() {
         // Sous Windows, un fichier en lecture seule ne peut pas être supprimé.
@@ -602,7 +774,17 @@ fn copier_fichier(
     resultat
 }
 
-fn creer_dossier(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal: &mut Journal) {
+/// Crée le dossier `chemin` du côté `cote` ; `src_cote` est le côté dont il
+/// provient (source de sa sécurité NTFS, appliquée à la création : l'ACL d'un
+/// dossier existant se propage à ses enfants, ce qui serait coûteux).
+fn creer_dossier(
+    ctx: &Contexte,
+    src_cote: Cote,
+    cote: Cote,
+    chemin: &str,
+    r: &mut Rapport,
+    journal: &mut Journal,
+) {
     journal.detail(&format!("Création du dossier ({}) : {chemin}", cote.nom()));
     if let Err(m) = ctx.verifier_sans_lien(cote, chemin, false) {
         return erreur(
@@ -615,12 +797,97 @@ fn creer_dossier(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, jour
         r.dossiers_crees += 1;
         return;
     }
-    match fs::create_dir_all(joindre(ctx.racine(cote), chemin)) {
-        Ok(()) => r.dossiers_crees += 1,
+    let dst = joindre(ctx.racine_ecriture(cote), chemin);
+    match fs::create_dir_all(&dst) {
+        Ok(()) => {
+            r.dossiers_crees += 1;
+            if ctx.session.securite.actif {
+                let src = joindre(ctx.racine_lecture(src_cote), chemin);
+                if let Err(m) = securite::appliquer(&src, &dst, &ctx.session.securite) {
+                    erreur(
+                        r,
+                        journal,
+                        format!("Sécurité NTFS du dossier {chemin} non appliquée : {m}"),
+                    );
+                }
+            }
+        }
         Err(e) => erreur(
             r,
             journal,
             format!("Création du dossier {chemin} impossible : {e}"),
+        ),
+    }
+}
+
+/// Recrée à `dst_cote` le lien `chemin` de `src_cote` (`copier_lien`). Seuls les
+/// composants PARENTS sont contrôlés (le lien lui-même peut être remplacé) ; la
+/// création, le remplacement et la correction de cible sont faits par
+/// [`liens::copier_lien`] (lot A), qui n'agit jamais à travers un lien.
+fn copier_lien(
+    ctx: &Contexte,
+    src_cote: Cote,
+    dst_cote: Cote,
+    chemin: &str,
+    sens: &str,
+    r: &mut Rapport,
+    journal: &mut Journal,
+) {
+    journal.detail(&format!("Lien ({sens}) : {chemin}"));
+    let parent = chemin.rsplit_once('/').map_or("", |(p, _)| p);
+    if let Err(m) = ctx.verifier_sans_lien(dst_cote, parent, false) {
+        return erreur(r, journal, format!("Lien {chemin} refusé : {m}"));
+    }
+    if ctx.simulation {
+        r.liens_copies += 1;
+        return;
+    }
+    let src = joindre(ctx.racine_lecture(src_cote), chemin);
+    let dst = joindre(ctx.racine_ecriture(dst_cote), chemin);
+    // Les cibles absolues sont réécrites par rapport aux racines VIVANTES.
+    let racines = (ctx.racine_ecriture(src_cote), ctx.racine_ecriture(dst_cote));
+    match liens::copier_lien(&src, &dst, racines, ctx.profil.liens.corriger_cible) {
+        Ok(_) => r.liens_copies += 1,
+        Err(m) => erreur(r, journal, format!("Lien {chemin} impossible : {m}")),
+    }
+}
+
+/// Copie la seule sécurité NTFS de `chemin` (le contenu est identique).
+fn copier_securite(
+    ctx: &Contexte,
+    src_cote: Cote,
+    dst_cote: Cote,
+    chemin: &str,
+    r: &mut Rapport,
+    journal: &mut Journal,
+) {
+    journal.detail(&format!(
+        "Sécurité ({} -> {}) : {chemin}",
+        src_cote.nom(),
+        dst_cote.nom()
+    ));
+    if let Err(m) = ctx.verifier_sans_lien(dst_cote, chemin, false) {
+        return erreur(r, journal, format!("Sécurité de {chemin} refusée : {m}"));
+    }
+    if ctx.simulation {
+        r.securites_copiees += 1;
+        return;
+    }
+    if !ctx.session.securite.actif {
+        return erreur(
+            r,
+            journal,
+            format!("Sécurité de {chemin} : la copie de sécurité n'est pas active"),
+        );
+    }
+    let src = joindre(ctx.racine_lecture(src_cote), chemin);
+    let dst = joindre(ctx.racine_ecriture(dst_cote), chemin);
+    match securite::appliquer(&src, &dst, &ctx.session.securite) {
+        Ok(()) => r.securites_copiees += 1,
+        Err(m) => erreur(
+            r,
+            journal,
+            format!("Sécurité de {chemin} non appliquée : {m}"),
         ),
     }
 }
@@ -663,7 +930,7 @@ fn ne_contient_que_versions(dossier: &Path) -> bool {
 
 fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal: &mut Journal) {
     journal.detail(&format!("Suppression ({}) : {chemin}", cote.nom()));
-    let cible = joindre(ctx.racine(cote), chemin);
+    let cible = joindre(ctx.racine_ecriture(cote), chemin);
     let meta = fs::symlink_metadata(&cible);
     let est_dossier = meta.as_ref().is_ok_and(|m| m.is_dir());
     if est_dossier && ne_contient_que_versions(&cible) {
@@ -695,7 +962,7 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
     }
     if versionne {
         match versions::creer_version_avec_detail(
-            ctx.racine(cote),
+            ctx.racine_ecriture(cote),
             chemin,
             &ctx.profil.versions,
             versions::maintenant_local(),

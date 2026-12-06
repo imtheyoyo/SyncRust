@@ -2,9 +2,12 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, TimeZone};
+
+/// Nombre maximal de noms essayés par [`Journal::ecrire_fichier_unique`].
+const ESSAIS_NOM_UNIQUE: u32 = 1000;
 
 /// Accumule des lignes de journal en mémoire ; peut s'écrire dans un fichier.
 #[derive(Debug, Clone, Default)]
@@ -101,6 +104,51 @@ impl Journal {
         s
     }
 
+    /// Écrit le journal sous un nom UNIQUE dans `dossier` :
+    /// `<base>_AAAAMMJJ-HHMMSS.log`, puis `<base>_AAAAMMJJ-HHMMSS_2.log`,
+    /// `_3`… (au plus 1000 essais) si le nom est déjà pris. Le nom est réservé
+    /// par une création exclusive : deux exécutions dans la même seconde ne
+    /// s'écrasent jamais. Renvoie le chemin écrit.
+    pub fn ecrire_fichier_unique(&self, dossier: &Path, base: &str) -> io::Result<PathBuf> {
+        self.ecrire_fichier_unique_horodate(dossier, base, &horodatage_compact_maintenant())
+    }
+
+    /// Comme [`Journal::ecrire_fichier_unique`], avec l'horodatage compact
+    /// fourni (par exemple celui du début de l'exécution).
+    pub fn ecrire_fichier_unique_horodate(
+        &self,
+        dossier: &Path,
+        base: &str,
+        horodatage: &str,
+    ) -> io::Result<PathBuf> {
+        use std::io::Write;
+        fs::create_dir_all(dossier)?;
+        for n in 1..=ESSAIS_NOM_UNIQUE {
+            let nom = if n == 1 {
+                format!("{base}_{horodatage}.log")
+            } else {
+                format!("{base}_{horodatage}_{n}.log")
+            };
+            let chemin = dossier.join(nom);
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&chemin)
+            {
+                Ok(mut f) => {
+                    f.write_all(self.contenu().as_bytes())?;
+                    return Ok(chemin);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("aucun nom de journal libre après {ESSAIS_NOM_UNIQUE} essais"),
+        ))
+    }
+
     /// Écrit le journal dans un fichier (le dossier parent est créé au besoin).
     pub fn ecrire_fichier(&self, chemin: &Path) -> io::Result<()> {
         if let Some(parent) = chemin.parent() {
@@ -154,6 +202,45 @@ mod tests {
         v.erreur("oups");
         assert_eq!(v.lignes().len(), 2);
         assert!(v.lignes()[1].contains("ERREUR : oups"));
+    }
+
+    #[test]
+    fn noms_de_journal_uniques_dans_la_meme_seconde() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = Journal::new();
+        j.info("un");
+        let a = j
+            .ecrire_fichier_unique_horodate(d.path(), "p", "20260101-000000")
+            .unwrap();
+        let b = j
+            .ecrire_fichier_unique_horodate(d.path(), "p", "20260101-000000")
+            .unwrap();
+        let c = j
+            .ecrire_fichier_unique_horodate(d.path(), "p", "20260101-000000")
+            .unwrap();
+        assert_eq!(a.file_name().unwrap(), "p_20260101-000000.log");
+        assert_eq!(b.file_name().unwrap(), "p_20260101-000000_2.log");
+        assert_eq!(c.file_name().unwrap(), "p_20260101-000000_3.log");
+        assert!(std::fs::read_to_string(&b).unwrap().contains("un"));
+        // Un journal existant n'est jamais écrasé.
+        std::fs::write(&a, "ancien").unwrap();
+        let _ = j
+            .ecrire_fichier_unique_horodate(d.path(), "p", "20260101-000000")
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "ancien");
+    }
+
+    #[test]
+    fn nom_unique_avec_l_heure_courante() {
+        let d = tempfile::tempdir().unwrap();
+        let j = Journal::new();
+        let a = j
+            .ecrire_fichier_unique(d.path().join("sous").as_path(), "x")
+            .unwrap();
+        let b = j
+            .ecrire_fichier_unique(&d.path().join("sous"), "x")
+            .unwrap();
+        assert_ne!(a, b);
     }
 
     #[test]

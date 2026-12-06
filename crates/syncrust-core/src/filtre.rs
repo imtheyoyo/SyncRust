@@ -586,6 +586,7 @@ mod tests {
                 mtime: 0,
                 attributs: 0,
                 lecture_seule: false,
+                ..Default::default()
             },
         )
     }

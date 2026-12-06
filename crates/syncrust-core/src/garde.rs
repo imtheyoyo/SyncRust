@@ -139,7 +139,26 @@ pub fn verifier_tout(
                     remplace_g += 1;
                 }
             }
-            _ => {}
+            // Un lien recréé compte comme une copie, et comme un remplacement
+            // si un élément existe déjà à la destination.
+            Action::CopierLienGaucheVersDroite(c) => {
+                copies += 1;
+                if droite.contains_key(&cle(c)) {
+                    remplace_d += 1;
+                }
+            }
+            Action::CopierLienDroiteVersGauche(c) => {
+                copies += 1;
+                if gauche.contains_key(&cle(c)) {
+                    remplace_g += 1;
+                }
+            }
+            // Une sécurité seule ne remplace aucun contenu : elle ne compte pas.
+            Action::CopierSecuriteGaucheVersDroite(_)
+            | Action::CopierSecuriteDroiteVersGauche(_)
+            | Action::CreerDossierGauche(_)
+            | Action::CreerDossierDroite(_)
+            | Action::Conflit(_, _) => {}
         }
     }
     let communs = gauche
@@ -242,6 +261,7 @@ mod tests {
                 mtime: 0,
                 attributs: 0,
                 lecture_seule: false,
+                ..Default::default()
             },
         )
     }

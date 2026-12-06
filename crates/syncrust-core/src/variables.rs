@@ -287,8 +287,8 @@ fn developper_programme(p: &Programme, ctx: &Contexte) -> Result<Programme> {
 }
 
 /// Copie du profil avec les variables développées dans `gauche`, `droite`,
-/// `dossier_etat`, les filtres (inclusions, exclusions, exclusions de versions)
-/// et les programmes. Échoue si une limite de développement est atteinte : le
+/// `dossier_etat`, `compression.nom_archive`, les filtres (inclusions,
+/// exclusions, exclusions de versions) et les programmes. Échoue si une limite de développement est atteinte : le
 /// moteur et le serveur MCP n'utilisent que cette version.
 pub fn developper_profil_verifie(profil: &Profil, ctx: &Contexte) -> Result<Profil> {
     let mut p = profil.clone();
@@ -300,6 +300,7 @@ pub fn developper_profil_verifie(profil: &Profil, ctx: &Contexte) -> Result<Prof
     p.inclusions = developper_liste(&profil.inclusions, ctx)?;
     p.exclusions = developper_liste(&profil.exclusions, ctx)?;
     p.versions.exclusions = developper_liste(&profil.versions.exclusions, ctx)?;
+    p.compression.nom_archive = developper_verifie(&profil.compression.nom_archive, ctx)?;
     p.programme_avant = profil
         .programme_avant
         .as_ref()
@@ -326,6 +327,7 @@ pub fn developper_profil(profil: &Profil, ctx: &Contexte) -> Profil {
     p.inclusions = liste(&profil.inclusions);
     p.exclusions = liste(&profil.exclusions);
     p.versions.exclusions = liste(&profil.versions.exclusions);
+    p.compression.nom_archive = developper(&profil.compression.nom_archive, ctx);
     let prog = |x: &Programme| Programme {
         commande: developper(&x.commande, ctx),
         arguments: liste(&x.arguments),
