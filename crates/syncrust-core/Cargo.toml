@@ -12,6 +12,7 @@ toml.workspace = true
 globset.workspace = true
 filetime.workspace = true
 thiserror.workspace = true
+blake3.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,11 +1,12 @@
 //! Calcul du plan d'actions à partir des deux scans (et de l'état de base).
 
-use crate::comparaison::{comparer, EtatComparaison, Tolerance};
+use crate::comparaison::{comparer, contenus_identiques, EtatComparaison, Tolerance};
 use crate::etat::{Etat, FichierVu};
-use crate::profil::{Mode, Profil};
-use crate::scan::Entree;
+use crate::profil::{DecisionDeuxCotes, DecisionUnCote, Mode, Profil, ResolutionConflit};
+use crate::scan::{joindre, Entree};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Action élémentaire ; le chemin est relatif, séparé par `/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -51,13 +52,43 @@ impl Plan {
     }
 }
 
+/// Côté d'un élément ; pour une copie, c'est le côté qui écrase l'autre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cote {
+    Gauche,
+    Droite,
+}
+
+/// Différence constatée entre deux fichiers présents des deux côtés.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Difference {
+    Aucune,
+    GaucheRecent,
+    DroiteRecent,
+    /// Dates égales (selon la tolérance), tailles différentes.
+    TailleMemeDate,
+    /// Dates et tailles égales, contenu différent (`methode_lente`).
+    ContenuMemeDate,
+}
+
 struct Contexte<'a> {
+    profil: &'a Profil,
     mode: Mode,
     tol: Tolerance,
     base: Option<&'a Etat>,
+    /// Secondes Unix « maintenant » (délai de suppression).
+    maintenant: i64,
     ecritures: Vec<Action>,
-    suppressions: Vec<Action>,
+    /// Suppressions avec leur clé, triées puis inversées à la fin.
+    suppressions: Vec<(String, Action)>,
+    /// Dossiers dont la suppression dépend de leur contenu.
+    dossiers_a_supprimer: Vec<(String, Cote)>,
+    supprimes_gauche: BTreeSet<String>,
+    supprimes_droite: BTreeSet<String>,
+    /// Suppressions de fichiers repoussées par `delai_suppression_jours`.
+    differees: usize,
     conflits: Vec<Conflit>,
+    avertissements: Vec<String>,
 }
 
 impl Contexte<'_> {
@@ -81,17 +112,118 @@ impl Contexte<'_> {
         }
         e.taille == vu.taille && self.tol.dates_egales(e.mtime, vu.mtime)
     }
+
+    /// Compare deux fichiers ; avec `methode_lente`, hache le contenu quand
+    /// taille et date sont égales. Une erreur de lecture donne un
+    /// avertissement et le fichier est alors considéré identique.
+    fn difference(&mut self, g: &Entree, d: &Entree) -> Difference {
+        match comparer(g, d, &self.tol) {
+            EtatComparaison::GaucheRecent => Difference::GaucheRecent,
+            EtatComparaison::DroiteRecent => Difference::DroiteRecent,
+            EtatComparaison::TailleDiffMemeDate => Difference::TailleMemeDate,
+            EtatComparaison::Identique => {
+                if !self.profil.decisions.methode_lente {
+                    return Difference::Aucune;
+                }
+                let pg = joindre(&self.profil.gauche, &g.chemin_relatif);
+                let pd = joindre(&self.profil.droite, &d.chemin_relatif);
+                match contenus_identiques(&pg, &pd) {
+                    Ok(true) => Difference::Aucune,
+                    Ok(false) => Difference::ContenuMemeDate,
+                    Err(e) => {
+                        self.avertissements.push(format!(
+                            "{} : comparaison du contenu impossible ({e}), fichier considéré identique",
+                            g.chemin_relatif
+                        ));
+                        Difference::Aucune
+                    }
+                }
+            }
+        }
+    }
+
+    /// Planifie la copie d'un fichier existant des deux côtés : `cote` est le
+    /// côté qui écrase l'autre. Respecte `ne_pas_remplacer_par_vide`.
+    fn ecraser(&mut self, cote: Cote, g: &Entree, d: &Entree) {
+        let (source, destination) = match cote {
+            Cote::Gauche => (g, d),
+            Cote::Droite => (d, g),
+        };
+        if self.profil.decisions.ne_pas_remplacer_par_vide
+            && source.taille == 0
+            && destination.taille > 0
+        {
+            self.avertissements.push(format!(
+                "{} : remplacement d'un fichier non vide par un fichier vide évité",
+                g.chemin_relatif
+            ));
+            return;
+        }
+        self.ecritures.push(match cote {
+            Cote::Gauche => copier_g(g),
+            Cote::Droite => copier_d(d),
+        });
+    }
+
+    /// Demande la suppression d'un élément seul de son côté (sauvegarde et
+    /// miroir). Un fichier trop récent est épargné ; un dossier est traité à
+    /// la fin, selon son contenu.
+    fn supprimer(&mut self, cote: Cote, e: &Entree, cle: &str) {
+        if e.est_dossier {
+            self.dossiers_a_supprimer.push((cle.to_string(), cote));
+            return;
+        }
+        let jours = i64::from(self.profil.decisions.delai_suppression_jours);
+        if jours > 0 && e.mtime >= self.maintenant.saturating_sub(jours.saturating_mul(86_400)) {
+            self.differees += 1;
+            return;
+        }
+        let (action, supprimes) = match cote {
+            Cote::Gauche => (
+                Action::SupprimerGauche(e.chemin_relatif.clone()),
+                &mut self.supprimes_gauche,
+            ),
+            Cote::Droite => (
+                Action::SupprimerDroite(e.chemin_relatif.clone()),
+                &mut self.supprimes_droite,
+            ),
+        };
+        supprimes.insert(cle.to_string());
+        self.suppressions.push((cle.to_string(), action));
+    }
+}
+
+/// Secondes Unix actuelles.
+fn maintenant_secondes() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(_) => 0,
+    }
 }
 
 /// Calcule le plan. `gauche` et `droite` viennent de [`crate::scan::scanner`] ;
-/// `base` n'est utilisé qu'en mode synchro.
+/// `base` n'est utilisé qu'en mode synchro. Les racines `profil.gauche` et
+/// `profil.droite` ne sont lues que pour hacher les contenus (`methode_lente`).
 pub fn planifier(
     profil: &Profil,
     gauche: &BTreeMap<String, Entree>,
     droite: &BTreeMap<String, Entree>,
     base: Option<&Etat>,
 ) -> Plan {
+    planifier_a(profil, gauche, droite, base, maintenant_secondes())
+}
+
+/// Comme [`planifier`], avec « maintenant » (secondes Unix) fourni : sert au
+/// délai de suppression et rend le calcul testable.
+pub fn planifier_a(
+    profil: &Profil,
+    gauche: &BTreeMap<String, Entree>,
+    droite: &BTreeMap<String, Entree>,
+    base: Option<&Etat>,
+    maintenant: i64,
+) -> Plan {
     let mut ctx = Contexte {
+        profil,
         mode: profil.mode,
         tol: Tolerance::depuis_profil(profil),
         base: if profil.mode == Mode::Synchro {
@@ -99,9 +231,15 @@ pub fn planifier(
         } else {
             None
         },
+        maintenant,
         ecritures: Vec::new(),
         suppressions: Vec::new(),
+        dossiers_a_supprimer: Vec::new(),
+        supprimes_gauche: BTreeSet::new(),
+        supprimes_droite: BTreeSet::new(),
+        differees: 0,
         conflits: Vec::new(),
+        avertissements: Vec::new(),
     };
     let cles: BTreeSet<&String> = gauche.keys().chain(droite.keys()).collect();
     for cle in cles {
@@ -112,23 +250,70 @@ pub fn planifier(
             (None, None) => {}
         }
     }
+    resoudre_dossiers(&mut ctx, gauche, droite);
+
     let mut avertissements = Vec::new();
     let nb = ctx.suppressions.len();
     if nb > 0 {
+        let seulement_droite = ctx
+            .suppressions
+            .iter()
+            .all(|(_, a)| matches!(a, Action::SupprimerDroite(_)));
         avertissements.push(match ctx.mode {
-            Mode::Miroir => {
+            Mode::Miroir if seulement_droite => {
                 format!("{nb} élément(s) présent(s) seulement à droite seront supprimé(s)")
             }
-            _ => format!("{nb} suppression(s) propagée(s)"),
+            Mode::Synchro => format!("{nb} suppression(s) propagée(s)"),
+            _ => format!("{nb} suppression(s) prévue(s)"),
         });
     }
+    if ctx.differees > 0 {
+        avertissements.push(format!(
+            "{} suppression(s) différée(s) : fichier(s) modifié(s) depuis moins de {} jour(s)",
+            ctx.differees, profil.decisions.delai_suppression_jours
+        ));
+    }
+    avertissements.append(&mut ctx.avertissements);
+    ctx.suppressions.sort_by(|a, b| a.0.cmp(&b.0));
     ctx.suppressions.reverse();
     let mut actions = ctx.ecritures;
-    actions.extend(ctx.suppressions);
+    actions.extend(ctx.suppressions.into_iter().map(|(_, a)| a));
     Plan {
         actions,
         conflits: ctx.conflits,
         avertissements,
+    }
+}
+
+/// Un dossier à supprimer ne l'est que si tout son contenu l'est aussi.
+/// Du plus profond au moins profond, pour que les sous-dossiers comptent.
+fn resoudre_dossiers(
+    ctx: &mut Contexte,
+    gauche: &BTreeMap<String, Entree>,
+    droite: &BTreeMap<String, Entree>,
+) {
+    let mut dossiers = std::mem::take(&mut ctx.dossiers_a_supprimer);
+    dossiers.sort_by(|a, b| b.0.cmp(&a.0));
+    for (cle, cote) in dossiers {
+        let (carte, supprimes) = match cote {
+            Cote::Gauche => (gauche, &mut ctx.supprimes_gauche),
+            Cote::Droite => (droite, &mut ctx.supprimes_droite),
+        };
+        let prefixe = format!("{cle}/");
+        let vide_apres = carte
+            .range(prefixe.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefixe))
+            .all(|(k, _)| supprimes.contains(k));
+        if !vide_apres {
+            continue;
+        }
+        let Some(e) = carte.get(&cle) else { continue };
+        supprimes.insert(cle.clone());
+        let action = match cote {
+            Cote::Gauche => Action::SupprimerGauche(e.chemin_relatif.clone()),
+            Cote::Droite => Action::SupprimerDroite(e.chemin_relatif.clone()),
+        };
+        ctx.suppressions.push((cle, action));
     }
 }
 
@@ -148,6 +333,40 @@ fn copier_d(d: &Entree) -> Action {
     }
 }
 
+/// Côté qui écrase l'autre selon la décision `deux_cotes` (`None` = rien).
+fn gagnant_deux_cotes(
+    decision: DecisionDeuxCotes,
+    diff: Difference,
+    g: &Entree,
+    d: &Entree,
+) -> Option<Cote> {
+    let plus_recent = match diff {
+        Difference::GaucheRecent => Some(Cote::Gauche),
+        Difference::DroiteRecent => Some(Cote::Droite),
+        _ => None,
+    };
+    let plus_grand = match g.taille.cmp(&d.taille) {
+        std::cmp::Ordering::Greater => Some(Cote::Gauche),
+        std::cmp::Ordering::Less => Some(Cote::Droite),
+        std::cmp::Ordering::Equal => None,
+    };
+    let inverse = |c: Option<Cote>| {
+        c.map(|c| match c {
+            Cote::Gauche => Cote::Droite,
+            Cote::Droite => Cote::Gauche,
+        })
+    };
+    match decision {
+        DecisionDeuxCotes::GaucheEcrase => Some(Cote::Gauche),
+        DecisionDeuxCotes::DroiteEcrase => Some(Cote::Droite),
+        DecisionDeuxCotes::PlusRecent => plus_recent,
+        DecisionDeuxCotes::PlusAncien => inverse(plus_recent),
+        DecisionDeuxCotes::PlusGrand => plus_grand,
+        DecisionDeuxCotes::PlusPetit => inverse(plus_grand),
+        DecisionDeuxCotes::Rien => None,
+    }
+}
+
 fn deux_cotes(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
     if g.est_dossier && d.est_dossier {
         return;
@@ -159,38 +378,76 @@ fn deux_cotes(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
         );
         return;
     }
-    let etat = comparer(g, d, &ctx.tol);
-    if etat == EtatComparaison::Identique {
+    let diff = ctx.difference(g, d);
+    if diff == Difference::Aucune {
         return;
     }
     if ctx.mode != Mode::Synchro {
-        // Sauvegarde et miroir : la source écrase toujours la destination.
-        ctx.ecritures.push(copier_g(g));
+        // Sauvegarde et miroir : selon `deux_cotes` (la gauche écrase par défaut).
+        let decision = ctx
+            .profil
+            .decisions
+            .deux_cotes
+            .unwrap_or(DecisionDeuxCotes::GaucheEcrase);
+        if let Some(cote) = gagnant_deux_cotes(decision, diff, g, d) {
+            ctx.ecraser(cote, g, d);
+        }
         return;
     }
-    if etat == EtatComparaison::TailleDiffMemeDate {
-        ctx.conflit(&g.chemin_relatif, "Taille différente à la même date");
-        return;
+    match diff {
+        Difference::TailleMemeDate => {
+            conflit_fichier(ctx, g, d, "Taille différente à la même date");
+            return;
+        }
+        Difference::ContenuMemeDate => {
+            conflit_fichier(ctx, g, d, "Contenu différent à taille et date égales");
+            return;
+        }
+        _ => {}
     }
-    let plus_recent = if etat == EtatComparaison::GaucheRecent {
-        copier_g(g)
+    let plus_recent = if diff == Difference::GaucheRecent {
+        Cote::Gauche
     } else {
-        copier_d(d)
+        Cote::Droite
     };
     let Some(vu) = ctx.vu(cle) else {
-        ctx.ecritures.push(plus_recent);
+        ctx.ecraser(plus_recent, g, d);
         return;
     };
     let g_modifie = !ctx.inchange(g, vu);
     let d_modifie = !ctx.inchange(d, vu);
     match (g_modifie, d_modifie) {
-        (true, true) => ctx.conflit(
-            &g.chemin_relatif,
+        (true, true) => conflit_fichier(
+            ctx,
+            g,
+            d,
             "Modifié des deux côtés depuis la dernière synchronisation",
         ),
-        (true, false) => ctx.ecritures.push(copier_g(g)),
-        (false, true) => ctx.ecritures.push(copier_d(d)),
-        (false, false) => ctx.ecritures.push(plus_recent),
+        (true, false) => ctx.ecraser(Cote::Gauche, g, d),
+        (false, true) => ctx.ecraser(Cote::Droite, g, d),
+        (false, false) => ctx.ecraser(plus_recent, g, d),
+    }
+}
+
+/// Conflit entre deux fichiers : résolu selon `decisions.conflit`, sinon signalé.
+fn conflit_fichier(ctx: &mut Contexte, g: &Entree, d: &Entree, raison: &str) {
+    let cote = match ctx.profil.decisions.conflit {
+        ResolutionConflit::Signaler => None,
+        ResolutionConflit::Gauche => Some(Cote::Gauche),
+        ResolutionConflit::Droite => Some(Cote::Droite),
+        ResolutionConflit::PlusRecent => {
+            if ctx.tol.dates_egales(g.mtime, d.mtime) {
+                None
+            } else if g.mtime > d.mtime {
+                Some(Cote::Gauche)
+            } else {
+                Some(Cote::Droite)
+            }
+        }
+    };
+    match cote {
+        Some(c) => ctx.ecraser(c, g, d),
+        None => ctx.conflit(&g.chemin_relatif, raison),
     }
 }
 
@@ -198,41 +455,62 @@ fn seul_gauche(ctx: &mut Contexte, cle: &str, g: &Entree) {
     if ctx.mode == Mode::Synchro {
         if let Some(vu) = ctx.vu(cle) {
             if ctx.inchange(g, vu) {
-                ctx.suppressions
-                    .push(Action::SupprimerGauche(g.chemin_relatif.clone()));
+                ctx.suppressions.push((
+                    cle.to_string(),
+                    Action::SupprimerGauche(g.chemin_relatif.clone()),
+                ));
             } else {
                 ctx.conflit(&g.chemin_relatif, "Supprimé à droite mais modifié à gauche");
             }
             return;
         }
+        ctx.ecritures.push(copier_g(g));
+        return;
     }
-    ctx.ecritures.push(copier_g(g));
+    match ctx
+        .profil
+        .decisions
+        .seulement_gauche
+        .unwrap_or(DecisionUnCote::Copier)
+    {
+        DecisionUnCote::Copier => ctx.ecritures.push(copier_g(g)),
+        DecisionUnCote::Supprimer => ctx.supprimer(Cote::Gauche, g, cle),
+        DecisionUnCote::Rien => {}
+    }
 }
 
 fn seul_droite(ctx: &mut Contexte, cle: &str, d: &Entree) {
-    match ctx.mode {
-        Mode::Sauvegarde => {}
-        Mode::Miroir => ctx
-            .suppressions
-            .push(Action::SupprimerDroite(d.chemin_relatif.clone())),
-        Mode::Synchro => {
-            if let Some(vu) = ctx.vu(cle) {
-                if ctx.inchange(d, vu) {
-                    ctx.suppressions
-                        .push(Action::SupprimerDroite(d.chemin_relatif.clone()));
-                } else {
-                    ctx.conflit(&d.chemin_relatif, "Supprimé à gauche mais modifié à droite");
-                }
+    if ctx.mode == Mode::Synchro {
+        if let Some(vu) = ctx.vu(cle) {
+            if ctx.inchange(d, vu) {
+                ctx.suppressions.push((
+                    cle.to_string(),
+                    Action::SupprimerDroite(d.chemin_relatif.clone()),
+                ));
             } else {
-                ctx.ecritures.push(copier_d(d));
+                ctx.conflit(&d.chemin_relatif, "Supprimé à gauche mais modifié à droite");
             }
+        } else {
+            ctx.ecritures.push(copier_d(d));
         }
+        return;
+    }
+    let defaut = if ctx.mode == Mode::Miroir {
+        DecisionUnCote::Supprimer
+    } else {
+        DecisionUnCote::Rien
+    };
+    match ctx.profil.decisions.seulement_droite.unwrap_or(defaut) {
+        DecisionUnCote::Copier => ctx.ecritures.push(copier_d(d)),
+        DecisionUnCote::Supprimer => ctx.supprimer(Cote::Droite, d, cle),
+        DecisionUnCote::Rien => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profil::DecisionUnCote;
 
     fn fic(nom: &str, taille: u64, mtime: i64) -> (String, Entree) {
         (
@@ -358,5 +636,60 @@ mod tests {
         let d = carte(vec![fic("a", 1, 500)]);
         let p = planifier(&profil(Mode::Synchro), &g, &d, Some(&b));
         assert_eq!(p.actions, vec![Action::CopierGaucheVersDroite("a".into())]);
+    }
+
+    fn profil_avec(mode: Mode, f: impl FnOnce(&mut Profil)) -> Profil {
+        let mut p = profil(mode);
+        f(&mut p);
+        p
+    }
+
+    #[test]
+    fn delai_suppression_avec_maintenant_injecte() {
+        let now = 10_000_000;
+        let g = carte(vec![fic("a", 1, 100)]);
+        let d = carte(vec![
+            fic("a", 1, 100),
+            fic("vieux", 1, now - 31 * 86_400),
+            fic("recent", 1, now - 29 * 86_400),
+            dos("rep"),
+            fic("rep/x", 1, now - 29 * 86_400),
+            dos("vide"),
+            fic("vide/y", 1, now - 40 * 86_400),
+        ]);
+        let p = profil_avec(Mode::Miroir, |p| p.decisions.delai_suppression_jours = 30);
+        let plan = planifier_a(&p, &g, &d, None, now);
+        assert_eq!(
+            plan.actions,
+            vec![
+                Action::SupprimerDroite("vieux".into()),
+                Action::SupprimerDroite("vide/y".into()),
+                Action::SupprimerDroite("vide".into()),
+            ]
+        );
+        assert!(plan.avertissements.iter().any(|a| a.contains("différée")));
+        // sans délai : tout part, dans l'ordre contenu avant dossier
+        let plan0 = planifier_a(&profil(Mode::Miroir), &g, &d, None, now);
+        assert_eq!(plan0.nb_suppressions(), 6);
+    }
+
+    #[test]
+    fn decisions_seulement_gauche_et_droite_dans_le_plan() {
+        let g = carte(vec![dos("r"), fic("r/a", 1, 5), fic("b", 1, 5)]);
+        let d = carte(vec![fic("c", 1, 5)]);
+        let p = profil_avec(Mode::Sauvegarde, |p| {
+            p.decisions.seulement_gauche = Some(DecisionUnCote::Supprimer);
+            p.decisions.seulement_droite = Some(DecisionUnCote::Copier);
+        });
+        let plan = planifier_a(&p, &g, &d, None, 1_000_000_000);
+        assert_eq!(
+            plan.actions,
+            vec![
+                Action::CopierDroiteVersGauche("c".into()),
+                Action::SupprimerGauche("r/a".into()),
+                Action::SupprimerGauche("r".into()),
+                Action::SupprimerGauche("b".into()),
+            ]
+        );
     }
 }

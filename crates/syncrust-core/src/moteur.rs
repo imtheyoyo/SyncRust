@@ -106,10 +106,10 @@ fn preparer_et_executer(
 
     let plan = planifier(profil, &gauche, &droite, base.as_ref());
 
-    // Total concerné : tous les éléments des deux côtés (une destination dont
-    // tout le contenu disparaît sans rien recevoir de la source est bloquée).
-    let total = gauche.len() + droite.len();
-    if let Err(abandon) = garde::verifier(&plan, total, profil.garde_suppression_pct) {
+    // Garde-fou principal sur le total des deux côtés (une destination dont
+    // tout le contenu disparaît sans rien recevoir de la source est bloquée),
+    // puis garde-fous optionnels du profil.
+    if let Err(abandon) = garde::verifier_tout(profil, &plan, &gauche, &droite) {
         let msg = abandon.to_string();
         journal.erreur(&msg);
         return Ok(Rapport {
