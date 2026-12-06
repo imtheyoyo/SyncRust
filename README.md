@@ -54,7 +54,7 @@ Confinement :
 - `crates/syncrust-core` : cœur (profil, scan, comparaison, plan, exécution, état, journal), indépendant de toute interface.
 - `crates/syncrust-cli` : ligne de commande.
 - `crates/syncrust-mcp` : serveur MCP pour tester et déboguer les versions.
-- Interface graphique (Tauri 2 + Svelte) prévue en v0.8, séparée du cœur.
+- Interface graphique (Tauri 2 + Svelte) prévue en v0.6, séparée du cœur.
 
 ## Compilation
 
