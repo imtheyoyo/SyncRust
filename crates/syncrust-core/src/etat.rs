@@ -119,12 +119,16 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
         }
     }
     if let Some(ancien) = ancien {
-        for action in &plan.actions {
-            if let Action::Conflit(chemin, _) = action {
-                let k = cle(chemin);
-                if let Some(vu) = ancien.fichiers_vus.get(&k) {
-                    nouvel.fichiers_vus.entry(k).or_insert_with(|| vu.clone());
-                }
+        // Conflits non résolus et actions sautées : on garde l'ancienne entrée
+        // (s'il n'y en avait pas, on n'en crée pas).
+        let sautees = plan.base_conservee.iter().cloned();
+        let conflits = plan.actions.iter().filter_map(|a| match a {
+            Action::Conflit(chemin, _) => Some(cle(chemin)),
+            _ => None,
+        });
+        for k in conflits.chain(sautees) {
+            if let Some(vu) = ancien.fichiers_vus.get(&k) {
+                nouvel.fichiers_vus.entry(k).or_insert_with(|| vu.clone());
             }
         }
     }

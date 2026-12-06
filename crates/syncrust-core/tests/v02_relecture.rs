@@ -388,3 +388,54 @@ fn i6_miroir_dossier_orphelin_au_contenu_exclu_n_est_pas_une_erreur() {
         assert!(!b.d.join("orphelin.txt").exists());
     }
 }
+
+// ---------------------------------------------------------------- I2
+
+/// Un remplacement sauté ne doit pas effacer l'état de base : au 3e passage,
+/// la modification des deux côtés est un conflit, rien n'est perdu.
+#[test]
+fn i2_remplacement_saute_conserve_l_etat_de_base() {
+    let b = banc();
+    ecrire(&b.g, "f.txt", "v1", T0);
+    let mut p = b.profil(Mode::Synchro);
+    p.attributs.ne_pas_ecraser_lecture_seule = true;
+    // Passage 1 : synchronisation initiale.
+    let r = b.lancer(&p, false);
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+    assert_eq!(lire(&b.d, "f.txt"), "v1");
+
+    // Passage 2 : droite en lecture seule, gauche modifié : remplacement sauté.
+    lecture_seule(&b.d.join("f.txt"), true);
+    ecrire(&b.g, "f.txt", "version gauche", T0 + 100);
+    let r = b.lancer(&p, false);
+    assert_eq!(r.copies, 0);
+    assert_eq!(lire(&b.d, "f.txt"), "v1");
+
+    // Passage 3 : droite modifiée à son tour (plus récente que la gauche).
+    lecture_seule(&b.d.join("f.txt"), false);
+    ecrire(&b.d, "f.txt", "version droite", T0 + 200);
+    let r = b.lancer(&p, false);
+    assert_eq!(r.copies, 0, "aucun écrasement");
+    assert_eq!(r.conflits.len(), 1, "{:?}", r.conflits);
+    assert_eq!(lire(&b.g, "f.txt"), "version gauche");
+    assert_eq!(lire(&b.d, "f.txt"), "version droite");
+}
+
+/// Une suppression sautée (lecture seule protégée) garde l'entrée de base :
+/// le fichier n'est pas recopié comme s'il était nouveau.
+#[test]
+fn i2_suppression_sautee_conserve_l_etat_de_base() {
+    let b = banc();
+    ecrire(&b.g, "f.txt", "v1", T0);
+    let mut p = b.profil(Mode::Synchro);
+    p.attributs.ne_pas_supprimer_lecture_seule = true;
+    b.lancer(&p, false);
+    // Supprimé à droite, protégé (lecture seule) à gauche : suppression sautée.
+    lecture_seule(&b.g.join("f.txt"), true);
+    fs::remove_file(b.d.join("f.txt")).unwrap();
+    b.lancer(&p, false);
+    assert!(b.g.join("f.txt").exists());
+    // Passage suivant : toujours pas recopié à droite.
+    let r = b.lancer(&p, false);
+    assert!(!b.d.join("f.txt").exists(), "{:?}", r.copies);
+}

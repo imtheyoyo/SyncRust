@@ -35,6 +35,12 @@ pub struct Plan {
     pub actions: Vec<Action>,
     pub conflits: Vec<Conflit>,
     pub avertissements: Vec<String>,
+    /// Clés des fichiers dont une action a été sautée (lecture seule,
+    /// remplacement par un fichier vide évité…) : en synchro, leur ancienne
+    /// entrée de l'état de base est conservée, comme pour un conflit, afin que
+    /// les modifications des deux côtés restent détectées au passage suivant.
+    #[serde(skip)]
+    pub base_conservee: Vec<String>,
 }
 
 impl Plan {
@@ -89,6 +95,8 @@ struct Contexte<'a> {
     differees: usize,
     conflits: Vec<Conflit>,
     avertissements: Vec<String>,
+    /// Clés dont l'action a été sautée (voir [`Plan::base_conservee`]).
+    base_conservee: BTreeSet<String>,
 }
 
 impl Contexte<'_> {
@@ -154,6 +162,8 @@ impl Contexte<'_> {
                 "{} : remplacement évité (fichier de destination en lecture seule)",
                 g.chemin_relatif
             ));
+            self.base_conservee
+                .insert(crate::scan::cle(&g.chemin_relatif));
             return;
         }
         if self.profil.decisions.ne_pas_remplacer_par_vide
@@ -164,6 +174,8 @@ impl Contexte<'_> {
                 "{} : remplacement d'un fichier non vide par un fichier vide évité",
                 g.chemin_relatif
             ));
+            self.base_conservee
+                .insert(crate::scan::cle(&g.chemin_relatif));
             return;
         }
         self.ecritures.push(match cote {
@@ -207,6 +219,7 @@ impl Contexte<'_> {
                 "{} : suppression évitée (fichier en lecture seule)",
                 e.chemin_relatif
             ));
+            self.base_conservee.insert(cle.to_string());
             return;
         }
         let (action, supprimes) = match cote {
@@ -271,6 +284,7 @@ pub fn planifier_a(
         differees: 0,
         conflits: Vec::new(),
         avertissements: Vec::new(),
+        base_conservee: BTreeSet::new(),
     };
     let cles: BTreeSet<&String> = gauche.keys().chain(droite.keys()).collect();
     for cle in cles {
@@ -313,6 +327,7 @@ pub fn planifier_a(
         actions,
         conflits: ctx.conflits,
         avertissements,
+        base_conservee: ctx.base_conservee.into_iter().collect(),
     }
 }
 
