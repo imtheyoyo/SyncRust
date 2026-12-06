@@ -231,10 +231,10 @@ fn profil_v01_avec_exclusions_par_defaut() {
     ecrire(&b.g, "a.txt", "a");
     ecrire(&b.g, "Sous/base.db-wal", "w");
     ecrire(&b.g, "Sous/base.db-shm", "w");
-    ecrire(&b.g, "x.sbsecor", "w");
+    ecrire(&b.g, "x.secor", "w");
     let p = b.profil(Mode::Sauvegarde);
     b.lancer(&p, false);
-    assert_eq!(arbre(&b.d), vec!["Sous", "a.txt", "x.sbsecor"]);
+    assert_eq!(arbre(&b.d), vec!["Sous", "a.txt", "x.secor"]);
 }
 
 #[test]
