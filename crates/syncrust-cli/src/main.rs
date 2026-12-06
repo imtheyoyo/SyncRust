@@ -4,8 +4,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use syncrust_core::{
-    code_retour, developper_profil, lancer, planifier, scanner_profil, Action, Contexte, Etat,
-    Mode, Profil,
+    code_retour, developper_profil_verifie, lancer, planifier, scanner_profil, Action, Contexte,
+    Etat, Mode, Profil,
 };
 
 #[derive(Parser)]
@@ -88,7 +88,8 @@ fn executer() -> Result<i32, String> {
         }
         Commande::Plan { profil } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
-            let p = developper_profil(&p, &Contexte::depuis_profil(&p));
+            let p = developper_profil_verifie(&p, &Contexte::depuis_profil(&p))
+                .map_err(|e| e.to_string())?;
             let (g, d) = scanner_profil(&p).map_err(|e| e.to_string())?;
             let base = Etat::charger(&p).map_err(|e| e.to_string())?;
             let plan = planifier(&p, &g, &d, base.as_ref());

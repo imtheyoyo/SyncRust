@@ -3,6 +3,7 @@
 use crate::erreur::{Erreur, Result};
 use crate::etat::Etat;
 use crate::executer::{executer, Rapport};
+use crate::filtre::avertissements_barre_oblique;
 use crate::garde;
 use crate::journal::{horodatage_compact_maintenant, Journal};
 use crate::plan::planifier;
@@ -47,7 +48,10 @@ pub fn lancer_avec(
     let mut avertissements_avant = Vec::new();
     let mut abandon_avant = None;
     let ctx = Contexte::depuis_profil(profil);
-    let profil_dev = developper_profil_verifie(profil, &ctx)?;
+    let profil_dev = match developper_profil_verifie(profil, &ctx) {
+        Ok(p) => p,
+        Err(e) => return Err(echec(&mut journal, &chemin_journal, e)),
+    };
     if let Some(p) = &profil_dev.programme_avant {
         match programmes::executer_avant(p, simulation, &mut journal) {
             DecisionAvant::Continuer(avert) => avertissements_avant.extend(avert),
@@ -63,12 +67,7 @@ pub fn lancer_avec(
         },
         None => match preparer_et_executer(profil, &ctx, simulation, &mut journal) {
             Ok(r) => r,
-            Err(e) => {
-                journal.erreur(&e.to_string());
-                journal.info("Fin (échec)");
-                let _ = journal.ecrire_fichier(&chemin_journal);
-                return Err(e);
-            }
+            Err(e) => return Err(echec(&mut journal, &chemin_journal, e)),
         },
     };
     rapport.avertissements.extend(avertissements_avant);
@@ -106,6 +105,14 @@ pub fn lancer_avec(
     Ok(rapport)
 }
 
+/// Écrit l'erreur dans le journal (écriture au mieux) puis la rend à l'appelant.
+fn echec(journal: &mut Journal, chemin_journal: &Path, e: Erreur) -> Erreur {
+    journal.erreur(&e.to_string());
+    journal.info("Fin (échec)");
+    let _ = journal.ecrire_fichier(chemin_journal);
+    e
+}
+
 /// `ctx` est le contexte créé une seule fois par `lancer_avec` : même instant
 /// pour le programme « avant » et pour les chemins.
 fn preparer_et_executer(
@@ -123,6 +130,11 @@ fn preparer_et_executer(
         &[],
         &profil.versions.exclusions,
     )?;
+    // Motifs v0.1 de type chemin (`docs/old`) : signalés dans le journal seulement
+    // (pas dans le rapport : ce n'est pas une erreur d'exécution).
+    for a in avertissements_barre_oblique(profil) {
+        journal.avertissement(&a);
+    }
     journal.info(&format!("Gauche : {}", profil.gauche.display()));
     journal.info(&format!("Droite : {}", profil.droite.display()));
     if !profil.gauche.is_dir() {

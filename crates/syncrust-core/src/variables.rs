@@ -337,10 +337,26 @@ pub fn developper_profil(profil: &Profil, ctx: &Contexte) -> Profil {
 }
 
 /// Fichier de persistance du compteur : `<nom_fichier>.autoinc` dans
-/// `dossier_etat`, sinon à côté du fichier de profil ; `None` sinon.
+/// `dossier_etat` (développé, voir ci-dessous), sinon à côté du fichier de
+/// profil ; `None` sinon.
+///
+/// `dossier_etat` est développé SANS `%AUTOINC%` (le compteur ne peut pas
+/// dépendre de sa propre valeur) : lecture initiale et écriture finale visent
+/// donc toujours le même fichier, que le profil soit brut ou déjà développé, et
+/// ce fichier se trouve dans le même dossier que l'état de base.
 pub fn chemin_autoinc(profil: &Profil) -> Option<PathBuf> {
     let dossier: PathBuf = match (&profil.dossier_etat, &profil.chemin_fichier) {
-        (Some(d), _) => d.clone(),
+        (Some(d), _) => {
+            let ctx = Contexte {
+                profil_nom: profil.nom.clone(),
+                variables: profil.variables.clone(),
+                autoinc: None,
+                maintenant: Local::now(),
+                supplementaires: BTreeMap::new(),
+                sans_environnement: false,
+            };
+            PathBuf::from(developper(&d.to_string_lossy(), &ctx))
+        }
         (None, Some(f)) => f.parent().map(Path::to_path_buf).unwrap_or_default(),
         (None, None) => return None,
     };
