@@ -221,7 +221,8 @@ fn scanner_cotes(
         Some(dest) => dest.lister(&filtre)?,
         None => scanner_avec(
             racine_droite,
-            &OptionsScan::depuis_profil(profil, &filtre, profil.versions.droite, confinement),
+            &OptionsScan::depuis_profil(profil, &filtre, profil.versions.droite, confinement)
+                .destination(),
         )?,
     };
     Ok(combiner_scans(profil, sg, sd))

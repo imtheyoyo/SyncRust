@@ -296,7 +296,7 @@ fn nouvelles_actions_en_simulation_et_en_reel() {
 }
 
 #[test]
-fn groupes_de_liens_physiques_signales_par_le_bouchon() {
+fn groupe_de_liens_physiques_sans_reference_est_signale() {
     let b = banc();
     let p = b.profil(Mode::Sauvegarde);
     let plan = Plan {
@@ -310,21 +310,25 @@ fn groupes_de_liens_physiques_signales_par_le_bouchon() {
 
 #[cfg(unix)]
 #[test]
-fn liens_demandes_mais_non_geres_donnent_un_avertissement_unique() {
+fn liens_copies_donnent_des_actions_de_lien_sans_avertissement() {
     let b = banc();
     ecrire(&b.g, "a.txt", "a", T0);
-    std::os::unix::fs::symlink(b.g.join("a.txt"), b.g.join("l1")).unwrap();
-    std::os::unix::fs::symlink(b.g.join("a.txt"), b.g.join("l2")).unwrap();
+    std::os::unix::fs::symlink("a.txt", b.g.join("l1")).unwrap();
+    std::os::unix::fs::symlink("a.txt", b.g.join("l2")).unwrap();
     let mut p = b.profil(Mode::Sauvegarde);
     // Par défaut : liens ignorés, aucun avertissement (comportement v0.2).
     let (_, avert) = calculer_plan(&p, &OptionsLancement::default()).unwrap();
     assert!(avert.is_empty());
     p.liens.fichiers = syncrust_core::TraitementLien::CopierLien;
     let (plan, avert) = calculer_plan(&p, &OptionsLancement::default()).unwrap();
-    assert_eq!(avert.len(), 1, "{avert:?}");
+    assert!(avert.is_empty(), "{avert:?}");
     assert_eq!(
         plan.actions,
-        vec![Action::CopierGaucheVersDroite("a.txt".into())]
+        vec![
+            Action::CopierGaucheVersDroite("a.txt".into()),
+            Action::CopierLienGaucheVersDroite("l1".into()),
+            Action::CopierLienGaucheVersDroite("l2".into()),
+        ]
     );
 }
 

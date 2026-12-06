@@ -2,11 +2,12 @@
 
 use crate::erreur::{Erreur, Result};
 use crate::filtre::{filtrer_tailles, Filtre};
+use crate::liens::{self, DecisionSuivi, NOM_MARQUEUR, PROFONDEUR_MAX_LIENS};
 use crate::profil::{Attributs, Liens, Profil, TraitementLien};
-use crate::securite::Composants;
+use crate::securite::{self, Composants};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// Attribut Windows : fichier ou dossier caché.
 pub const ATTRIBUT_CACHE: u32 = 0x2;
@@ -138,6 +139,10 @@ pub struct OptionsScan<'a> {
     /// Si présent, un lien dont la cible canonique sort de ce dossier n'est
     /// pas suivi (serveur MCP).
     pub confinement: Option<&'a Path>,
+    /// Le côté scanné reçoit les écritures (destination) : le traitement
+    /// `suivre` n'y est jamais appliqué (un lien y reste ignoré, comme en
+    /// v0.2) ; `copier_lien` s'y applique normalement.
+    pub cote_destination: bool,
 }
 
 impl<'a> OptionsScan<'a> {
@@ -153,15 +158,30 @@ impl<'a> OptionsScan<'a> {
             filtre,
             attributs: &profil.attributs,
             liens: &profil.liens,
-            securite: (s.copier && s.comparer).then_some(Composants {
-                proprietaire: s.proprietaire,
-                groupe: s.groupe,
-                dacl: s.dacl,
-                sacl: s.sacl,
-            }),
+            // Composants réellement lisibles par ce processus (privilèges) :
+            // les mêmes que ceux que la copie applique.
+            securite: (s.copier && s.comparer)
+                .then(|| {
+                    securite::composants_utilisables(Composants {
+                        proprietaire: s.proprietaire,
+                        groupe: s.groupe,
+                        dacl: s.dacl,
+                        sacl: s.sacl,
+                    })
+                    .0
+                })
+                .filter(|c| !c.est_vide()),
             versionne,
             confinement,
+            cote_destination: false,
         }
+    }
+
+    /// Ces options pour le côté qui REÇOIT les écritures (voir
+    /// [`OptionsScan::cote_destination`]).
+    pub fn destination(mut self) -> Self {
+        self.cote_destination = true;
+        self
     }
 }
 
@@ -211,6 +231,7 @@ pub fn scanner_detaille(
             securite: None,
             versionne,
             confinement: None,
+            cote_destination: false,
         },
     )
 }
@@ -220,18 +241,37 @@ pub fn scanner_detaille(
 /// élément a été écarté (filtre, attributs, nom réservé, lien ignoré) porte
 /// `contient_ecartes`. Une racine inexistante donne un résultat vide.
 ///
-/// Lot 0 : seul le traitement `ignorer` des liens est réalisé ; un autre
-/// traitement demandé par le profil laisse les liens ignorés et ajoute un
-/// avertissement (le lot A remplace cette accroche dans [`parcourir`]).
+/// Liens (`o.liens`) : `ignorer` (défaut) écarte les liens ; `copier_lien` les
+/// range comme éléments non parcourus (`Entree::lien`) ; `suivre` les remplace
+/// par leur cible (fichier réel ou dossier parcouru), avec anti-récursion
+/// (chemins canoniques, identité de fichier, marqueur `syncrust.scan`, garde de
+/// profondeur). Un lien n'est JAMAIS suivi du côté destination.
 pub fn scanner_avec(racine: &Path, o: &OptionsScan) -> Result<ResultatScan> {
     let mut resultat = ResultatScan::default();
     if racine.is_dir() {
+        let physique = racine
+            .canonicalize()
+            .unwrap_or_else(|_| racine.to_path_buf());
         let mut ctx = Parcours {
             options: *o,
             resultat: &mut resultat,
-            lien_non_gere_signale: false,
+            racine_canon: texte_chemin(&physique),
+            confinement_canon: o
+                .confinement
+                .map(|c| c.canonicalize().unwrap_or_else(|_| c.to_path_buf())),
+            suivis: Vec::new(),
+            pile: Vec::new(),
+            identites_pile: Vec::new(),
+            identites_suivies: Vec::new(),
+            securite_lisible: o.securite.is_some(),
         };
-        parcourir(racine, "", &mut ctx)?;
+        if let Ok((id, _)) = liens::lire_identite(&physique, false) {
+            ctx.identites_pile.push(Some(id));
+        } else {
+            ctx.identites_pile.push(None);
+        }
+        ctx.pile.push(ctx.racine_canon.clone());
+        parcourir(racine, &physique, "", &mut ctx)?;
     }
     Ok(resultat)
 }
@@ -307,7 +347,7 @@ pub fn scanner_profil_avec_avertissements(
     )?;
     let sd = scanner_avec(
         &profil.droite,
-        &OptionsScan::depuis_profil(profil, &filtre, profil.versions.droite, None),
+        &OptionsScan::depuis_profil(profil, &filtre, profil.versions.droite, None).destination(),
     )?;
     Ok(combiner_scans(profil, sg, sd))
 }
@@ -366,57 +406,307 @@ pub fn combiner_scans(
 struct Parcours<'a> {
     options: OptionsScan<'a>,
     resultat: &'a mut ResultatScan,
-    /// L'avertissement « traitement de lien non géré » n'est donné qu'une fois.
-    lien_non_gere_signale: bool,
+    /// Racine scannée, sous forme canonique.
+    racine_canon: String,
+    /// Dossier de confinement (MCP), sous forme canonique.
+    confinement_canon: Option<PathBuf>,
+    /// Cibles canoniques des liens de dossier déjà suivis (anti-chevauchement).
+    suivis: Vec<String>,
+    /// Dossiers physiques où un lien a été franchi (la racine d'abord) : les
+    /// ancêtres du parcours en cours.
+    pile: Vec<String>,
+    /// Identités de ces dossiers (même ordre que `pile`).
+    identites_pile: Vec<Option<IdentiteFichier>>,
+    /// Identités des cibles déjà suivies.
+    identites_suivies: Vec<IdentiteFichier>,
+    /// Faux dès qu'une lecture de sécurité a échoué (un seul avertissement).
+    securite_lisible: bool,
+}
+
+fn texte_chemin(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Normalisation lexicale (`.` et `..`), sans toucher au disque.
+fn normaliser_lexical(p: &Path) -> PathBuf {
+    let mut n = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                n.pop();
+            }
+            Component::CurDir => {}
+            autre => n.push(autre.as_os_str()),
+        }
+    }
+    n
 }
 
 impl Parcours<'_> {
-    /// Accroche « liens » (lot A). Appelée pour tout lien symbolique ou
-    /// jonction rencontré ; renvoie vrai si l'élément a été écarté (compté
-    /// dans `contient_ecartes` du dossier parent). Lot 0 : les liens sont
-    /// ignorés ; si le profil demande un autre traitement, un seul
-    /// avertissement le signale.
-    fn traiter_lien(&mut self, chemin: &Path, relatif: &str) -> bool {
-        let liens = self.options.liens;
-        if liens.fichiers == TraitementLien::Ignorer && liens.dossiers == TraitementLien::Ignorer {
+    fn avertir(&mut self, relatif: &str, raison: &str) {
+        self.resultat
+            .avertissements
+            .push(format!("lien ignoré : {relatif} ({raison})"));
+    }
+
+    /// La cible du lien `chemin` (texte `cible`) reste-t-elle dans le
+    /// confinement ? Sans confinement : toujours. Cible illisible : comparaison
+    /// lexicale depuis le parent du lien.
+    fn dans_le_confinement(&self, chemin: &Path, cible: &str) -> bool {
+        let Some(conf) = &self.confinement_canon else {
             return true;
+        };
+        match chemin.canonicalize() {
+            Ok(c) => c.starts_with(conf),
+            Err(_) => {
+                let brut = Path::new(cible);
+                let complet = if brut.is_absolute() {
+                    brut.to_path_buf()
+                } else {
+                    chemin.parent().unwrap_or(chemin).join(brut)
+                };
+                normaliser_lexical(&complet).starts_with(conf)
+            }
         }
-        // Le type de lien se lit sur la cible, sans jamais la parcourir ici.
-        let vise_un_dossier = fs::metadata(chemin).is_ok_and(|m| m.is_dir());
-        let traitement = if vise_un_dossier {
+    }
+
+    /// Empreinte de sécurité d'un élément (`securite.comparer`). Une lecture
+    /// impossible donne UN avertissement et désactive la suite pour ce côté.
+    fn ajouter_securite(&mut self, entree: &mut Entree, chemin: &Path) {
+        let (true, Some(c)) = (self.securite_lisible, self.options.securite) else {
+            return;
+        };
+        match securite::empreinte(chemin, c) {
+            Ok(h) => entree.securite = Some(h),
+            Err(e) => {
+                self.securite_lisible = false;
+                self.resultat.avertissements.push(format!(
+                    "sécurité NTFS illisible ({} : {e}) : la comparaison des ACL est \
+                     désactivée pour ce côté",
+                    entree.chemin_relatif
+                ));
+            }
+        }
+    }
+
+    /// Traite un lien symbolique ou une jonction. Renvoie `None` si l'élément
+    /// est écarté (compté dans `contient_ecartes` du dossier parent), sinon
+    /// l'entrée à enregistrer et, pour un lien de dossier suivi, le dossier
+    /// canonique à parcourir.
+    fn traiter_lien(
+        &mut self,
+        chemin: &Path,
+        relatif: &str,
+        meta_lien: &fs::Metadata,
+        physique: &Path,
+    ) -> Option<(Entree, Option<PathBuf>)> {
+        let liens = self.options.liens;
+        let cible_meta = fs::metadata(chemin).ok();
+        let vise_dossier = cible_meta.as_ref().is_some_and(|m| m.is_dir());
+        let mut traitement = if vise_dossier {
             liens.dossiers
         } else {
             liens.fichiers
         };
-        if traitement != TraitementLien::Ignorer && !self.lien_non_gere_signale {
-            self.lien_non_gere_signale = true;
-            self.resultat.avertissements.push(format!(
-                "liens : le traitement demandé n'est pas encore pris en charge, \
-                 les liens sont ignorés (premier lien : {relatif})"
-            ));
+        // Un lien n'est jamais suivi du côté qui reçoit les écritures.
+        if traitement == TraitementLien::Suivre && self.options.cote_destination {
+            traitement = TraitementLien::Ignorer;
         }
-        true
+        if traitement == TraitementLien::Ignorer {
+            return None;
+        }
+        if !self.options.filtre.retenir(relatif, vise_dossier) {
+            return None;
+        }
+        let bruts = attributs_bruts(meta_lien);
+        if ignorer_selon_attributs(bruts, vise_dossier, self.options.attributs) {
+            self.resultat.ecartes_attributs.push(cle(relatif));
+            return None;
+        }
+        let base = Entree {
+            chemin_relatif: relatif.to_string(),
+            attributs: bruts,
+            mtime: mtime_secondes(meta_lien),
+            ..Entree::default()
+        };
+        match traitement {
+            TraitementLien::CopierLien => self.lien_a_copier(chemin, relatif, base),
+            _ => self.lien_a_suivre(chemin, relatif, base, cible_meta, physique),
+        }
+    }
+
+    /// `copier_lien` : le lien est un élément non parcouru.
+    fn lien_a_copier(
+        &mut self,
+        chemin: &Path,
+        relatif: &str,
+        mut base: Entree,
+    ) -> Option<(Entree, Option<PathBuf>)> {
+        let lien = match liens::lire_lien(chemin) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                self.avertir(relatif, "point d'analyse qui n'est pas un lien");
+                return None;
+            }
+            Err(e) => {
+                self.avertir(relatif, &format!("lecture du lien impossible : {e}"));
+                return None;
+            }
+        };
+        if !self.dans_le_confinement(chemin, &lien.cible) {
+            self.avertir(relatif, "la cible sort du dossier de confinement");
+            return None;
+        }
+        base.lien = Some(lien);
+        Some((base, None))
+    }
+
+    /// `suivre` : le lien est remplacé par sa cible.
+    fn lien_a_suivre(
+        &mut self,
+        chemin: &Path,
+        relatif: &str,
+        mut base: Entree,
+        cible_meta: Option<fs::Metadata>,
+        physique: &Path,
+    ) -> Option<(Entree, Option<PathBuf>)> {
+        let Some(cm) = cible_meta else {
+            self.avertir(relatif, "cible introuvable ou illisible");
+            return None;
+        };
+        let canon = match chemin.canonicalize() {
+            Ok(c) => c,
+            Err(e) => {
+                self.avertir(relatif, &format!("cible illisible : {e}"));
+                return None;
+            }
+        };
+        if let Some(conf) = &self.confinement_canon {
+            if !canon.starts_with(conf) {
+                self.avertir(relatif, "la cible sort du dossier de confinement");
+                return None;
+            }
+        }
+        base.attributs = attributs_bruts(&cm);
+        base.mtime = mtime_secondes(&cm);
+        base.lecture_seule = cm.permissions().readonly();
+        if !cm.is_dir() {
+            // Lien de fichier : le contenu de la cible est copié en fichier réel.
+            base.taille = cm.len();
+            let mut e = base;
+            self.ajouter_securite(&mut e, chemin);
+            return Some((e, None));
+        }
+        let ignore_systeme = self.options.liens.ignorer_jonctions_systeme
+            && base.attributs & (ATTRIBUT_CACHE | ATTRIBUT_SYSTEME)
+                == (ATTRIBUT_CACHE | ATTRIBUT_SYSTEME);
+        if ignore_systeme {
+            self.avertir(relatif, "jonction cachée et système, jamais suivie");
+            return None;
+        }
+        if self.pile.len() > PROFONDEUR_MAX_LIENS {
+            self.avertir(
+                relatif,
+                &format!("plus de {PROFONDEUR_MAX_LIENS} liens suivis les uns dans les autres"),
+            );
+            return None;
+        }
+        let marqueur = canon.join(NOM_MARQUEUR).is_file();
+        // Identités : même dossier atteint par un autre chemin (alias, point de
+        // montage). Un ancêtre est toujours un cycle ; un dossier déjà suivi est
+        // un chevauchement, sauf marqueur.
+        let identite = liens::lire_identite(&canon, true).ok().map(|(i, _)| i);
+        let courante = liens::lire_identite(physique, false).ok().map(|(i, _)| i);
+        if let Some(i) = identite {
+            if courante == Some(i) || self.identites_pile.contains(&Some(i)) {
+                self.avertir(
+                    relatif,
+                    "cycle : la cible est un ancêtre du dossier en cours",
+                );
+                return None;
+            }
+            if !marqueur && self.identites_suivies.contains(&i) {
+                self.avertir(relatif, "la cible chevauche un lien déjà suivi");
+                return None;
+            }
+        }
+        let canon_texte = texte_chemin(&canon);
+        let mut ancetres = self.pile.clone();
+        ancetres.push(texte_chemin(physique));
+        match liens::decider_suivi(
+            &canon_texte,
+            &self.racine_canon,
+            &self.suivis,
+            &ancetres,
+            marqueur,
+        ) {
+            DecisionSuivi::Ignorer(raison) => {
+                self.avertir(relatif, &raison);
+                return None;
+            }
+            DecisionSuivi::Suivre => {}
+        }
+        // On descend : le dossier courant devient un ancêtre.
+        self.suivis.push(canon_texte);
+        if let Some(i) = identite {
+            self.identites_suivies.push(i);
+        }
+        self.pile.push(texte_chemin(physique));
+        self.identites_pile.push(courante);
+        base.est_dossier = true;
+        Some((base, Some(canon)))
+    }
+
+    /// Remonte d'un lien de dossier suivi.
+    fn sortir(&mut self) {
+        self.pile.pop();
+        self.identites_pile.pop();
     }
 }
 
 /// Parcourt `dossier` ; renvoie vrai si au moins un élément DIRECTEMENT dans
 /// ce dossier a été écarté (le dossier doit alors porter `contient_ecartes`).
-fn parcourir(dossier: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<bool> {
+/// `physique` est le chemin canonique du dossier (la lecture peut passer par un
+/// lien suivi).
+fn parcourir(dossier: &Path, physique: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<bool> {
     let mut ecarte = false;
     let lecture = fs::read_dir(dossier).map_err(|e| Erreur::io(dossier, e))?;
     for element in lecture {
         let element = element.map_err(|e| Erreur::io(dossier, e))?;
         let nom = element.file_name().to_string_lossy().into_owned();
-        let meta = element
-            .metadata()
-            .map_err(|e| Erreur::io(&element.path(), e))?;
+        let chemin = element.path();
+        let meta = element.metadata().map_err(|e| Erreur::io(&chemin, e))?;
         let relatif = if prefixe.is_empty() {
             nom.clone()
         } else {
             format!("{prefixe}/{nom}")
         };
         if meta.file_type().is_symlink() {
-            ecarte |= ctx.traiter_lien(&element.path(), &relatif);
+            // Un lien au nom réservé (copie en cours) n'est jamais un élément.
+            if nom.to_lowercase().ends_with(SUFFIXE_TEMPORAIRE) {
+                ctx.resultat.reserves.push(relatif);
+                ecarte = true;
+                continue;
+            }
+            match ctx.traiter_lien(&chemin, &relatif, &meta, physique) {
+                None => ecarte = true,
+                Some((mut entree, descente)) => {
+                    if entree.lien.is_none() {
+                        ctx.ajouter_securite(&mut entree, &chemin);
+                    }
+                    let cle_relatif = cle(&relatif);
+                    ctx.resultat.entrees.insert(cle_relatif.clone(), entree);
+                    if let Some(canon) = descente {
+                        let resultat = parcourir(&chemin, &canon, &relatif, ctx);
+                        ctx.sortir();
+                        if resultat? {
+                            if let Some(e) = ctx.resultat.entrees.get_mut(&cle_relatif) {
+                                e.contient_ecartes = true;
+                            }
+                        }
+                    }
+                }
+            }
             continue;
         }
         let est_dossier = meta.is_dir();
@@ -445,19 +735,25 @@ fn parcourir(dossier: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<bool> 
             continue;
         }
         let cle_relatif = cle(&relatif);
-        ctx.resultat.entrees.insert(
-            cle_relatif.clone(),
-            Entree {
-                chemin_relatif: relatif.clone(),
-                est_dossier,
-                taille: if est_dossier { 0 } else { meta.len() },
-                mtime: mtime_secondes(&meta),
-                attributs: bruts,
-                lecture_seule: meta.permissions().readonly(),
-                ..Entree::default()
-            },
-        );
-        if est_dossier && parcourir(&element.path(), &relatif, ctx)? {
+        let mut entree = Entree {
+            chemin_relatif: relatif.clone(),
+            est_dossier,
+            taille: if est_dossier { 0 } else { meta.len() },
+            mtime: mtime_secondes(&meta),
+            attributs: bruts,
+            lecture_seule: meta.permissions().readonly(),
+            ..Entree::default()
+        };
+        if !est_dossier && ctx.options.liens.liens_physiques {
+            if let Ok((id, nb)) = liens::lire_identite(&chemin, false) {
+                if nb > 1 {
+                    entree.identite = Some(id);
+                }
+            }
+        }
+        ctx.ajouter_securite(&mut entree, &chemin);
+        ctx.resultat.entrees.insert(cle_relatif.clone(), entree);
+        if est_dossier && parcourir(&chemin, &physique.join(&nom), &relatif, ctx)? {
             if let Some(e) = ctx.resultat.entrees.get_mut(&cle_relatif) {
                 e.contient_ecartes = true;
             }
