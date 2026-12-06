@@ -1,9 +1,10 @@
-//! Journal texte horodaté (UTC).
+//! Journal texte horodaté (heure locale).
 
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::{DateTime, Local, TimeZone};
 
 /// Accumule des lignes de journal en mémoire ; peut s'écrire dans un fichier.
 #[derive(Debug, Clone, Default)]
@@ -12,53 +13,37 @@ pub struct Journal {
     verbeux: bool,
 }
 
-/// Date civile UTC (a, m, j, h, mi, s) à partir de secondes Unix.
-pub fn date_utc(secondes: i64) -> (i64, u32, u32, u32, u32, u32) {
-    let jours = secondes.div_euclid(86_400);
-    let reste = secondes.rem_euclid(86_400);
-    // Algorithme de conversion jours -> date civile (calendrier grégorien).
-    let z = jours + 719_468;
-    let ere = z.div_euclid(146_097);
-    let jde = z.rem_euclid(146_097);
-    let ae = (jde - jde / 1460 + jde / 36_524 - jde / 146_096) / 365;
-    let a = ae + ere * 400;
-    let jda = jde - (365 * ae + ae / 4 - ae / 100);
-    let mp = (5 * jda + 2) / 153;
-    let j = (jda - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let a = if m <= 2 { a + 1 } else { a };
-    (
-        a,
-        m,
-        j,
-        (reste / 3600) as u32,
-        ((reste % 3600) / 60) as u32,
-        (reste % 60) as u32,
-    )
+/// Date locale au format `AAAA-MM-JJ HH:MM:SS`.
+pub fn formater(date: &DateTime<Local>) -> String {
+    date.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-fn maintenant() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+/// Date locale au format compact `AAAAMMJJ-HHMMSS`.
+pub fn formater_compact(date: &DateTime<Local>) -> String {
+    date.format("%Y%m%d-%H%M%S").to_string()
 }
 
-/// Horodatage lisible `AAAA-MM-JJ HH:MM:SS`.
+/// Instant correspondant à des secondes Unix, en heure locale.
+fn local_depuis(secondes: i64) -> DateTime<Local> {
+    Local
+        .timestamp_opt(secondes, 0)
+        .single()
+        .unwrap_or_else(Local::now)
+}
+
+/// Horodatage lisible `AAAA-MM-JJ HH:MM:SS`, en heure locale.
 pub fn horodatage(secondes: i64) -> String {
-    let (a, m, j, h, mi, s) = date_utc(secondes);
-    format!("{a:04}-{m:02}-{j:02} {h:02}:{mi:02}:{s:02}")
+    formater(&local_depuis(secondes))
 }
 
-/// Horodatage compact pour noms de fichier `AAAAMMJJ-HHMMSS`.
+/// Horodatage compact pour noms de fichier `AAAAMMJJ-HHMMSS`, en heure locale.
 pub fn horodatage_compact(secondes: i64) -> String {
-    let (a, m, j, h, mi, s) = date_utc(secondes);
-    format!("{a:04}{m:02}{j:02}-{h:02}{mi:02}{s:02}")
+    formater_compact(&local_depuis(secondes))
 }
 
-/// Horodatage compact de l'instant présent.
+/// Horodatage compact de l'instant présent (heure locale).
 pub fn horodatage_compact_maintenant() -> String {
-    horodatage_compact(maintenant())
+    formater_compact(&Local::now())
 }
 
 impl Journal {
@@ -77,7 +62,7 @@ impl Journal {
     }
 
     fn ajouter(&mut self, niveau: &str, message: &str) {
-        let ligne = format!("[{}] {}{}", horodatage(maintenant()), niveau, message);
+        let ligne = format!("[{}] {}{}", formater(&Local::now()), niveau, message);
         self.lignes.push(ligne);
     }
 
@@ -132,10 +117,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conversion_de_dates() {
-        assert_eq!(horodatage(0), "1970-01-01 00:00:00");
-        assert_eq!(horodatage(951_782_400 + 3661), "2000-02-29 01:01:01");
-        assert_eq!(horodatage_compact(1_767_225_600), "20260101-000000");
+    fn formats_en_heure_locale() {
+        let date = Local.with_ymd_and_hms(2000, 2, 29, 1, 1, 1).unwrap();
+        assert_eq!(formater(&date), "2000-02-29 01:01:01");
+        assert_eq!(formater_compact(&date), "20000229-010101");
+        let date = Local.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(formater_compact(&date), "20260101-000000");
+    }
+
+    #[test]
+    fn horodatage_depuis_secondes_est_local() {
+        let attendu = Local.timestamp_opt(1_767_225_600, 0).unwrap();
+        assert_eq!(horodatage(1_767_225_600), formater(&attendu));
+        assert_eq!(
+            horodatage_compact(1_767_225_600),
+            formater_compact(&attendu)
+        );
+    }
+
+    #[test]
+    fn lignes_horodatees() {
+        let mut j = Journal::new();
+        j.info("x");
+        let l = &j.lignes()[0];
+        assert!(l.starts_with('[') && l.as_bytes()[11] == b' ' && l.contains("] x"));
     }
 
     #[test]

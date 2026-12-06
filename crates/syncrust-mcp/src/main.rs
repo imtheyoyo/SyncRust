@@ -3,7 +3,11 @@
 //! Sert à tester et déboguer les versions : toutes les opérations de fichiers
 //! sont confinées à un dossier racine de test (`--racine <dossier>`).
 //!
-//! Usage : `syncrust-mcp --racine C:\chemin\vers\_tests`
+//! Usage : `syncrust-mcp --racine C:\chemin\vers\_tests [--autoriser-programmes]`
+//!
+//! `--autoriser-programmes` : accepte les profils qui lancent des programmes
+//! (`programme_avant`, `programme_apres`). Refusé par défaut ; à n'activer
+//! qu'en connaissance de cause, car un profil peut alors exécuter des commandes.
 
 mod outils;
 
@@ -14,9 +18,11 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut racine: Option<PathBuf> = None;
+    let mut config = outils::Config::default();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--racine" => racine = args.next().map(PathBuf::from),
+            "--autoriser-programmes" => config.autoriser_programmes = true,
             "--version" => {
                 println!("syncrust-mcp {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -44,7 +50,7 @@ fn main() {
             continue;
         }
         let reponse = match serde_json::from_str::<Value>(&ligne) {
-            Ok(msg) => traiter(&msg, &racine),
+            Ok(msg) => traiter(&msg, &racine, &config),
             Err(e) => Some(erreur(Value::Null, -32700, &format!("JSON invalide : {e}"))),
         };
         if let Some(r) = reponse {
@@ -59,7 +65,7 @@ fn erreur(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// Traite un message ; `None` pour une notification (pas de réponse).
-fn traiter(msg: &Value, racine: &std::path::Path) -> Option<Value> {
+fn traiter(msg: &Value, racine: &std::path::Path, config: &outils::Config) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let methode = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let resultat = match methode {
@@ -73,7 +79,7 @@ fn traiter(msg: &Value, racine: &std::path::Path) -> Option<Value> {
         "tools/call" => {
             let nom = msg["params"]["name"].as_str().unwrap_or("");
             let args = &msg["params"]["arguments"];
-            match outils::appeler(nom, args, racine) {
+            match outils::appeler(nom, args, racine, config) {
                 Ok(v) => {
                     json!({"content":[{"type":"text","text":serde_json::to_string_pretty(&v).unwrap_or_default()}]})
                 }

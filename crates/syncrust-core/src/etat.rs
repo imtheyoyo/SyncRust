@@ -5,7 +5,7 @@ use crate::comparaison::{comparer, EtatComparaison, Tolerance};
 use crate::erreur::{Erreur, Result};
 use crate::plan::{Action, Plan};
 use crate::profil::Profil;
-use crate::scan::{cle, scanner};
+use crate::scan::{cle, scanner_profil};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,8 +38,10 @@ impl Etat {
         }
     }
 
-    /// Charge l'état du profil. Renvoie `None` s'il n'existe pas ; si le couple
-    /// de dossiers a changé, le fichier d'état est effacé et `None` est renvoyé.
+    /// Charge l'état du profil. Renvoie `None` s'il n'existe pas ou si le couple
+    /// de dossiers a changé. Ne modifie jamais le disque : l'ancien état n'est
+    /// remplacé que par un `sauver`, donc seulement lors d'une exécution réelle
+    /// (une simulation ou un plan ne détruisent rien).
     pub fn charger(profil: &Profil) -> Result<Option<Etat>> {
         let Some(chemin) = chemin_etat(profil) else {
             return Ok(None);
@@ -50,7 +52,6 @@ impl Etat {
         let texte = fs::read_to_string(&chemin).map_err(|e| Erreur::io(&chemin, e))?;
         let etat: Etat = serde_json::from_str(&texte)?;
         if etat.gauche != profil.gauche || etat.droite != profil.droite {
-            fs::remove_file(&chemin).map_err(|e| Erreur::io(&chemin, e))?;
             return Ok(None);
         }
         Ok(Some(etat))
@@ -90,8 +91,7 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
     }
     let ancien = Etat::charger(profil)?;
     let tol = Tolerance::depuis_profil(profil);
-    let g = scanner(&profil.gauche, &profil.exclusions)?;
-    let d = scanner(&profil.droite, &profil.exclusions)?;
+    let (g, d) = scanner_profil(profil)?;
     let mut nouvel = Etat::vide(profil);
     for (k, eg) in &g {
         let Some(ed) = d.get(k) else { continue };
@@ -119,12 +119,16 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
         }
     }
     if let Some(ancien) = ancien {
-        for action in &plan.actions {
-            if let Action::Conflit(chemin, _) = action {
-                let k = cle(chemin);
-                if let Some(vu) = ancien.fichiers_vus.get(&k) {
-                    nouvel.fichiers_vus.entry(k).or_insert_with(|| vu.clone());
-                }
+        // Conflits non résolus et actions sautées : on garde l'ancienne entrée
+        // (s'il n'y en avait pas, on n'en crée pas).
+        let sautees = plan.base_conservee.iter().cloned();
+        let conflits = plan.actions.iter().filter_map(|a| match a {
+            Action::Conflit(chemin, _) => Some(cle(chemin)),
+            _ => None,
+        });
+        for k in conflits.chain(sautees) {
+            if let Some(vu) = ancien.fichiers_vus.get(&k) {
+                nouvel.fichiers_vus.entry(k).or_insert_with(|| vu.clone());
             }
         }
     }
@@ -161,14 +165,17 @@ mod tests {
     }
 
     #[test]
-    fn efface_si_le_couple_change() {
+    fn ignore_sans_effacer_si_le_couple_change() {
         let d = tempfile::tempdir().unwrap();
         let p = profil(d.path());
         Etat::vide(&p).sauver(&p).unwrap();
+        let avant = fs::read(chemin_etat(&p).unwrap()).unwrap();
         let mut autre = p.clone();
         autre.droite = PathBuf::from("AUTRE");
         assert!(Etat::charger(&autre).unwrap().is_none());
-        assert!(!chemin_etat(&p).unwrap().exists());
+        assert_eq!(fs::read(chemin_etat(&p).unwrap()).unwrap(), avant);
+        // Le couple d'origine retrouve son état.
+        assert!(Etat::charger(&p).unwrap().is_some());
     }
 
     #[test]

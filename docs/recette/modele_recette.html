@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Recette SyncRust __VERSION__</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161b;--card:#1d2027;--b:#2c313b;--t:#e6e8ec;--m:#8b93a1;--ok:#2fb36d;--ko:#e5484d;--ac:#4c8dff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.5 system-ui,Segoe UI,sans-serif}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--b);padding:12px 20px;z-index:5}
+h1{margin:0 0 8px;font-size:18px}.bar{height:10px;background:var(--b);border-radius:6px;overflow:hidden;display:flex}
+.bar i{display:block;height:100%}.bar .ok{background:var(--ok)}.bar .ko{background:var(--ko)}
+.stats{color:var(--m);margin:6px 0;font-size:13px}.tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button,select{background:var(--card);color:var(--t);border:1px solid var(--b);border-radius:6px;padding:5px 10px;font:inherit;cursor:pointer}
+button.on{border-color:var(--ac);color:var(--ac)}button.primary{background:var(--ac);border-color:var(--ac);color:#fff}
+main{max-width:900px;margin:0 auto;padding:16px 20px 60px}
+.sec{margin:22px 0 6px;color:var(--m);font-size:13px;text-transform:uppercase;letter-spacing:.06em}
+.t{background:var(--card);border:1px solid var(--b);border-left:4px solid var(--b);border-radius:8px;padding:12px 14px;margin:8px 0}
+.t.ok{border-left-color:var(--ok)}.t.ko{border-left-color:var(--ko)}
+.t h3{margin:0 0 6px;font-size:15px}.t h3 span{color:var(--m);font-weight:400;margin-right:6px}
+pre{background:#0f1115;border:1px solid var(--b);border-radius:6px;padding:8px 10px;overflow:auto;font:13px/1.45 Consolas,monospace;margin:6px 0;position:relative;white-space:pre-wrap;word-break:break-all}
+.att{color:var(--t)}.att b{color:var(--m);font-weight:600}.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.row .okb.on{background:var(--ok);border-color:var(--ok);color:#fff}.row .kob.on{background:var(--ko);border-color:var(--ko);color:#fff}
+textarea{width:100%;margin-top:8px;background:#0f1115;color:var(--t);border:1px solid var(--b);border-radius:6px;padding:6px;font:inherit;min-height:56px}
+.copy{float:right;font-size:12px;padding:2px 8px}.hid{display:none}
+</style></head><body>
+<header><h1>Recette SyncRust __VERSION__</h1>
+<div class="bar"><i class="ok" id="bok"></i><i class="ko" id="bko"></i></div>
+<div class="stats" id="stats"></div>
+<div class="tools"><span id="filtres"></span><select id="sec"></select>
+<button class="primary" id="copier">Copier le rapport</button><button id="reset">Réinitialiser</button><span id="msg" class="stats"></span></div></header>
+<main><p class="stats">__INTRO__</p><div id="liste"></div></main>
+<script>
+const TESTS=__TESTS__;
+const CLE="recette_syncrust___VERSION__";
+let etat={};try{etat=JSON.parse(localStorage.getItem(CLE)||"{}")}catch(e){}
+function sauver(){try{localStorage.setItem(CLE,JSON.stringify(etat))}catch(e){}}
+let filtre="tous",section="";
+const $=s=>document.querySelector(s);
+const esc=s=>s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+function stat(id){return (etat[id]||{}).r||""}
+function rendre(){
+ const l=$("#liste");l.innerHTML="";let cur="";
+ TESTS.forEach(t=>{
+  const r=stat(t.id);
+  if(filtre==="afaire"&&r)return;if(filtre==="ok"&&r!=="ok")return;if(filtre==="ko"&&r!=="ko")return;
+  if(section&&t.s!==section)return;
+  if(t.s!==cur){cur=t.s;l.insertAdjacentHTML("beforeend",`<div class="sec">${esc(cur)}</div>`)}
+  const d=document.createElement("div");d.className="t "+r;
+  const note=(etat[t.id]||{}).n||"";
+  d.innerHTML=`<h3><span>${t.id}</span>${esc(t.t)}</h3>
+  <pre><button class="copy">Copier</button>${esc(t.steps)}</pre>
+  <div class="att"><b>Attendu :</b> ${esc(t.att)}</div>
+  <div class="row"><button class="okb ${r==="ok"?"on":""}">OK</button><button class="kob ${r==="ko"?"on":""}">Échec</button></div>
+  <textarea placeholder="Note (obligatoire en cas d'échec : ce que tu as vu)" class="${r==="ko"||note?"":"hid"}">${esc(note)}</textarea>`;
+  d.querySelector(".copy").onclick=()=>{navigator.clipboard.writeText(t.steps);msg("Commandes copiées")};
+  d.querySelector(".okb").onclick=()=>{etat[t.id]={...etat[t.id],r:r==="ok"?"":"ok"};sauver();tout()};
+  d.querySelector(".kob").onclick=()=>{etat[t.id]={...etat[t.id],r:r==="ko"?"":"ko"};sauver();tout()};
+  d.querySelector("textarea").oninput=e=>{etat[t.id]={...etat[t.id],n:e.target.value};sauver()};
+  l.appendChild(d)});
+}
+function compter(){let ok=0,ko=0;TESTS.forEach(t=>{const r=stat(t.id);if(r==="ok")ok++;if(r==="ko")ko++});return{ok,ko,n:TESTS.length}}
+function maj(){const c=compter();$("#bok").style.width=100*c.ok/c.n+"%";$("#bko").style.width=100*c.ko/c.n+"%";
+ $("#stats").textContent=`${c.ok+c.ko} / ${c.n} faits — ${c.ok} OK, ${c.ko} Échec, ${c.n-c.ok-c.ko} à faire`}
+function filtres(){const f=$("#filtres");f.innerHTML="";[["tous","Tous"],["afaire","À faire"],["ok","OK"],["ko","Échec"]].forEach(([k,n])=>{
+ const b=document.createElement("button");b.textContent=n;if(k===filtre)b.className="on";b.onclick=()=>{filtre=k;tout()};f.appendChild(b)})}
+function tout(){filtres();rendre();maj()}
+const sel=$("#sec");sel.innerHTML='<option value="">Toutes les sections</option>'+[...new Set(TESTS.map(t=>t.s))].map(s=>`<option>${s}</option>`).join("");
+sel.onchange=()=>{section=sel.value;tout()};
+function msg(m){$("#msg").textContent=m;setTimeout(()=>$("#msg").textContent="",2500)}
+$("#copier").onclick=()=>{const c=compter();const d=new Date().toLocaleString("fr-FR");
+ let o=`RECETTE SyncRust __VERSION__ — ${d}\nRésultat : ${c.ok} OK, ${c.ko} Échec, ${c.n-c.ok-c.ko} non testés sur ${c.n}\nVerdict : ${c.ko===0&&c.ok===c.n?"GO":"NON (à corriger)"}\n`;
+ const bloc=(titre,r)=>{const l=TESTS.filter(t=>stat(t.id)===r);if(!l.length)return;o+=`\n${titre}\n`;l.forEach(t=>{const n=((etat[t.id]||{}).n||"").trim();o+=`- ${t.id} ${t.t}${n?" — "+n:""}\n`})};
+ bloc("ÉCHECS","ko");bloc("NON TESTÉS","");bloc("OK","ok");
+ const notesOk=TESTS.filter(t=>stat(t.id)==="ok"&&((etat[t.id]||{}).n||"").trim());
+ navigator.clipboard.writeText(o).then(()=>msg("Rapport copié"),()=>{prompt("Copie le rapport :",o)})};
+$("#reset").onclick=()=>{if(confirm("Effacer toute la progression ?")){etat={};sauver();tout()}};
+tout();
+</script></body></html>

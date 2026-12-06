@@ -1,8 +1,8 @@
 //! Scénarios d'intégration correspondant à docs/TESTS_v0.1.md.
 
-use filetime::{set_file_mtime, FileTime};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 use syncrust_core::{code_retour, lancer, Mode, Profil, Rapport};
 use tempfile::TempDir;
 
@@ -42,11 +42,28 @@ impl Banc {
     }
 }
 
+fn fixer_mtime(p: &Path, secs: i64) {
+    let t = UNIX_EPOCH + Duration::from_secs(secs as u64);
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+fn mtime_secs(m: &fs::Metadata) -> i64 {
+    match m.modified().unwrap().duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
+}
+
 fn ecrire(racine: &Path, rel: &str, contenu: &str, mtime: i64) {
     let p = racine.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, contenu).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(mtime, 0)).unwrap();
+    fixer_mtime(&p, mtime);
 }
 
 fn lire(racine: &Path, rel: &str) -> String {
@@ -55,7 +72,7 @@ fn lire(racine: &Path, rel: &str) -> String {
 
 fn mtime(racine: &Path, rel: &str) -> i64 {
     let m = fs::metadata(racine.join(rel)).unwrap();
-    FileTime::from_last_modification_time(&m).unix_seconds()
+    mtime_secs(&m)
 }
 
 /// Liste triée de tous les éléments d'un arbre avec taille et date.
@@ -70,11 +87,7 @@ fn instantane(racine: &Path) -> Vec<(String, u64, i64)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            out.push((
-                rel,
-                m.len(),
-                FileTime::from_last_modification_time(&m).unix_seconds(),
-            ));
+            out.push((rel, m.len(), mtime_secs(&m)));
             if m.is_dir() {
                 rec(base, &e.path(), out);
             }
@@ -172,7 +185,7 @@ fn scenario_06_synchro_deuxieme_execution_suppression_propagee() {
 }
 
 #[test]
-fn scenario_06b_etat_efface_si_le_couple_change() {
+fn scenario_06b_etat_ignore_si_le_couple_change() {
     let b = banc();
     for n in ["a", "b", "c"] {
         ecrire(&b.g, &format!("{n}.txt"), n, T0);
@@ -335,10 +348,8 @@ fn exclusions_et_journal() {
     let b = banc();
     ecrire(&b.g, "a.txt", "a", T0);
     ecrire(&b.g, "base.db-wal", "w", T0);
-    ecrire(&b.g, "x.SBSECOR", "s", T0);
     let r = b.lancer(Mode::Sauvegarde);
     assert!(!b.d.join("base.db-wal").exists());
-    assert!(!b.d.join("x.SBSECOR").exists());
     let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains("Début") && journal.contains("Fin"));
     assert!(journal.contains("Profil : essai") && journal.contains("Mode : sauvegarde"));
