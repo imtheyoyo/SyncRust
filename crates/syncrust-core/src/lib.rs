@@ -13,7 +13,9 @@ pub mod journal;
 pub mod moteur;
 pub mod plan;
 pub mod profil;
+pub mod programmes;
 pub mod scan;
+pub mod versions;
 
 pub use comparaison::{comparer, EtatComparaison, Tolerance};
 pub use erreur::{Erreur, Result};
@@ -27,5 +29,8 @@ pub use profil::{
     Attributs, AutoInc, Copie, DecisionDeuxCotes, DecisionUnCote, Decisions, EmplacementVersions,
     Garde, Mode, Profil, Programme, QuandApres, QuandVersionner, ResolutionConflit, TypeFiltre,
     Versions,
+};
+pub use programmes::{
+    codes_acceptes, lancer_programme, lancer_programme_avec_env, ResultatProgramme,
 };
 pub use scan::{scanner, Entree};

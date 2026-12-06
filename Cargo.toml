@@ -18,6 +18,8 @@ filetime = "0.2"
 thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [profile.release]
 lto = true
