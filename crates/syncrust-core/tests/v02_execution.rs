@@ -1,10 +1,10 @@
 //! Lot C v0.2 : vérification après copie, versions, programmes avant/après, max_erreurs.
 
-use filetime::{set_file_mtime, FileTime};
 use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 use syncrust_core::executer::executer_avec_copieur;
 use syncrust_core::profil::{EmplacementVersions, QuandApres, QuandVersionner};
 use syncrust_core::{code_retour, lancer, Action, Journal, Mode, Plan, Profil, Programme, Rapport};
@@ -44,11 +44,21 @@ impl Banc {
     }
 }
 
+fn fixer_mtime(p: &Path, secs: i64) {
+    let t = UNIX_EPOCH + Duration::from_secs(secs as u64);
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
 fn ecrire(racine: &Path, rel: &str, contenu: &str, mtime: i64) {
     let p = racine.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, contenu).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(mtime, 0)).unwrap();
+    fixer_mtime(&p, mtime);
 }
 
 fn lire(racine: &Path, rel: &str) -> String {

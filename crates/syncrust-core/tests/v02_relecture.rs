@@ -1,8 +1,8 @@
 //! Corrections de la relecture v0.2 : scénarios de bout en bout.
 
-use filetime::{set_file_mtime, FileTime};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 use syncrust_core::{code_retour, executer, lancer, Action, Journal, Mode, Plan, Profil, Rapport};
 use tempfile::TempDir;
 
@@ -40,11 +40,21 @@ impl Banc {
     }
 }
 
+fn fixer_mtime(p: &Path, secs: i64) {
+    let t = UNIX_EPOCH + Duration::from_secs(secs as u64);
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
 fn ecrire(racine: &Path, rel: &str, contenu: &str, mtime: i64) {
     let p = racine.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, contenu).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(mtime, 0)).unwrap();
+    fixer_mtime(&p, mtime);
 }
 
 fn lire(racine: &Path, rel: &str) -> String {
@@ -329,8 +339,8 @@ fn i5_source_en_lecture_seule_copiee_avec_sa_date_et_sa_lecture_seule() {
         .modified()
         .unwrap();
     assert_eq!(
-        FileTime::from_system_time(mtime),
-        FileTime::from_unix_time(T0 - 777, 0)
+        mtime.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64,
+        T0 - 777
     );
     // Aucun temporaire ne traîne.
     assert!(!b.d.join("ro.txt.syncrust.tmp").exists());

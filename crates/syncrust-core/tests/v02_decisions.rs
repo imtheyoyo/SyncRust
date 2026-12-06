@@ -1,10 +1,9 @@
 //! Scénarios de bout en bout du lot B : décisions, comparaison par contenu,
 //! résolution des conflits et garde-fous optionnels.
 
-use filetime::{set_file_mtime, FileTime};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use syncrust_core::profil::{DecisionDeuxCotes, DecisionUnCote, ResolutionConflit};
 use syncrust_core::{
     lancer, planifier, scanner, scanner_profil, Action, Attributs, Filtre, Mode, Profil, Rapport,
@@ -48,11 +47,28 @@ impl Banc {
     }
 }
 
+fn fixer_mtime(p: &Path, secs: i64) {
+    let t = UNIX_EPOCH + Duration::from_secs(secs as u64);
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+fn mtime_secs(m: &fs::Metadata) -> i64 {
+    match m.modified().unwrap().duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
+}
+
 fn ecrire(racine: &Path, rel: &str, contenu: &str, mtime: i64) {
     let p = racine.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, contenu).unwrap();
-    set_file_mtime(&p, FileTime::from_unix_time(mtime, 0)).unwrap();
+    fixer_mtime(&p, mtime);
 }
 
 fn lire(racine: &Path, rel: &str) -> String {
@@ -82,11 +98,7 @@ fn instantane(racine: &Path) -> Vec<(String, u64, i64)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            out.push((
-                rel,
-                m.len(),
-                FileTime::from_last_modification_time(&m).unix_seconds(),
-            ));
+            out.push((rel, m.len(), mtime_secs(&m)));
             if m.is_dir() {
                 rec(base, &e.path(), out);
             }
