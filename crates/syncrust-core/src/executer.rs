@@ -121,11 +121,13 @@ impl Contexte<'_> {
                 return false;
             }
             let est_dossier = element.file_type().is_ok_and(|t| t.is_dir());
+            let est_lien = element.file_type().is_ok_and(|t| t.is_symlink());
             if est_dossier {
                 if !self.serait_vide(cote, &enfant) {
                     return false;
                 }
-            } else if self.doit_versionner(cote, false, &enfant)
+            } else if !est_lien
+                && self.doit_versionner(cote, false, &enfant)
                 && self.profil.versions.emplacement == EmplacementVersions::ParDossier
             {
                 return false;
@@ -364,6 +366,12 @@ fn executer_interne(
             journal.avertissement(&a);
             r.avertissements.push(a);
         }
+    }
+    // Avertissements apparus en cours d'exécution (copie de sécurité désactivée
+    // au premier « fonction non gérée ») : jamais silencieux.
+    for a in session.securite.prendre_avertissements_tardifs() {
+        journal.avertissement(&a);
+        r.avertissements.push(a);
     }
     if profil.mode == Mode::Synchro && !simulation && r.erreurs.is_empty() && r.abandon.is_none() {
         if let Err(e) = etat::enregistrer_apres_execution(profil, plan) {
@@ -932,6 +940,28 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
     journal.detail(&format!("Suppression ({}) : {chemin}", cote.nom()));
     let cible = joindre(ctx.racine_ecriture(cote), chemin);
     let meta = fs::symlink_metadata(&cible);
+    // Un lien (symbolique ou jonction) se supprime SEUL : jamais sa cible, jamais
+    // de suppression récursive, jamais de version. Seuls les composants PARENTS
+    // sont contrôlés (le lien lui-même est l'élément à supprimer).
+    if meta.as_ref().is_ok_and(|m| m.file_type().is_symlink()) {
+        let parent = chemin.rsplit_once('/').map_or("", |(p, _)| p);
+        if let Err(m) = ctx.verifier_sans_lien(cote, parent, false) {
+            return erreur(r, journal, format!("Suppression de {chemin} refusée : {m}"));
+        }
+        if ctx.simulation {
+            r.suppressions += 1;
+            return;
+        }
+        match liens::supprimer_lien(&cible) {
+            Ok(()) => r.suppressions += 1,
+            Err(e) => erreur(
+                r,
+                journal,
+                format!("Suppression du lien {chemin} impossible : {e}"),
+            ),
+        }
+        return;
+    }
     let est_dossier = meta.as_ref().is_ok_and(|m| m.is_dir());
     if est_dossier && ne_contient_que_versions(&cible) {
         journal.detail(&format!(

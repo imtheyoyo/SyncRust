@@ -3,6 +3,7 @@
 
 use crate::comparaison::{comparer, EtatComparaison, Tolerance};
 use crate::erreur::{Erreur, Result};
+use crate::liens::{empreinte_lien, liens_equivalents};
 use crate::plan::{Action, Plan};
 use crate::profil::Profil;
 use crate::scan::{cle, scanner_profil};
@@ -104,8 +105,29 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
                     mtime: 0,
                 },
             );
+        } else if let (Some(lg), Some(ld)) = (&eg.lien, &ed.lien) {
+            // Un lien se range sous la forme { taille: empreinte, mtime: 0 } :
+            // le format de l'état de base reste celui de la v0.2.
+            if liens_equivalents(
+                lg,
+                ld,
+                &profil.gauche.to_string_lossy(),
+                &profil.droite.to_string_lossy(),
+                profil.liens.corriger_cible,
+            ) {
+                nouvel.fichiers_vus.insert(
+                    k.clone(),
+                    FichierVu {
+                        est_dossier: false,
+                        taille: empreinte_lien(lg),
+                        mtime: 0,
+                    },
+                );
+            }
         } else if !eg.est_dossier
             && !ed.est_dossier
+            && eg.lien.is_none()
+            && ed.lien.is_none()
             && comparer(eg, ed, &tol) == EtatComparaison::Identique
         {
             nouvel.fichiers_vus.insert(
