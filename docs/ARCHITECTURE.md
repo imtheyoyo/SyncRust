@@ -16,7 +16,10 @@ profil TOML
 ```
 
 Règles invariantes :
-- Aucune écriture disque avant l'étape 6 ; en simulation, aucune écriture du tout (seul le journal est écrit).
+- Aucune écriture disque avant l'étape 6 ; en simulation, aucune écriture du tout (seul le journal est écrit), à DEUX exceptions voulues et explicites dans le profil : un programme « avant » ou « après » dont `executer_en_simulation` est vrai (il s'exécute, donc peut écrire), et le compteur `%AUTOINC%` si `autoinc.incrementer_en_simulation` est vrai (le fichier `.autoinc` est mis à jour).
+- Les dossiers gauche et droite ne sont ni identiques ni imbriqués : contrôle fait AVANT toute création de dossier, même si la droite n'existe pas encore (chemins absolus normalisés).
+- Aucune écriture ni suppression (copie, création de dossier, mise en version) à travers un lien symbolique ou un point de réanalyse situé SOUS la racine du côté concerné : l'action est refusée et signalée en erreur (« chemin traversant un lien : … »). La racine elle-même peut être un lien.
+- L'état de base n'est jamais effacé par une lecture : `Etat::charger` renvoie `None` si le couple de dossiers diffère, et l'ancien fichier n'est remplacé que par une exécution réelle.
 - Une copie passe par `<nom>.syncrust.tmp` puis renommage : jamais de fichier à moitié copié.
 - Le scan ignore toujours les dossiers de versions `$SRV$` et les fichiers `*.syncrust.tmp`.
 - Aucun `println!` dans `syncrust-core` : tout passe par `Journal` et `Rapport`.
@@ -27,7 +30,7 @@ Règles invariantes :
 |---|---|
 | `syncrust-core` | moteur, sans interface |
 | `syncrust-cli` | binaire `syncrust` (`run`, `plan`, `init`) |
-| `syncrust-mcp` | serveur MCP de test, confiné à `--racine` |
+| `syncrust-mcp` | serveur MCP de test, confiné à `--racine` ; profils avec programmes refusés sauf `--autoriser-programmes` |
 
 ## Profil v0.2 (`profil.rs`)
 
@@ -43,7 +46,7 @@ Toutes les nouvelles options ont une valeur par défaut : un profil v0.1 se lit 
 | `[autoinc]` | inactif, 1 à 2 147 483 646 | compteur `%AUTOINC%` |
 | `[decisions]` | selon le mode | voir ci-dessous |
 | `[garde]` | tout désactivé | garde-fous en % et `max_erreurs` |
-| `[attributs]` | temporaires ignorés | règles d'attributs Windows |
+| `[attributs]` | temporaires ignorés | règles d'attributs Windows ; `ne_pas_supprimer_lecture_seule` et `ne_pas_ecraser_lecture_seule` (voir Décisions) |
 | `[copie]` | pas de vérification, 1 essai, 3 s | vérification après copie |
 | `[versions]` | inactif | versionnage `$SRV$` |
 | `[programme_avant]`, `[programme_apres]` | absents | programmes externes |
@@ -57,6 +60,8 @@ Toutes les nouvelles options ont une valeur par défaut : un profil v0.1 se lit 
 - Règle du nom (compatibilité v0.1) : un motif DOS qui ne contient aucun `\` (ex. `Archives`, `Thumbs.db`, `desktop.ini`, `*.tmp`) est aussi comparé au NOM SEUL de l'élément (dernier composant du chemin), fichier comme dossier ; `Archives` exclut donc tout dossier ou fichier nommé ainsi, à toute profondeur. Un motif contenant un `\` garde la règle du chemin complet (`temp\*.txt` ne correspond jamais, il faut `\temp\*.txt` ou `*\temp\*.txt`). Le `/` reste un séparateur de motifs.
 
 ### Décisions (`plan.rs`)
+Attributs de protection (tous modes, synchro comprise) : avec `ne_pas_supprimer_lecture_seule`, la suppression d'un fichier en lecture seule est sautée (propagation de suppression incluse) et le dossier qui le contient n'est pas supprimé ; avec `ne_pas_ecraser_lecture_seule`, une copie qui remplacerait un fichier existant en lecture seule de l'autre côté est sautée. Dans les deux cas, un avertissement est ajouté au plan (donc au journal). En synchro, un fichier dont la suppression a été sautée est recopié de l'autre côté au passage suivant (il n'est plus dans l'état de base).
+
 Sauvegarde et miroir : `deux_cotes` (défaut `gauche_ecrase`), `seulement_gauche` (défaut `copier`), `seulement_droite` (défaut `rien` en sauvegarde, `supprimer` en miroir), `delai_suppression_jours`. Synchro : `conflit` (défaut `signaler`). Options communes : `ne_pas_remplacer_par_vide`, `methode_lente` (hachage si taille et date égales).
 
 ### Garde-fous (`garde.rs`)
@@ -66,8 +71,12 @@ Sauvegarde et miroir : `deux_cotes` (défaut `gauche_ecrase`), `seulement_gauche
 
 ### Versions (`versions.rs`)
 - Avant de remplacer ou supprimer un fichier d'un côté versionné, il est déplacé dans `$SRV$` (dans son dossier, ou à la racine selon `emplacement`).
-- Le nom de la version porte sa date de création, pour la purge (`max_versions`, puis `max_jours`).
-- `$SRV$` est caché sous Windows et toujours ignoré par le scan.
+- Le nom de la version porte sa date de création, pour la purge (`max_versions`, puis `max_jours`). Les versions sont classées par (date, numéro ` (n)`) décroissants, sans suffixe = 1 : à la même seconde, ` (10)` est plus récent que ` (9)`.
+- `$SRV$` est caché sous Windows (attribut `FILE_ATTRIBUTE_HIDDEN`, échec ignoré et porté au journal) et toujours ignoré par le scan ; un dossier `$SRV$` ou un fichier `*.syncrust.tmp` créé par l'utilisateur (côté non versionné pour `$SRV$`) est ignoré avec un avertissement au journal (« élément au nom réservé ignoré : … »).
+
+### Exécution (`executer.rs`)
+- Copie d'un fichier en lecture seule : la lecture seule est retirée du temporaire pour poser la date, puis rétablie sur la destination ; une destination en lecture seule peut être remplacée (si `ne_pas_ecraser_lecture_seule` est faux).
+- Miroir : un dossier orphelin que la suppression ne peut pas vider (contenu exclu ou ignoré, p. ex. `x.db-wal`) est conservé ; simple ligne de détail au journal, ni erreur ni avertissement. Toute autre erreur (accès refusé…) reste une erreur.
 
 ### Programmes (`programmes.rs`)
 - Arguments avec variables développées. Non exécutés en simulation sauf `executer_en_simulation`.
@@ -75,7 +84,7 @@ Sauvegarde et miroir : `deux_cotes` (défaut `gauche_ecrase`), `seulement_gauche
 - « Après » : `quand` = `succes`, `echec` ou `toujours` ; variables `%PROFILEFAILED%` et `%RUNRESULT%` disponibles.
 
 ### Variables (`variables.rs`)
-`%NOM%` développé dans `gauche`, `droite`, filtres et arguments des programmes. Ordre : variables d'environnement, variables du profil, variables internes. Une variable inconnue est laissée telle quelle. Internes : calendaires (`DAY`, `MONTH`, `YEAR`, `YEAR2`, `DAYOFWEEK`, `DAYOFWEEKNAME`, `MONTHNAME`, `DAYOFYEAR`, `WEEKOF`, suffixes `_P`/`_N`), heure (`HOUR`, `MINUTE`, `SECOND`), `PROFILENAME`, `THISPATH`, `THISDRIVE`, `AUTOINC`. Noms de jours et de mois en anglais sur 3 lettres.
+`%NOM%` développé dans `gauche`, `droite`, filtres et arguments des programmes. Ordre : variables d'environnement, variables du profil, variables internes. Une variable inconnue est laissée telle quelle. Le texte produit est borné (32 768 caractères de travail) : au-delà, le développement s'arrête et le reste est laissé tel quel, ce qui évite qu'une variable qui se contient elle-même bloque. `Contexte::sans_environnement` désactive les variables d'environnement, `THISPATH` et `THISDRIVE` (utilisé par le serveur MCP). Le contexte est créé une seule fois par exécution (même instant pour le programme « avant » et pour les chemins). Internes : calendaires (`DAY`, `MONTH`, `YEAR`, `YEAR2`, `DAYOFWEEK`, `DAYOFWEEKNAME`, `MONTHNAME`, `DAYOFYEAR`, `WEEKOF`, suffixes `_P`/`_N`), heure (`HOUR`, `MINUTE`, `SECOND`), `PROFILENAME`, `THISPATH`, `THISDRIVE`, `AUTOINC`. Noms de jours et de mois en anglais sur 3 lettres.
 
 ## Reporté
 - v0.3 : ACL NTFS, liens et jonctions (copie comme lien), fichiers verrouillés et VSS, chemins réseau avec identifiants.

@@ -7,6 +7,20 @@ use syncrust_core::{
     Action, Attributs, Contexte, Etat, Filtre, Mode, Profil, TypeFiltre,
 };
 
+/// Réglages du serveur (options de la ligne de commande).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Config {
+    /// `--autoriser-programmes` : accepte les profils qui définissent
+    /// `programme_avant` ou `programme_apres` (exécution de commandes sur la
+    /// machine). Refusé par défaut.
+    pub autoriser_programmes: bool,
+}
+
+/// Message de refus d'un profil qui lance des programmes.
+const REFUS_PROGRAMMES: &str = "Profil refusé : il définit programme_avant ou programme_apres, \
+     ce qui exécuterait des commandes sur la machine. Relancez le serveur avec l'option \
+     --autoriser-programmes pour l'accepter (à n'activer qu'en connaissance de cause).";
+
 /// Résout `p` (relatif à la racine ou absolu) et refuse tout ce qui sort de la racine.
 pub fn resoudre(racine: &Path, p: &str) -> Result<PathBuf, String> {
     let brut = Path::new(p);
@@ -100,7 +114,7 @@ pub fn liste() -> Value {
                  "chemins":{"type":"array","items":{"type":"object","properties":{"chemin":{"type":"string","description":"Chemin relatif avec / (ex. Sous/f.txt)"},"dossier":{"type":"boolean"}},"required":["chemin"]}}}),
           json!(["chemins"])),
         o("syncrust_developper",
-          "Développe les variables %NOM% d'un texte (variables d'environnement, du profil si `profil` est fourni, puis internes : date, heure, AUTOINC...).",
+          "Développe les variables %NOM% d'un texte (variables du profil si `profil` est fourni, puis internes : date, heure, AUTOINC...). Les variables d'environnement du serveur, THISPATH et THISDRIVE ne sont pas développées.",
           json!({"texte":{"type":"string"},"profil":{"type":"string"}}), json!(["texte"])),
         o("syncrust_etat", "Affiche l'état de base (synchro) d'un profil.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
@@ -121,17 +135,42 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn charger(racine: &Path, a: &Value) -> Result<(Profil, PathBuf), String> {
+/// Résout un dossier d'un profil (variables déjà développées) et refuse tout
+/// ce qui sort de la racine. Le message ne reprend pas la valeur développée,
+/// qui pourrait révéler une variable d'environnement du serveur.
+fn resoudre_champ(racine: &Path, champ: &str, valeur_developpee: &Path) -> Result<PathBuf, String> {
+    resoudre(racine, &s(valeur_developpee))
+        .map_err(|_| format!("« {champ} » du profil sort du dossier racine de test"))
+}
+
+/// Confine un profil à la racine : refuse les programmes (sans
+/// `--autoriser-programmes`) et remplace `gauche`, `droite` et `dossier_etat`
+/// par leur chemin développé, absolu et résolu, qui doit rester dans la racine.
+/// Les dossiers de versions (sous gauche et droite) et le dossier des journaux
+/// (à côté du profil) en dépendent : ils restent donc dans la racine.
+fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
+    if !cfg.autoriser_programmes && (p.programme_avant.is_some() || p.programme_apres.is_some()) {
+        return Err(REFUS_PROGRAMMES.to_string());
+    }
+    let ctx = Contexte::depuis_profil(p);
+    let dev = developper_profil(p, &ctx);
+    p.gauche = resoudre_champ(racine, "gauche", &dev.gauche)?;
+    p.droite = resoudre_champ(racine, "droite", &dev.droite)?;
+    if let Some(d) = &p.dossier_etat {
+        let developpe = PathBuf::from(developper(&s(d), &ctx));
+        p.dossier_etat = Some(resoudre_champ(racine, "dossier_etat", &developpe)?);
+    }
+    Ok(())
+}
+
+fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
     let chemin = resoudre(racine, texte(a, "profil")?)?;
-    let p = Profil::charger(&chemin).map_err(|e| e.to_string())?;
-    // Les dossiers du profil (variables développées) doivent aussi rester dans la racine.
-    let dev = developper_profil(&p, &Contexte::depuis_profil(&p));
-    resoudre(racine, &s(&dev.gauche))?;
-    resoudre(racine, &s(&dev.droite))?;
+    let mut p = Profil::charger(&chemin).map_err(|e| e.to_string())?;
+    confiner(racine, &mut p, cfg)?;
     Ok((p, chemin))
 }
 
-pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
+pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     match nom {
         "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":s(racine)})),
         "syncrust_ecrire_fichier" => {
@@ -199,6 +238,10 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
                 p = serde_json::from_value(v).map_err(|e| format!("options invalides : {e}"))?;
                 p.chemin_fichier = chemin_fichier;
             }
+            // Les options ne doivent ni lancer de programmes ni sortir de la racine
+            // (`gauche`, `droite` et `dossier_etat` peuvent y être redéfinis).
+            // Seule la vérification compte ici : le profil garde ses variables.
+            confiner(racine, &mut p.clone(), cfg)?;
             if let Some(dir) = c.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -206,7 +249,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
             Ok(json!({"profil":s(&c)}))
         }
         "syncrust_plan" => {
-            let (p, _) = charger(racine, a)?;
+            let (p, _) = charger(racine, a, cfg)?;
             let p = developper_profil(&p, &Contexte::depuis_profil(&p));
             let (g, d) = scanner_profil(&p).map_err(|e| e.to_string())?;
             let base = Etat::charger(&p).map_err(|e| e.to_string())?;
@@ -233,7 +276,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
             )
         }
         "syncrust_executer" => {
-            let (p, chemin) = charger(racine, a)?;
+            let (p, chemin) = charger(racine, a, cfg)?;
             let sim = a.get("simulation").and_then(Value::as_bool).unwrap_or(true);
             let verbeux = a.get("verbeux").and_then(Value::as_bool).unwrap_or(false);
             let dossier = chemin.parent().unwrap_or(racine).join("journaux");
@@ -282,9 +325,11 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
         }
         "syncrust_developper" => {
             let t = texte(a, "texte")?;
+            // Le texte est développé sans l'environnement du serveur ni les
+            // chemins de l'exécutable (THISPATH, THISDRIVE) : rien n'est révélé.
             let ctx = match a.get("profil").and_then(Value::as_str) {
                 Some(_) => {
-                    let (p, _) = charger(racine, a)?;
+                    let (p, _) = charger(racine, a, cfg)?;
                     Contexte::depuis_profil(&p)
                 }
                 None => Contexte::depuis_profil(&Profil::nouveau(
@@ -293,11 +338,12 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
                     PathBuf::new(),
                     Mode::Sauvegarde,
                 )),
-            };
+            }
+            .sans_environnement();
             Ok(json!({"texte":developper(t, &ctx)}))
         }
         "syncrust_etat" => {
-            let (p, _) = charger(racine, a)?;
+            let (p, _) = charger(racine, a, cfg)?;
             let e = Etat::charger(&p).map_err(|e| e.to_string())?;
             Ok(json!(e))
         }

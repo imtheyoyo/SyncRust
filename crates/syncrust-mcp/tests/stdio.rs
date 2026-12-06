@@ -125,3 +125,254 @@ fn scenario_miroir_et_confinement() {
     drop(entree);
     enfant.wait().unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Confinement (relecture v0.2) : programmes, dossier d'état, environnement.
+
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout};
+
+struct Serveur {
+    enfant: Child,
+    entree: Option<ChildStdin>,
+    sortie: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Serveur {
+    fn demarrer(racine: &Path, options: &[&str], env: &[(&str, &str)], cwd: Option<&Path>) -> Self {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_syncrust-mcp"));
+        c.arg("--racine")
+            .arg(racine)
+            .args(options)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(d) = cwd {
+            c.current_dir(d);
+        }
+        let mut enfant = c.spawn().unwrap();
+        let entree = enfant.stdin.take();
+        let sortie = BufReader::new(enfant.stdout.take().unwrap());
+        Serveur {
+            enfant,
+            entree,
+            sortie,
+            id: 0,
+        }
+    }
+
+    fn appeler(&mut self, nom: &str, args: Value) -> Value {
+        self.id += 1;
+        writeln!(
+            self.entree.as_mut().unwrap(),
+            "{}",
+            appel(self.id, nom, args)
+        )
+        .unwrap();
+        let mut l = String::new();
+        self.sortie.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap()
+    }
+
+    /// Appel réussi : renvoie le JSON du contenu.
+    fn ok(&mut self, nom: &str, args: Value) -> Value {
+        let r = self.appeler(nom, args);
+        assert_eq!(r["result"]["isError"], Value::Null, "{nom} : {r}");
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// Appel refusé : renvoie le message d'erreur.
+    fn refus(&mut self, nom: &str, args: Value) -> String {
+        let r = self.appeler(nom, args);
+        assert_eq!(
+            r["result"]["isError"], true,
+            "{nom} devait être refusé : {r}"
+        );
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn ecrire(&mut self, chemin: &str, contenu: &str) {
+        self.ok(
+            "syncrust_ecrire_fichier",
+            json!({"chemin":chemin,"contenu":contenu}),
+        );
+    }
+}
+
+impl Drop for Serveur {
+    fn drop(&mut self) {
+        drop(self.entree.take());
+        let _ = self.enfant.wait();
+    }
+}
+
+fn toml_programme(zone: &str) -> String {
+    format!(
+        "nom = \"prog\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\n[{zone}]\ncommande = \"commande_inexistante_syncrust\"\n"
+    )
+}
+
+#[test]
+fn programmes_refuses_sans_option_acceptes_avec() {
+    let t = tempfile::tempdir().unwrap();
+    {
+        let mut s = Serveur::demarrer(t.path(), &[], &[], None);
+        s.ecrire("g/a.txt", "a");
+        for zone in ["programme_avant", "programme_apres"] {
+            s.ecrire("p/prog.toml", &toml_programme(zone));
+            // Tous les outils qui lisent un profil refusent, même en simulation.
+            for outil in ["syncrust_plan", "syncrust_etat", "syncrust_executer"] {
+                let m = s.refus(outil, json!({"profil":"p/prog.toml","simulation":true}));
+                assert!(m.contains("--autoriser-programmes"), "{outil} {zone} : {m}");
+            }
+            let m = s.refus(
+                "syncrust_developper",
+                json!({"texte":"%YEAR%","profil":"p/prog.toml"}),
+            );
+            assert!(m.contains("--autoriser-programmes"), "{m}");
+            // Création par options : refusée aussi, et rien n'est écrit.
+            let m = s.refus(
+                "syncrust_creer_profil",
+                json!({"profil":format!("p/{zone}.toml"),"gauche":"g","droite":"d","mode":"sauvegarde",
+                       "options":{zone:{"commande":"x","executer_en_simulation":true}}}),
+            );
+            assert!(m.contains("--autoriser-programmes"), "{m}");
+            assert!(!t.path().join(format!("p/{zone}.toml")).exists());
+        }
+        // Un profil sans programme reste utilisable.
+        s.ok(
+            "syncrust_creer_profil",
+            json!({"profil":"p/sain.toml","gauche":"g","droite":"d","mode":"sauvegarde"}),
+        );
+        s.ok("syncrust_plan", json!({"profil":"p/sain.toml"}));
+    }
+    {
+        let mut s = Serveur::demarrer(t.path(), &["--autoriser-programmes"], &[], None);
+        s.ok(
+            "syncrust_creer_profil",
+            json!({"profil":"p/avec.toml","gauche":"g","droite":"d","mode":"sauvegarde",
+                   "options":{"programme_avant":{"commande":"commande_inexistante_syncrust"}}}),
+        );
+        s.ok("syncrust_plan", json!({"profil":"p/avec.toml"}));
+        s.ok("syncrust_etat", json!({"profil":"p/prog.toml"}));
+        // Simulation : le programme n'est pas lancé, l'exécution aboutit.
+        let r = s.ok(
+            "syncrust_executer",
+            json!({"profil":"p/avec.toml","simulation":true}),
+        );
+        assert_eq!(r["rapport"]["simulation"], true);
+    }
+}
+
+#[test]
+fn dossier_etat_hors_racine_refuse() {
+    let t = tempfile::tempdir().unwrap();
+    let dehors = tempfile::tempdir().unwrap();
+    let dehors_etat = dehors.path().join("etat");
+    let mut s = Serveur::demarrer(t.path(), &[], &[], None);
+    s.ecrire("g/a.txt", "a");
+
+    // Via options de creer_profil.
+    let m = s.refus(
+        "syncrust_creer_profil",
+        json!({"profil":"p/x.toml","gauche":"g","droite":"d","mode":"synchro",
+               "options":{"dossier_etat":dehors_etat.to_string_lossy()}}),
+    );
+    assert!(m.contains("dossier_etat") && m.contains("racine"), "{m}");
+    assert!(!t.path().join("p/x.toml").exists());
+    // Les options ne peuvent pas non plus rediriger gauche ou droite.
+    let m = s.refus(
+        "syncrust_creer_profil",
+        json!({"profil":"p/y.toml","gauche":"g","droite":"d","mode":"sauvegarde",
+               "options":{"droite":dehors.path().to_string_lossy()}}),
+    );
+    assert!(m.contains("droite"), "{m}");
+
+    // Via un TOML écrit à la main : absolu hors racine, relatif qui remonte.
+    for valeur in [
+        dehors_etat.to_string_lossy().into_owned(),
+        "../../hors".to_string(),
+    ] {
+        s.ecrire(
+            "p/etat.toml",
+            &format!(
+                "nom = \"etat\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"synchro\"\ndossier_etat = '{valeur}'\n"
+            ),
+        );
+        for outil in ["syncrust_plan", "syncrust_etat", "syncrust_executer"] {
+            let m = s.refus(outil, json!({"profil":"p/etat.toml","simulation":false}));
+            assert!(m.contains("dossier_etat"), "{outil} : {m}");
+        }
+    }
+    assert!(!dehors_etat.exists());
+    assert_eq!(std::fs::read_dir(dehors.path()).unwrap().count(), 0);
+
+    // Dans la racine : accepté, et l'état y est écrit (exécution réelle).
+    s.ecrire(
+        "p/ok.toml",
+        "nom = \"ok\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"synchro\"\ndossier_etat = \"etat_ok\"\n",
+    );
+    s.ok(
+        "syncrust_executer",
+        json!({"profil":"p/ok.toml","simulation":false}),
+    );
+    assert!(t.path().join("etat_ok/ok.etat.json").exists());
+}
+
+#[test]
+fn chemins_relatifs_du_profil_sont_relatifs_a_la_racine_et_non_au_cwd() {
+    let t = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let mut s = Serveur::demarrer(t.path(), &[], &[], Some(cwd.path()));
+    s.ecrire("g/a.txt", "a");
+    s.ecrire(
+        "p/rel.toml",
+        "nom = \"rel\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"synchro\"\ndossier_etat = \"etat\"\n",
+    );
+    s.ok(
+        "syncrust_executer",
+        json!({"profil":"p/rel.toml","simulation":false}),
+    );
+    assert!(t.path().join("d/a.txt").exists());
+    assert!(t.path().join("etat/rel.etat.json").exists());
+    assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn developper_ne_revele_pas_l_environnement_du_serveur() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = Serveur::demarrer(
+        t.path(),
+        &[],
+        &[("SYNCRUST_TEST_SECRET_I3", "valeur-secrete")],
+        None,
+    );
+    let r = s.ok(
+        "syncrust_developper",
+        json!({"texte":"%SYNCRUST_TEST_SECRET_I3%|%THISPATH%|%THISDRIVE%|%MONTH%"}),
+    );
+    let texte = r["texte"].as_str().unwrap();
+    assert!(!texte.contains("valeur-secrete"), "{texte}");
+    assert!(
+        texte.starts_with("%SYNCRUST_TEST_SECRET_I3%|%THISPATH%|%THISDRIVE%|"),
+        "{texte}"
+    );
+    assert_eq!(
+        texte.len(),
+        "%SYNCRUST_TEST_SECRET_I3%|%THISPATH%|%THISDRIVE%|".len() + 2
+    );
+    // Avec un profil aussi.
+    s.ok(
+        "syncrust_creer_profil",
+        json!({"profil":"p/v.toml","gauche":"g","droite":"d","mode":"sauvegarde"}),
+    );
+    let r = s.ok(
+        "syncrust_developper",
+        json!({"texte":"%SYNCRUST_TEST_SECRET_I3%","profil":"p/v.toml"}),
+    );
+    assert_eq!(r["texte"], "%SYNCRUST_TEST_SECRET_I3%");
+}
