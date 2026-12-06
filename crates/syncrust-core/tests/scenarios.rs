@@ -172,7 +172,7 @@ fn scenario_06_synchro_deuxieme_execution_suppression_propagee() {
 }
 
 #[test]
-fn scenario_06b_etat_efface_si_le_couple_change() {
+fn scenario_06b_etat_ignore_si_le_couple_change() {
     let b = banc();
     for n in ["a", "b", "c"] {
         ecrire(&b.g, &format!("{n}.txt"), n, T0);

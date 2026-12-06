@@ -38,8 +38,10 @@ impl Etat {
         }
     }
 
-    /// Charge l'état du profil. Renvoie `None` s'il n'existe pas ; si le couple
-    /// de dossiers a changé, le fichier d'état est effacé et `None` est renvoyé.
+    /// Charge l'état du profil. Renvoie `None` s'il n'existe pas ou si le couple
+    /// de dossiers a changé. Ne modifie jamais le disque : l'ancien état n'est
+    /// remplacé que par un `sauver`, donc seulement lors d'une exécution réelle
+    /// (une simulation ou un plan ne détruisent rien).
     pub fn charger(profil: &Profil) -> Result<Option<Etat>> {
         let Some(chemin) = chemin_etat(profil) else {
             return Ok(None);
@@ -50,7 +52,6 @@ impl Etat {
         let texte = fs::read_to_string(&chemin).map_err(|e| Erreur::io(&chemin, e))?;
         let etat: Etat = serde_json::from_str(&texte)?;
         if etat.gauche != profil.gauche || etat.droite != profil.droite {
-            fs::remove_file(&chemin).map_err(|e| Erreur::io(&chemin, e))?;
             return Ok(None);
         }
         Ok(Some(etat))
@@ -160,14 +161,17 @@ mod tests {
     }
 
     #[test]
-    fn efface_si_le_couple_change() {
+    fn ignore_sans_effacer_si_le_couple_change() {
         let d = tempfile::tempdir().unwrap();
         let p = profil(d.path());
         Etat::vide(&p).sauver(&p).unwrap();
+        let avant = fs::read(chemin_etat(&p).unwrap()).unwrap();
         let mut autre = p.clone();
         autre.droite = PathBuf::from("AUTRE");
         assert!(Etat::charger(&autre).unwrap().is_none());
-        assert!(!chemin_etat(&p).unwrap().exists());
+        assert_eq!(fs::read(chemin_etat(&p).unwrap()).unwrap(), avant);
+        // Le couple d'origine retrouve son état.
+        assert!(Etat::charger(&p).unwrap().is_some());
     }
 
     #[test]
