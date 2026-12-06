@@ -1,5 +1,5 @@
 {
- "intro": "Décompresse le zip de la release v0.2.0, ouvre PowerShell dans ce dossier et lance d'abord R-00 (il définit les petites fonctions F, Profil, Run, Plan, L et Lire utilisées par les autres tests). Chaque test travaille dans son propre sous-dossier de <code>%TEMP%\\recette02</code>. Copie un bloc entier (bouton « Copier ») et colle-le dans PowerShell. Les tests de R-01 à R-32 sont aussi déroulés par MCP. Marque chaque test OK ou Échec, note ce qui ne va pas, puis clique sur « Copier le rapport » et colle-le dans la conversation.",
+ "intro": "Décompresse le zip de la release v0.2.0, ouvre PowerShell dans ce dossier et lance d'abord R-00 (il définit les petites fonctions F, Profil, Run, Plan, L et Lire utilisées par les autres tests). Chaque test travaille dans son propre sous-dossier de <code>%TEMP%\\recette02</code>. Copie un bloc entier (bouton « Copier ») et colle-le dans PowerShell. Les tests de R-01 à R-32 sont aussi déroulés par MCP. R-34 à R-45 couvrent les corrections de la relecture. Marque chaque test OK ou Échec, note ce qui ne va pas, puis clique sur « Copier le rapport » et colle-le dans la conversation.",
  "tests": [
   {
    "id": "R-00",
@@ -158,9 +158,9 @@
   {
    "id": "R-22",
    "s": "Versions",
-   "t": "Le dossier $SRV$ (attribut caché : limite connue)",
+   "t": "Le dossier $SRV$ est caché",
    "steps": "(Get-Item -LiteralPath \"$T\\x1\\d\\`$SRV`$\" -Force).Attributes",
-   "att": "Aujourd'hui « Directory » seulement : l'attribut caché n'est pas encore posé (prévu en v0.3). Note OK si c'est bien le cas."
+   "att": "Les attributs contiennent « Hidden » (« Hidden, Directory »)."
   },
   {
    "id": "R-23",
@@ -238,6 +238,90 @@
    "t": "Nouveaux outils exposés",
    "steps": "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | .\\syncrust-mcp.exe --racine \"$T\\mcp\" | ConvertFrom-Json | ForEach-Object { $_.result.tools.name }",
    "att": "11 outils, dont syncrust_tester_filtre et syncrust_developper."
+  },
+  {
+   "id": "R-34",
+   "s": "Filtres",
+   "t": "Exclusion par nom seul (compatibilité v0.1)",
+   "steps": "Profil n1 miroir @'\nexclusions = [\"Archives/Thumbs.db\"]\n'@\nF n1\\g\\a.txt \"a\"; F n1\\d\\Archives\\precieux.txt \"p\"; F n1\\d\\Thumbs.db \"t\"; F n1\\d\\orphelin.txt \"o\"\nPlan n1\nRun n1\nL n1",
+   "att": "Le plan ne propose que « SUPPR D  orphelin.txt » (et la copie de a.txt). Après l'exécution (code=0) : Archives\\precieux.txt et Thumbs.db sont toujours là, orphelin.txt a disparu."
+  },
+  {
+   "id": "R-35",
+   "s": "Attributs",
+   "t": "Lecture seule : suppression évitée (miroir)",
+   "steps": "Profil r1 miroir @'\n[attributs]\nne_pas_supprimer_lecture_seule = true\n'@\nF r1\\g\\a.txt \"a\"; F r1\\d\\protege.txt \"p\"; F r1\\d\\libre.txt \"l\"; F r1\\d\\rep\\p2.txt \"p2\"\nSet-ItemProperty -LiteralPath \"$T\\r1\\d\\protege.txt\" -Name IsReadOnly -Value $true\nSet-ItemProperty -LiteralPath \"$T\\r1\\d\\rep\\p2.txt\" -Name IsReadOnly -Value $true\nPlan r1\nRun r1\nL r1",
+   "att": "Le plan propose « SUPPR D  libre.txt » et deux lignes « Avertissement : … suppression évitée (fichier en lecture seule) ». Après l'exécution (code=0, Suppressions : 1) : protege.txt et rep\\p2.txt (donc le dossier rep\\) sont toujours là ; libre.txt a disparu."
+  },
+  {
+   "id": "R-36",
+   "s": "Attributs",
+   "t": "Lecture seule : remplacement évité (sauvegarde)",
+   "steps": "Profil r2 sauvegarde @'\n[attributs]\nne_pas_ecraser_lecture_seule = true\n'@\nF r2\\g\\a.txt \"nouveau\"; F r2\\g\\b.txt \"nouveau\"; F r2\\d\\a.txt \"ancien\" \"2020-01-01\"; F r2\\d\\b.txt \"ancien\" \"2020-01-01\"\nSet-ItemProperty -LiteralPath \"$T\\r2\\d\\a.txt\" -Name IsReadOnly -Value $true\nRun r2\nLire r2\\d\\a.txt; Lire r2\\d\\b.txt\nGet-Content (Get-ChildItem \"$T\\journaux\\r2_*.log\" | Select-Object -Last 1) | Select-String \"remplacement évité\"",
+   "att": "Copies : 1, code=0. a.txt vaut « ancien » (protégé), b.txt vaut « nouveau ». Le journal contient « a.txt : remplacement évité (fichier de destination en lecture seule) »."
+  },
+  {
+   "id": "R-37",
+   "s": "Copie",
+   "t": "Source en lecture seule copiée ; destination en lecture seule remplacée",
+   "steps": "Profil r3 sauvegarde\nF r3\\g\\ro.txt \"contenu\" \"2021-05-06 07:08:09\"; F r3\\g\\r2.txt \"nouveau\"; F r3\\d\\r2.txt \"ancien\" \"2020-01-01\"\nSet-ItemProperty -LiteralPath \"$T\\r3\\g\\ro.txt\" -Name IsReadOnly -Value $true\nSet-ItemProperty -LiteralPath \"$T\\r3\\d\\r2.txt\" -Name IsReadOnly -Value $true\nRun r3\nGet-Item \"$T\\r3\\d\\ro.txt\", \"$T\\r3\\d\\r2.txt\" | Select-Object Name, IsReadOnly, LastWriteTime, Length\nGet-ChildItem \"$T\\r3\\d\" -Force",
+   "att": "Copies : 2, Erreurs : 0, code=0. ro.txt : IsReadOnly True, date 06/05/2021 07:08:09. r2.txt : IsReadOnly False, 7 octets (« nouveau »). Aucun fichier .syncrust.tmp ne reste."
+  },
+  {
+   "id": "R-38",
+   "s": "Miroir",
+   "t": "Dossier orphelin au contenu exclu : conservé, sans erreur",
+   "steps": "Profil o1 miroir\nF o1\\g\\a.txt \"a\"; F o1\\d\\vieux\\x.db-wal \"w\"; F o1\\d\\orphelin.txt \"o\"\nRun o1\nRun o1\nL o1",
+   "att": "Les deux passages donnent Erreurs : 0 et code=0. vieux\\x.db-wal est toujours là (le dossier vieux\\ n'est pas supprimé) ; orphelin.txt a disparu dès le premier passage."
+  },
+  {
+   "id": "R-39",
+   "s": "Sécurité",
+   "t": "Écriture à travers une jonction de la destination refusée",
+   "steps": "Profil j1 sauvegarde\nNew-Item -ItemType Directory \"$T\\j1\\externe\" -Force | Out-Null\nF j1\\g\\lien\\x.txt \"secret\"\nNew-Item -ItemType Junction -Path \"$T\\j1\\d\\lien\" -Target \"$T\\j1\\externe\" | Out-Null\nRun j1\nL j1\nGet-Content (Get-ChildItem \"$T\\journaux\\j1_*.log\" | Select-Object -Last 1) | Select-String \"traversant\"",
+   "att": "Erreurs : 1, code=2. Le dossier j1\\externe\\ reste vide. Le journal contient « chemin traversant un lien : … »."
+  },
+  {
+   "id": "R-40",
+   "s": "Sécurité",
+   "t": "Droite dans la gauche : refusée, rien n'est créé",
+   "steps": "Profil d6 sauvegarde \"\" \"$T\\d6\\g\\sous\"\nF d6\\g\\a.txt \"a\"\nRun d6\nTest-Path \"$T\\d6\\g\\sous\"",
+   "att": "« Erreur : … identiques ou imbriqués », code=2, et Test-Path affiche False (le dossier g\\sous n'a pas été créé). Refaire avec « Run d6 -Sim » : même refus."
+  },
+  {
+   "id": "R-41",
+   "s": "Scan",
+   "t": "Noms réservés ignorés et signalés au journal",
+   "steps": "Profil z1 sauvegarde\nF z1\\g\\ok.txt \"ok\"; F z1\\g\\perso.syncrust.tmp \"x\"; F 'z1\\g\\Sous\\$SRV$\\u.txt' \"x\"\nRun z1\nL z1\nGet-Content (Get-ChildItem \"$T\\journaux\\z1_*.log\" | Select-Object -Last 1) | Select-String \"nom réservé\"",
+   "att": "Copies : 1 (ok.txt seulement). Le journal contient deux lignes « élément au nom réservé ignoré : … » (perso.syncrust.tmp et Sous/$SRV$)."
+  },
+  {
+   "id": "R-42",
+   "s": "Synchro",
+   "t": "L'état de base n'est jamais effacé par une simulation ou un plan",
+   "steps": "Profil e1 synchro\nF e1\\g\\a.txt \"a\"\nRun e1\n$h1 = (Get-FileHash \"$T\\e1.etat.json\").Hash\nProfil e1 synchro \"\" \"$T\\e1\\autre\"\nRun e1 -Sim\nPlan e1\n$h2 = (Get-FileHash \"$T\\e1.etat.json\").Hash\n\"identique : $($h1 -eq $h2)\"",
+   "att": "« identique : True » : le fichier e1.etat.json existe toujours, inchangé, malgré le changement de dossier de droite."
+  },
+  {
+   "id": "R-43",
+   "s": "Serveur MCP",
+   "t": "Programmes refusés sans --autoriser-programmes",
+   "steps": "New-Item -ItemType Directory \"$T\\mcp2\" -Force | Out-Null\n$toml = \"nom = `\"p`\"`ngauche = `\"g`\"`ndroite = `\"d`\"`nmode = `\"sauvegarde`\"`n[programme_avant]`ncommande = `\"cmd`\"`n\"\n$ecrire = @{jsonrpc=\"2.0\";id=1;method=\"tools/call\";params=@{name=\"syncrust_ecrire_fichier\";arguments=@{chemin=\"p.toml\";contenu=$toml}}} | ConvertTo-Json -Depth 6 -Compress\n$plan = @{jsonrpc=\"2.0\";id=2;method=\"tools/call\";params=@{name=\"syncrust_plan\";arguments=@{profil=\"p.toml\"}}} | ConvertTo-Json -Depth 6 -Compress\n\"--- sans l'option\"; ($ecrire, $plan) | .\\syncrust-mcp.exe --racine \"$T\\mcp2\" | ForEach-Object { ($_ | ConvertFrom-Json).result.content[0].text }\n\"--- avec l'option\"; ($ecrire, $plan) | .\\syncrust-mcp.exe --racine \"$T\\mcp2\" --autoriser-programmes | ForEach-Object { ($_ | ConvertFrom-Json).result.content[0].text }",
+   "att": "Sans l'option : « Profil refusé : il définit programme_avant ou programme_apres … --autoriser-programmes … ». Avec l'option : le plan est calculé (JSON avec « mode » et « actions »)."
+  },
+  {
+   "id": "R-44",
+   "s": "Serveur MCP",
+   "t": "dossier_etat hors de la racine refusé",
+   "steps": "New-Item -ItemType Directory \"$T\\mcp3\" -Force | Out-Null\n$toml = \"nom = `\"p`\"`ngauche = `\"g`\"`ndroite = `\"d`\"`nmode = `\"synchro`\"`ndossier_etat = '$T\\hors'`n\"\n$ecrire = @{jsonrpc=\"2.0\";id=1;method=\"tools/call\";params=@{name=\"syncrust_ecrire_fichier\";arguments=@{chemin=\"p.toml\";contenu=$toml}}} | ConvertTo-Json -Depth 6 -Compress\n$exec = @{jsonrpc=\"2.0\";id=2;method=\"tools/call\";params=@{name=\"syncrust_executer\";arguments=@{profil=\"p.toml\";simulation=$false}}} | ConvertTo-Json -Depth 6 -Compress\n($ecrire, $exec) | .\\syncrust-mcp.exe --racine \"$T\\mcp3\" | ForEach-Object { ($_ | ConvertFrom-Json).result.content[0].text }\nTest-Path \"$T\\hors\"",
+   "att": "« « dossier_etat » du profil sort du dossier racine de test » et Test-Path affiche False."
+  },
+  {
+   "id": "R-45",
+   "s": "Serveur MCP",
+   "t": "syncrust_developper ne révèle pas l'environnement",
+   "steps": "$env:SYNCRUST_SECRET_TEST = \"valeur-secrete\"\n$dev = @{jsonrpc=\"2.0\";id=1;method=\"tools/call\";params=@{name=\"syncrust_developper\";arguments=@{texte='%SYNCRUST_SECRET_TEST%|%THISPATH%|%YEAR%'}}} | ConvertTo-Json -Depth 6 -Compress\n$dev | .\\syncrust-mcp.exe --racine \"$T\\mcp2\" | ForEach-Object { ($_ | ConvertFrom-Json).result.content[0].text }\nRemove-Item Env:SYNCRUST_SECRET_TEST",
+   "att": "Le texte renvoyé est « %SYNCRUST_SECRET_TEST%|%THISPATH%|2026 » : seule l'année est développée."
   }
  ]
 }
