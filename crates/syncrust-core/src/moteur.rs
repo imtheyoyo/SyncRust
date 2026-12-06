@@ -9,7 +9,7 @@ use crate::plan::planifier;
 use crate::profil::{Mode, Profil};
 use crate::programmes::{self, DecisionAvant};
 use crate::scan::scanner_profil_avec_avertissements;
-use crate::variables::{autoinc_incrementer, developper_profil, Contexte};
+use crate::variables::{autoinc_incrementer, developper_profil_verifie, Contexte};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -47,7 +47,7 @@ pub fn lancer_avec(
     let mut avertissements_avant = Vec::new();
     let mut abandon_avant = None;
     let ctx = Contexte::depuis_profil(profil);
-    let profil_dev = developper_profil(profil, &ctx);
+    let profil_dev = developper_profil_verifie(profil, &ctx)?;
     if let Some(p) = &profil_dev.programme_avant {
         match programmes::executer_avant(p, simulation, &mut journal) {
             DecisionAvant::Continuer(avert) => avertissements_avant.extend(avert),
@@ -83,9 +83,18 @@ pub fn lancer_avec(
             },
         )
         .avec_supplementaire("RUNRESULT", programmes::resultat_execution(&rapport));
-    if let Some(p) = &developper_profil(profil, &ctx_apres).programme_apres {
-        let avert = programmes::executer_apres(p, simulation, &rapport, &mut journal);
-        rapport.avertissements.extend(avert);
+    match developper_profil_verifie(profil, &ctx_apres) {
+        Ok(dev) => {
+            if let Some(p) = &dev.programme_apres {
+                let avert = programmes::executer_apres(p, simulation, &rapport, &mut journal);
+                rapport.avertissements.extend(avert);
+            }
+        }
+        Err(e) => {
+            let msg = format!("Programme « après » non exécuté : {e}");
+            journal.avertissement(&msg);
+            rapport.avertissements.push(msg);
+        }
     }
     journal.info("Fin");
     match journal.ecrire_fichier(&chemin_journal) {
@@ -106,7 +115,7 @@ fn preparer_et_executer(
     journal: &mut Journal,
 ) -> Result<Rapport> {
     let profil_brut = profil;
-    let profil = &developper_profil(profil, ctx);
+    let profil = &developper_profil_verifie(profil, ctx)?;
     journal.info(&format!("Gauche : {}", profil.gauche.display()));
     journal.info(&format!("Droite : {}", profil.droite.display()));
     if !profil.gauche.is_dir() {

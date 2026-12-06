@@ -41,5 +41,6 @@ pub use scan::{
     scanner_profil_avec_avertissements, Entree,
 };
 pub use variables::{
-    autoinc_courant, autoinc_incrementer, developper, developper_profil, Contexte,
+    autoinc_courant, autoinc_incrementer, developper, developper_profil, developper_profil_verifie,
+    developper_verifie, Contexte,
 };

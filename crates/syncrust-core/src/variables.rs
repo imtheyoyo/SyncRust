@@ -153,10 +153,10 @@ fn variable_interne(nom: &str, ctx: &Contexte) -> Option<String> {
 }
 
 /// Valeur d'une variable : environnement, profil, supplémentaires, internes.
-fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut usize) -> Option<String> {
+fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut Budget) -> Option<String> {
     // Chaque résolution coûte au moins 1, ce qui borne le nombre d'appels.
     depenser(budget, 1);
-    let feuille = |v: String, budget: &mut usize| {
+    let feuille = |v: String, budget: &mut Budget| {
         depenser(budget, v.chars().count());
         Some(v)
     };
@@ -168,6 +168,10 @@ fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut usize) ->
     if let Some(v) = chercher(&ctx.variables, nom) {
         return if profondeur < PROFONDEUR_MAX {
             Some(developper_rec(v, ctx, profondeur + 1, budget))
+        } else if peut_contenir_reference(v) {
+            // Limite de profondeur : jamais de référence laissée développable.
+            budget.tronque = true;
+            Some(String::new())
         } else {
             feuille(v.clone(), budget)
         };
@@ -180,17 +184,32 @@ fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut usize) ->
 }
 
 /// Retire `n` caractères du budget de développement.
-fn depenser(budget: &mut usize, n: usize) {
-    *budget = budget.saturating_sub(n);
+fn depenser(budget: &mut Budget, n: usize) {
+    budget.reste = budget.reste.saturating_sub(n);
 }
 
-fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize, budget: &mut usize) -> String {
+/// Budget de développement et indicateur de troncature : dès qu'une limite
+/// (profondeur ou taille) est atteinte, le texte concerné est supprimé (jamais
+/// laissé avec une référence `%X%` encore développable) et `tronque` est levé.
+struct Budget {
+    reste: usize,
+    tronque: bool,
+}
+
+/// Vrai si le texte contient au moins deux `%` (donc une référence possible).
+fn peut_contenir_reference(texte: &str) -> bool {
+    texte.matches('%').count() >= 2
+}
+
+fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize, budget: &mut Budget) -> String {
     let mut sortie = String::with_capacity(texte.len());
     let mut reste = texte;
     while let Some(debut) = reste.find('%') {
-        if *budget == 0 {
-            // Budget épuisé : le reste du texte est laissé tel quel.
-            break;
+        if budget.reste == 0 {
+            // Budget épuisé : le reste du texte (qui contient encore une
+            // référence possible) est supprimé et la troncature signalée.
+            budget.tronque = true;
+            return sortie;
         }
         depenser(budget, debut);
         sortie.push_str(&reste[..debut]);
@@ -222,47 +241,98 @@ fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize, budget: &mut u
     sortie
 }
 
+fn developper_signale(texte: &str, ctx: &Contexte) -> (String, bool) {
+    let mut budget = Budget {
+        reste: TAILLE_MAX_DEVELOPPEE,
+        tronque: false,
+    };
+    let t = developper_rec(texte, ctx, 0, &mut budget);
+    (t, budget.tronque)
+}
+
 /// Développe les `%NOM%` de `texte`. Une variable inconnue et `%%` sont laissés tels quels.
-/// Le texte développé est borné : au-delà de 32 768 caractères de travail, le
-/// reste est laissé tel quel.
+/// Le développement est borné (profondeur 10, 32 768 caractères de travail) :
+/// au-delà, le texte concerné est supprimé, jamais laissé développable.
+/// Utiliser [`developper_verifie`] quand la troncature doit être une erreur.
 pub fn developper(texte: &str, ctx: &Contexte) -> String {
-    let mut budget = TAILLE_MAX_DEVELOPPEE;
-    developper_rec(texte, ctx, 0, &mut budget)
+    developper_signale(texte, ctx).0
 }
 
-fn developper_chemin(chemin: &Path, ctx: &Contexte) -> PathBuf {
-    PathBuf::from(developper(&chemin.to_string_lossy(), ctx))
-}
+/// Message d'erreur commun aux développements refusés par les bornes.
+const MSG_TROP_PROFOND: &str = "développement des variables trop profond ou trop long";
 
-fn developper_liste(liste: &[String], ctx: &Contexte) -> Vec<String> {
-    liste.iter().map(|t| developper(t, ctx)).collect()
-}
-
-fn developper_programme(p: &Programme, ctx: &Contexte) -> Programme {
-    Programme {
-        commande: developper(&p.commande, ctx),
-        arguments: developper_liste(&p.arguments, ctx),
-        ..p.clone()
+/// Comme [`developper`], mais échoue si une limite de profondeur ou de taille
+/// a été atteinte.
+pub fn developper_verifie(texte: &str, ctx: &Contexte) -> Result<String> {
+    match developper_signale(texte, ctx) {
+        (t, false) => Ok(t),
+        (_, true) => Err(Erreur::Profil(format!("{MSG_TROP_PROFOND} : {texte}"))),
     }
 }
 
-/// Copie du profil avec les variables développées dans `gauche`, `droite`, les
-/// filtres (inclusions, exclusions, exclusions de versions) et les programmes.
-pub fn developper_profil(profil: &Profil, ctx: &Contexte) -> Profil {
+fn developper_chemin(chemin: &Path, ctx: &Contexte) -> Result<PathBuf> {
+    developper_verifie(&chemin.to_string_lossy(), ctx).map(PathBuf::from)
+}
+
+fn developper_liste(liste: &[String], ctx: &Contexte) -> Result<Vec<String>> {
+    liste.iter().map(|t| developper_verifie(t, ctx)).collect()
+}
+
+fn developper_programme(p: &Programme, ctx: &Contexte) -> Result<Programme> {
+    Ok(Programme {
+        commande: developper_verifie(&p.commande, ctx)?,
+        arguments: developper_liste(&p.arguments, ctx)?,
+        ..p.clone()
+    })
+}
+
+/// Copie du profil avec les variables développées dans `gauche`, `droite`,
+/// `dossier_etat`, les filtres (inclusions, exclusions, exclusions de versions)
+/// et les programmes. Échoue si une limite de développement est atteinte : le
+/// moteur et le serveur MCP n'utilisent que cette version.
+pub fn developper_profil_verifie(profil: &Profil, ctx: &Contexte) -> Result<Profil> {
     let mut p = profil.clone();
-    p.gauche = developper_chemin(&profil.gauche, ctx);
-    p.droite = developper_chemin(&profil.droite, ctx);
-    p.inclusions = developper_liste(&profil.inclusions, ctx);
-    p.exclusions = developper_liste(&profil.exclusions, ctx);
-    p.versions.exclusions = developper_liste(&profil.versions.exclusions, ctx);
+    p.gauche = developper_chemin(&profil.gauche, ctx)?;
+    p.droite = developper_chemin(&profil.droite, ctx)?;
+    if let Some(d) = &profil.dossier_etat {
+        p.dossier_etat = Some(developper_chemin(d, ctx)?);
+    }
+    p.inclusions = developper_liste(&profil.inclusions, ctx)?;
+    p.exclusions = developper_liste(&profil.exclusions, ctx)?;
+    p.versions.exclusions = developper_liste(&profil.versions.exclusions, ctx)?;
     p.programme_avant = profil
         .programme_avant
         .as_ref()
-        .map(|x| developper_programme(x, ctx));
+        .map(|x| developper_programme(x, ctx))
+        .transpose()?;
     p.programme_apres = profil
         .programme_apres
         .as_ref()
-        .map(|x| developper_programme(x, ctx));
+        .map(|x| developper_programme(x, ctx))
+        .transpose()?;
+    Ok(p)
+}
+
+/// Variante tolérante de [`developper_profil_verifie`] pour l'affichage : un
+/// texte trop profond est simplement vidé. Ne pas l'utiliser pour agir sur le disque.
+pub fn developper_profil(profil: &Profil, ctx: &Contexte) -> Profil {
+    let mut p = profil.clone();
+    p.gauche = PathBuf::from(developper(&profil.gauche.to_string_lossy(), ctx));
+    p.droite = PathBuf::from(developper(&profil.droite.to_string_lossy(), ctx));
+    if let Some(d) = &profil.dossier_etat {
+        p.dossier_etat = Some(PathBuf::from(developper(&d.to_string_lossy(), ctx)));
+    }
+    let liste = |l: &[String]| l.iter().map(|t| developper(t, ctx)).collect::<Vec<_>>();
+    p.inclusions = liste(&profil.inclusions);
+    p.exclusions = liste(&profil.exclusions);
+    p.versions.exclusions = liste(&profil.versions.exclusions);
+    let prog = |x: &Programme| Programme {
+        commande: developper(&x.commande, ctx),
+        arguments: liste(&x.arguments),
+        ..x.clone()
+    };
+    p.programme_avant = profil.programme_avant.as_ref().map(prog);
+    p.programme_apres = profil.programme_apres.as_ref().map(prog);
     p
 }
 
@@ -409,9 +479,11 @@ mod tests {
         c.variables
             .insert("CIBLE".into(), "%RACINE%/%MONTH%".into());
         assert_eq!(dev("%CIBLE%/x", &c), "/sauv/2026/03/x");
-        // Boucle : s'arrête à la profondeur maximale, sans panique.
+        // Boucle : s'arrête à la profondeur maximale, sans panique ; la
+        // référence restante est supprimée (jamais laissée développable).
         c.variables.insert("A".into(), "%A%".into());
-        assert_eq!(dev("%A%", &c), "%A%");
+        assert_eq!(dev("%A%", &c), "");
+        assert!(developper_verifie("%A%", &c).is_err());
     }
 
     #[test]
@@ -589,5 +661,33 @@ mod tests {
         assert_eq!(dev("%THISPATH%|%THISDRIVE%", &c), "%THISPATH%|%THISDRIVE%");
         // Le reste fonctionne.
         assert_eq!(dev("%YEAR%-%PROFILENAME%", &c), "2026-Mon profil");
+    }
+
+    #[test]
+    fn limite_de_profondeur_ne_laisse_aucune_reference_developpable() {
+        let mut c = ctx_a(2026, 1, 1, 0, 0, 0);
+        c.variables.insert("X".into(), "../dehors".into());
+        for i in 0..10 {
+            c.variables.insert(format!("V{i}"), format!("%V{}%", i + 1));
+        }
+        c.variables.insert("V10".into(), "%X%".into());
+        let t = developper("racine/%V0%", &c);
+        assert!(!t.contains('%') && !t.contains("dehors"), "{t}");
+        let e = developper_verifie("racine/%V0%", &c)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("trop profond ou trop long"), "{e}");
+        // Sous la limite : accepté.
+        assert_eq!(developper_verifie("%V9%", &c).unwrap(), "../dehors");
+    }
+
+    #[test]
+    fn budget_epuise_signale_et_supprime_le_reste() {
+        let mut c = ctx_a(2026, 1, 1, 0, 0, 0);
+        c.variables.insert("A".into(), "%A%%A%".into());
+        let e = developper_verifie("x%A%y%PROFILENAME%", &c);
+        assert!(e.is_err());
+        let t = developper("x%A%y%PROFILENAME%", &c);
+        assert!(!t.contains('%'), "{t}");
     }
 }

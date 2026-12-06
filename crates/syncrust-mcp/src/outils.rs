@@ -3,8 +3,8 @@
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use syncrust_core::{
-    code_retour, developper, developper_profil, lancer_avec, planifier, scanner, scanner_profil,
-    Action, Attributs, Contexte, Etat, Filtre, Mode, Profil, TypeFiltre,
+    code_retour, developper, developper_profil_verifie, developper_verifie, lancer_avec, planifier,
+    scanner, scanner_profil, Action, Attributs, Contexte, Etat, Filtre, Mode, Profil, TypeFiltre,
 };
 
 /// Réglages du serveur (options de la ligne de commande).
@@ -135,31 +135,78 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+/// Message de refus d'un profil qui dépend de l'environnement du serveur.
+const REFUS_ENVIRONNEMENT: &str = "variables d'environnement interdites dans un profil MCP";
+
 /// Résout un dossier d'un profil (variables déjà développées) et refuse tout
-/// ce qui sort de la racine. Le message ne reprend pas la valeur développée,
-/// qui pourrait révéler une variable d'environnement du serveur.
+/// ce qui sort de la racine ou contient encore un `%` (le chemin est ensuite
+/// figé : le moteur ne doit rien pouvoir développer de plus). Le message ne
+/// reprend pas la valeur développée, qui pourrait révéler une variable
+/// d'environnement du serveur.
 fn resoudre_champ(racine: &Path, champ: &str, valeur_developpee: &Path) -> Result<PathBuf, String> {
-    resoudre(racine, &s(valeur_developpee))
-        .map_err(|_| format!("« {champ} » du profil sort du dossier racine de test"))
+    let r = resoudre(racine, &s(valeur_developpee))
+        .map_err(|_| format!("« {champ} » du profil sort du dossier racine de test"))?;
+    if s(&r).contains('%') {
+        return Err(format!(
+            "« {champ} » du profil contient une variable non développée (%)"
+        ));
+    }
+    Ok(r)
+}
+
+/// Développe `texte` (développement vérifié : profondeur et taille bornées) et
+/// refuse un texte qui se développe différemment avec et sans l'environnement
+/// de la machine (variables d'environnement, THISPATH, THISDRIVE).
+fn developper_sans_fuite(texte: &str, avec: &Contexte, sans: &Contexte) -> Result<String, String> {
+    let a = developper_verifie(texte, avec).map_err(|e| e.to_string())?;
+    let b = developper_verifie(texte, sans).map_err(|e| e.to_string())?;
+    if a != b {
+        return Err(REFUS_ENVIRONNEMENT.to_string());
+    }
+    Ok(a)
 }
 
 /// Confine un profil à la racine : refuse les programmes (sans
-/// `--autoriser-programmes`) et remplace `gauche`, `droite` et `dossier_etat`
-/// par leur chemin développé, absolu et résolu, qui doit rester dans la racine.
+/// `--autoriser-programmes`), refuse toute dépendance à l'environnement du
+/// serveur, et remplace `gauche`, `droite` et `dossier_etat` par leur chemin
+/// développé, absolu et résolu, qui doit rester dans la racine. Ces chemins sont
+/// FIGÉS (aucun `%` restant) : le moteur ne peut plus les développer autrement.
 /// Les dossiers de versions (sous gauche et droite) et le dossier des journaux
 /// (à côté du profil) en dépendent : ils restent donc dans la racine.
 fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     if !cfg.autoriser_programmes && (p.programme_avant.is_some() || p.programme_apres.is_some()) {
         return Err(REFUS_PROGRAMMES.to_string());
     }
-    let ctx = Contexte::depuis_profil(p);
-    let dev = developper_profil(p, &ctx);
-    p.gauche = resoudre_champ(racine, "gauche", &dev.gauche)?;
-    p.droite = resoudre_champ(racine, "droite", &dev.droite)?;
+    // Le dossier d'état est confiné AVANT toute lecture du compteur : un
+    // `dossier_etat` hostile ne doit pas être lu avant d'être vérifié.
+    let mut sans_compteur = p.clone();
+    sans_compteur.autoinc.actif = false;
+    let ctx0 = Contexte::depuis_profil(&sans_compteur);
+    let ctx0_sans = ctx0.clone().sans_environnement();
     if let Some(d) = &p.dossier_etat {
-        let developpe = PathBuf::from(developper(&s(d), &ctx));
-        p.dossier_etat = Some(resoudre_champ(racine, "dossier_etat", &developpe)?);
+        let developpe = developper_sans_fuite(&s(d), &ctx0, &ctx0_sans)?;
+        p.dossier_etat = Some(resoudre_champ(
+            racine,
+            "dossier_etat",
+            Path::new(&developpe),
+        )?);
     }
+    // Même instant pour les deux contextes : seule l'environnement diffère.
+    let ctx = Contexte::depuis_profil(p);
+    let ctx_sans = ctx.clone().sans_environnement();
+    let gauche = developper_sans_fuite(&s(&p.gauche), &ctx, &ctx_sans)?;
+    let droite = developper_sans_fuite(&s(&p.droite), &ctx, &ctx_sans)?;
+    for prog in [&p.programme_avant, &p.programme_apres]
+        .into_iter()
+        .flatten()
+    {
+        developper_sans_fuite(&prog.commande, &ctx, &ctx_sans)?;
+        for arg in &prog.arguments {
+            developper_sans_fuite(arg, &ctx, &ctx_sans)?;
+        }
+    }
+    p.gauche = resoudre_champ(racine, "gauche", Path::new(&gauche))?;
+    p.droite = resoudre_champ(racine, "droite", Path::new(&droite))?;
     Ok(())
 }
 
@@ -250,7 +297,8 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
         }
         "syncrust_plan" => {
             let (p, _) = charger(racine, a, cfg)?;
-            let p = developper_profil(&p, &Contexte::depuis_profil(&p));
+            let p = developper_profil_verifie(&p, &Contexte::depuis_profil(&p))
+                .map_err(|e| e.to_string())?;
             let (g, d) = scanner_profil(&p).map_err(|e| e.to_string())?;
             let base = Etat::charger(&p).map_err(|e| e.to_string())?;
             let plan = planifier(&p, &g, &d, base.as_ref());

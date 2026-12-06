@@ -376,3 +376,106 @@ fn developper_ne_revele_pas_l_environnement_du_serveur() {
     );
     assert_eq!(r["texte"], "%SYNCRUST_TEST_SECRET_I3%");
 }
+
+/// B2-bis : une chaîne de variables plus profonde que la limite ne doit jamais
+/// laisser un `%X%` développable par le moteur après le confinement.
+#[test]
+fn chaine_de_variables_trop_profonde_ne_permet_pas_l_evasion() {
+    let t = tempfile::tempdir().unwrap();
+    let racine = t.path().join("racine");
+    std::fs::create_dir_all(&racine).unwrap();
+    let dehors = t.path().join("dehors");
+    std::fs::create_dir_all(&dehors).unwrap();
+    std::fs::write(dehors.join("precieux.txt"), "ne pas toucher").unwrap();
+    let mut s = Serveur::demarrer(&racine, &[], &[], None);
+    s.ecrire("src/a.txt", "a");
+
+    let mut vars = String::from("[variables]\nX = \"../dehors\"\nV0 = \"%V1%\"\n");
+    for i in 1..10 {
+        vars.push_str(&format!("V{i} = \"%V{}%\"\n", i + 1));
+    }
+    vars.push_str("V10 = \"%X%\"\n");
+    s.ecrire(
+        "p/evasion.toml",
+        &format!(
+            "nom = \"evasion\"\ngauche = \"src\"\ndroite = \"%V0%\"\nmode = \"miroir\"\n{vars}"
+        ),
+    );
+    for outil in ["syncrust_plan", "syncrust_executer"] {
+        let m = s.refus(outil, json!({"profil":"p/evasion.toml","simulation":false}));
+        assert!(
+            m.contains("trop profond") || m.contains('%') || m.contains("racine"),
+            "{outil} : {m}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(dehors.join("precieux.txt")).unwrap(),
+        "ne pas toucher"
+    );
+    assert_eq!(std::fs::read_dir(&dehors).unwrap().count(), 1);
+
+    // Variante sans chaîne : `%X%` direct vers l'extérieur, refusé aussi.
+    s.ecrire(
+        "p/direct.toml",
+        "nom = \"direct\"\ngauche = \"src\"\ndroite = \"%X%\"\nmode = \"miroir\"\n[variables]\nX = \"../dehors\"\n",
+    );
+    let m = s.refus(
+        "syncrust_executer",
+        json!({"profil":"p/direct.toml","simulation":false}),
+    );
+    assert!(m.contains("droite"), "{m}");
+    assert!(dehors.join("precieux.txt").exists());
+}
+
+/// I3 : un profil dont un chemin dépend de l'environnement du serveur est
+/// refusé, et rien de l'environnement ne fuit dans le message ni le journal.
+#[test]
+fn profil_dependant_de_l_environnement_refuse() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = Serveur::demarrer(
+        t.path(),
+        &[],
+        &[("SYNCRUST_TEST_SECRET_I3", "valeur-secrete")],
+        None,
+    );
+    s.ecrire("g/a.txt", "a");
+    for droite in ["d_%SYNCRUST_TEST_SECRET_I3%", "%THISPATH%d", "%THISDRIVE%d"] {
+        s.ecrire(
+            "p/env.toml",
+            &format!("nom = \"env\"\ngauche = \"g\"\ndroite = '{droite}'\nmode = \"sauvegarde\"\n"),
+        );
+        for outil in ["syncrust_plan", "syncrust_executer"] {
+            let m = s.refus(outil, json!({"profil":"p/env.toml","simulation":false}));
+            assert!(
+                m.contains("variables d'environnement interdites dans un profil MCP"),
+                "{outil} : {m}"
+            );
+            assert!(!m.contains("valeur-secrete"), "{m}");
+        }
+    }
+    // Un argument de programme dépendant de l'environnement est refusé aussi.
+    let mut s2 = Serveur::demarrer(
+        t.path(),
+        &["--autoriser-programmes"],
+        &[("SYNCRUST_TEST_SECRET_I3", "valeur-secrete")],
+        None,
+    );
+    s2.ecrire(
+        "p/arg.toml",
+        "nom = \"arg\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\n[programme_avant]\ncommande = \"x\"\narguments = [\"%SYNCRUST_TEST_SECRET_I3%\"]\n",
+    );
+    let m = s2.refus("syncrust_executer", json!({"profil":"p/arg.toml"}));
+    assert!(m.contains("variables d'environnement interdites"), "{m}");
+    assert!(!t.path().join("d").exists());
+    // Sans dépendance à l'environnement : accepté, journal sans fuite.
+    s.ecrire(
+        "p/ok.toml",
+        "nom = \"ok\"\ngauche = \"g\"\ndroite = \"d_%PROFILENAME%\"\nmode = \"sauvegarde\"\n",
+    );
+    let r = s.ok(
+        "syncrust_executer",
+        json!({"profil":"p/ok.toml","simulation":false}),
+    );
+    assert!(!r.to_string().contains("valeur-secrete"));
+    assert!(t.path().join("d_ok/a.txt").exists());
+}
