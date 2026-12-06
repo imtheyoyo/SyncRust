@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use syncrust_core::reseau::racine_unc;
 use syncrust_core::{
-    calculer_plan, code_retour, developper, developper_verifie, lancer_avec_options, scanner,
-    Action, Attributs, Contexte, Etat, Filtre, Mode, ModeVss, OptionsLancement, Profil, TypeFiltre,
+    calculer_plan, code_retour, developper, developper_verifie, lancer_avec_options, scanner_avec,
+    Action, Attributs, Contexte, Etat, Filtre, Liens, Mode, ModeVss, NatureLien, OptionsLancement,
+    OptionsScan, Profil, TraitementLien, TypeFiltre,
 };
 
 use crate::{outils_ntfs, outils_secrets, outils_verrous, outils_zip};
@@ -141,7 +142,7 @@ pub fn liste() -> Value {
           json!(["chemin","contenu"])),
         o("syncrust_supprimer", "Supprime un fichier ou dossier (récursif) dans la racine de test. Un lien (symbolique ou jonction) est supprimé seul : sa cible n'est jamais touchée.",
           json!({"chemin":{"type":"string"}}), json!(["chemin"])),
-        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime).",
+        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis.",
           json!({"dossier":{"type":"string"}}), json!(["dossier"])),
         o("syncrust_creer_profil", "Crée un profil TOML.",
           json!({"profil":{"type":"string"},"gauche":{"type":"string"},"droite":{"type":"string"},
@@ -185,14 +186,46 @@ pub fn liste() -> Value {
 }
 
 fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
-    // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé.
+    // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé. Les
+    // liens sont listés comme éléments non parcourus (jamais suivis).
     let regles = Attributs {
         ignorer_temporaires: false,
         ..Attributs::default()
     };
-    let m = scanner(dossier, &Filtre::aucun(), &regles).map_err(|e| e.to_string())?;
+    let liens = Liens {
+        fichiers: TraitementLien::CopierLien,
+        dossiers: TraitementLien::CopierLien,
+        ..Liens::default()
+    };
+    let filtre = Filtre::aucun();
+    let m = scanner_avec(
+        dossier,
+        &OptionsScan {
+            filtre: &filtre,
+            attributs: &regles,
+            liens: &liens,
+            securite: None,
+            versionne: false,
+            confinement: None,
+            cote_destination: false,
+        },
+    )
+    .map_err(|e| e.to_string())?
+    .entrees;
     Ok(m.values()
-        .map(|e| json!({"chemin":e.chemin_relatif,"dossier":e.est_dossier,"taille":e.taille,"mtime":e.mtime}))
+        .map(|e| {
+            let lien = e.lien.as_ref().map(|l| {
+                let nature = match l.nature {
+                    NatureLien::SymboliqueFichier => "symbolique_fichier",
+                    NatureLien::SymboliqueDossier => "symbolique_dossier",
+                    NatureLien::Jonction => "jonction",
+                };
+                json!({"nature":nature,"cible":l.cible})
+            });
+            json!({"chemin":e.chemin_relatif,"dossier":e.est_dossier,"taille":e.taille,"mtime":e.mtime,
+                   "lien":lien,"attributs":e.attributs,
+                   "attributs_noms":crate::outils_ntfs::noms_attributs(e.attributs | u32::from(e.lecture_seule))})
+        })
         .collect())
 }
 
@@ -531,7 +564,8 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
             let avertissements: Vec<&String> =
                 avert_scan.iter().chain(&plan.avertissements).collect();
             Ok(
-                json!({"mode":p.mode.nom(),"base_presente":base_presente,"actions":actions,"avertissements":avertissements}),
+                json!({"mode":p.mode.nom(),"base_presente":base_presente,"actions":actions,"avertissements":avertissements,
+                       "liens_physiques":plan.groupes_liens_physiques}),
             )
         }
         "syncrust_executer" => {
