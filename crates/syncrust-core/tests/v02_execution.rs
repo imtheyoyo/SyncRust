@@ -530,7 +530,8 @@ fn prog_marqueur(marqueur: &Path) -> Programme {
         "cmd",
         vec![
             "/C".to_string(),
-            format!("echo %SYNCRUST_RUNRESULT% %SYNCRUST_PROFILEFAILED%> {m}"),
+            // Espace avant `>` : sinon cmd lit « 1> » comme une redirection.
+            format!("echo %SYNCRUST_RUNRESULT% %SYNCRUST_PROFILEFAILED% > {m}"),
         ],
     );
     #[cfg(not(windows))]
@@ -652,7 +653,7 @@ fn programmes_non_executes_en_simulation_par_defaut() {
     p.programme_apres.as_mut().unwrap().executer_en_simulation = true;
     let r = b.lancer(&p, true);
     assert_eq!(code_retour(&r), 3);
-    let contenu = fs::read_to_string(&marqueur).unwrap();
+    let contenu = String::from_utf8_lossy(&fs::read(&marqueur).unwrap()).into_owned();
     assert!(contenu.contains("Abandon"), "{contenu}");
     assert!(contenu.contains('1'), "{contenu}");
 }
@@ -669,9 +670,9 @@ fn apres_selon_quand() {
     p.programme_apres = Some(prog_marqueur(&m_succes));
     let r = b.lancer(&p, false);
     assert_eq!(code_retour(&r), 0);
-    let contenu = fs::read_to_string(&m_succes).unwrap();
+    let contenu = String::from_utf8_lossy(&fs::read(&m_succes).unwrap()).into_owned();
     assert!(
-        contenu.contains("Succès") && contenu.contains('0'),
+        contenu.contains("Succ") && contenu.contains('0'),
         "{contenu}"
     );
 
@@ -693,7 +694,7 @@ fn apres_selon_quand() {
     p.programme_apres = Some(apres);
     let r = b.lancer(&p, false);
     assert_eq!(code_retour(&r), 3);
-    let contenu = fs::read_to_string(&m_echec).unwrap();
+    let contenu = String::from_utf8_lossy(&fs::read(&m_echec).unwrap()).into_owned();
     assert!(
         contenu.contains("Abandon") && contenu.contains('1'),
         "{contenu}"
