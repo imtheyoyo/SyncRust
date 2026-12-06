@@ -479,3 +479,76 @@ fn profil_dependant_de_l_environnement_refuse() {
     assert!(!r.to_string().contains("valeur-secrete"));
     assert!(t.path().join("d_ok/a.txt").exists());
 }
+
+/// 3e relecture : les filtres (inclusions, exclusions, exclusions de versions)
+/// ne développent jamais l'environnement du serveur, et un motif invalide ne
+/// reprend pas la valeur développée dans l'erreur ni dans le journal.
+#[test]
+fn filtres_dependant_de_l_environnement_refuses_sans_fuite() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = Serveur::demarrer(
+        t.path(),
+        &[],
+        &[("SYNCRUST_TEST_SECRET_F1", "hunter2-SECRET")],
+        None,
+    );
+    s.ecrire("g/a.txt", "a");
+    let champs = [
+        "type_filtre = \"regex\"\nexclusions = [\"%SYNCRUST_TEST_SECRET_F1%(\"]",
+        "type_filtre = \"regex\"\ninclusions = [\"%SYNCRUST_TEST_SECRET_F1%(\"]",
+        "exclusions = [\"x_%SYNCRUST_TEST_SECRET_F1%\"]",
+        "[versions]\nexclusions = [\"x_%SYNCRUST_TEST_SECRET_F1%\"]",
+    ];
+    for champ in champs {
+        s.ecrire(
+            "p/f.toml",
+            &format!(
+                "nom = \"f\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\n{champ}\n"
+            ),
+        );
+        for outil in ["syncrust_plan", "syncrust_executer", "syncrust_etat"] {
+            let m = s.refus(outil, json!({"profil":"p/f.toml","simulation":false}));
+            assert!(
+                m.contains("variables d'environnement interdites dans un profil MCP"),
+                "{outil} ({champ}) : {m}"
+            );
+            assert!(!m.contains("hunter2"), "{outil} : {m}");
+        }
+    }
+    // Rien n'a été exécuté, aucun journal n'a pu citer la valeur.
+    assert!(!t.path().join("d").exists());
+    assert!(!t.path().join("p/journaux").exists());
+
+    // Un motif invalide sans environnement : message sans le motif, journal compris.
+    s.ecrire(
+        "p/inv.toml",
+        "nom = \"inv\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\ntype_filtre = \"regex\"\nexclusions = [\"%MOTIF%(\"]\n[variables]\nMOTIF = \"valeur-du-profil\"\n",
+    );
+    for outil in ["syncrust_plan", "syncrust_executer"] {
+        let m = s.refus(outil, json!({"profil":"p/inv.toml","simulation":false}));
+        assert!(m.contains("exclusion n°1"), "{outil} : {m}");
+        assert!(!m.contains("valeur-du-profil"), "{outil} : {m}");
+    }
+    let journaux = t.path().join("p/journaux");
+    for e in std::fs::read_dir(&journaux).unwrap() {
+        let j = std::fs::read_to_string(e.unwrap().path()).unwrap();
+        assert!(
+            j.contains("exclusion n°1") && !j.contains("valeur-du-profil"),
+            "{j}"
+        );
+        assert!(!j.contains("hunter2"), "{j}");
+    }
+
+    // Filtre sans dépendance à l'environnement : accepté, valeurs figées.
+    s.ecrire("g/b.tmp", "b");
+    s.ecrire(
+        "p/ok.toml",
+        "nom = \"ok\"\ngauche = \"g\"\ndroite = \"d\"\nmode = \"sauvegarde\"\nexclusions = [\"*.%EXT%\"]\n[variables]\nEXT = \"tmp\"\n",
+    );
+    s.ok(
+        "syncrust_executer",
+        json!({"profil":"p/ok.toml","simulation":false}),
+    );
+    assert!(t.path().join("d/a.txt").exists());
+    assert!(!t.path().join("d/b.tmp").exists());
+}

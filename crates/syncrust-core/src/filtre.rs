@@ -8,8 +8,12 @@
 //! composant du chemin), fichier ou dossier.
 //!
 //! Une entrée DOS est découpée en motifs sur `/`. Un motif d'EXCLUSION composé
-//! uniquement de `*` et de `?` (ex. `**` issu de `**/node_modules`) exclurait
-//! tout : il est refusé à la construction du filtre.
+//! uniquement de `*`, `?` et `\` (ex. `**` issu de `**/node_modules`, ou `\*`,
+//! `*\*`) exclurait tout ou presque : il est refusé à la construction du filtre.
+//!
+//! Les messages d'erreur ne reproduisent jamais un motif développé (il peut
+//! contenir la valeur d'une variable d'environnement) : ils donnent la position
+//! de l'entrée (« exclusion n°2 »).
 
 use crate::erreur::{Erreur, Result};
 use crate::profil::{Profil, TypeFiltre};
@@ -109,23 +113,42 @@ impl Motif {
     }
 }
 
+/// Un morceau d'exclusion DOS qui exclurait tout ou presque : uniquement `*`, `?` et `\`.
+fn exclut_tout(morceau: &str) -> bool {
+    morceau.chars().all(|c| matches!(c, '*' | '?' | '\\'))
+}
+
+/// Raison d'une erreur de `regex`, sans le motif : `regex::Error::Syntax`
+/// reproduit le motif en entier, la raison est sa dernière ligne.
+fn raison_regex(e: &regex::Error) -> String {
+    let texte = e.to_string();
+    let derniere = texte.lines().next_back().unwrap_or("");
+    derniere
+        .strip_prefix("error: ")
+        .unwrap_or("motif refusé")
+        .to_string()
+}
+
 fn compiler_liste(
     type_filtre: TypeFiltre,
     entrees: &[String],
     exclusion: bool,
 ) -> Result<Vec<Motif>> {
     let mut motifs = Vec::new();
-    for entree in entrees {
+    let genre = if exclusion { "exclusion" } else { "inclusion" };
+    for (i, entree) in entrees.iter().enumerate() {
+        let position = i + 1;
         match type_filtre {
             // Une entrée DOS peut contenir plusieurs motifs séparés par `/`.
             TypeFiltre::Dos => {
                 for m in entree.split('/').filter(|m| !m.is_empty()) {
-                    // Un morceau d'exclusion fait uniquement de `*` et de `?`
+                    // Un morceau d'exclusion fait uniquement de `*`, `?` et `\`
                     // exclurait tout (ex. `**/node_modules` ancien style v0.1
-                    // devient `**` + `node_modules`) : erreur claire.
-                    if exclusion && m.chars().all(|c| c == '*' || c == '?') {
+                    // devient `**` + `node_modules`) : erreur claire. Le morceau
+                    // ne contient que ces caractères : il peut être cité.
+                    if exclusion && exclut_tout(m) {
                         return Err(Erreur::Motif(format!(
-                            "motif d'exclusion qui exclut tout : « {m} » dans « {entree} » \
+                            "{genre} n°{position} : motif d'exclusion qui exclut tout : « {m} » \
                              (`/` sépare les motifs ; écrire un chemin avec `\\`, ex. \\Projets\\tmp\\)"
                         )));
                     }
@@ -143,12 +166,44 @@ fn compiler_liste(
                 let r = RegexBuilder::new(entree)
                     .case_insensitive(true)
                     .build()
-                    .map_err(|e| Erreur::Motif(format!("« {entree} » : {e}")))?;
+                    .map_err(|e| {
+                        Erreur::Motif(format!(
+                            "{genre} n°{position} : expression régulière invalide ({})",
+                            raison_regex(&e)
+                        ))
+                    })?;
                 motifs.push(Motif::Regex(r));
             }
         }
     }
     Ok(motifs)
+}
+
+/// Avertissements « motif contenant `/` » pour un profil dont les variables
+/// sont développées : une entrée DOS est découpée en motifs sur `/`, ce qui
+/// surprend pour un chemin écrit à la manière v0.1 (`docs/old`). Une ligne par
+/// entrée concernée (inclusions, exclusions, exclusions de versions) ; aucun
+/// avertissement pour un filtre à expressions régulières.
+pub fn avertissements_barre_oblique(profil: &Profil) -> Vec<String> {
+    let dos = |liste: &[String]| -> Vec<String> {
+        liste
+            .iter()
+            .filter(|e| e.contains('/'))
+            .map(|e| {
+                format!(
+                    "motif « {e} » contenant « / » : interprété comme plusieurs motifs ; \
+                     un chemin s'écrit avec « \\ »"
+                )
+            })
+            .collect()
+    };
+    let mut v = Vec::new();
+    if profil.type_filtre == TypeFiltre::Dos {
+        v.extend(dos(&profil.inclusions));
+        v.extend(dos(&profil.exclusions));
+    }
+    v.extend(dos(&profil.versions.exclusions));
+    v
 }
 
 /// Filtre d'inclusion et d'exclusion appliqué pendant le scan.
@@ -285,9 +340,12 @@ mod tests {
 
     #[test]
     fn dos_tous_les_dossiers() {
-        assert!(excl("*\\", "Sous", true));
-        assert!(excl("*\\", "a/b", true));
-        assert!(!excl("*\\", "a.txt", false));
+        // Une exclusion `*\` écarterait tous les dossiers : refusée ; en
+        // inclusion, `*\` ne retient que les dossiers.
+        let f = dos(&["*\\"], &[]);
+        assert!(f.retenir("Sous", true));
+        assert!(f.retenir("a/b", true));
+        assert!(!f.retenir("a.txt", false));
     }
 
     #[test]
@@ -360,7 +418,7 @@ mod tests {
     fn dos_retour_arriere_sur_les_etoiles() {
         assert!(excl("*a*b*c", "xxaxxbxxc", false));
         assert!(!excl("*a*b*c", "xxaxxbxx", false));
-        assert!(excl("**\\*", "a/b", false));
+        assert!(excl("**\\*.x", "a/b.x", false));
     }
 
     #[test]
@@ -435,9 +493,79 @@ mod tests {
         let e = Filtre::nouveau(TypeFiltre::Regex, &[], &["(abc".to_string()]).unwrap_err();
         let m = e.to_string();
         assert!(
-            m.contains("Motif de filtre invalide") && m.contains("(abc"),
+            m.contains("Motif de filtre invalide") && m.contains("exclusion n°1"),
             "{m}"
         );
+        // Jamais le motif (il peut être la valeur d'une variable d'environnement).
+        assert!(!m.contains("abc"), "{m}");
+    }
+
+    #[test]
+    fn regex_invalide_ne_cite_pas_le_motif() {
+        let motif = "hunter2-SECRET(".to_string();
+        for (inc, exc) in [(vec![motif.clone()], vec![]), (vec![], vec![motif.clone()])] {
+            let m = Filtre::nouveau(TypeFiltre::Regex, &inc, &exc)
+                .unwrap_err()
+                .to_string();
+            assert!(!m.contains("hunter2") && !m.contains("SECRET"), "{m}");
+            assert!(m.contains("n°1"), "{m}");
+        }
+        // Position de l'entrée fautive : la deuxième.
+        let m = Filtre::nouveau(TypeFiltre::Regex, &[], &["ok".to_string(), motif.clone()])
+            .unwrap_err()
+            .to_string();
+        assert!(m.contains("exclusion n°2") && !m.contains("hunter2"), "{m}");
+    }
+
+    #[test]
+    fn exclusion_qui_exclut_tout_ne_cite_que_le_morceau_fautif() {
+        let m = Filtre::nouveau(TypeFiltre::Dos, &[], &["hunter2-SECRET/**".to_string()])
+            .unwrap_err()
+            .to_string();
+        assert!(m.contains("« ** »") && m.contains("exclusion n°1"), "{m}");
+        assert!(!m.contains("hunter2"), "{m}");
+    }
+
+    #[test]
+    fn exclusion_faite_de_etoiles_points_d_interrogation_et_barres_refusee() {
+        // Contournements du garde-fou : `\*`, `*\*`, `\**` excluent aussi tout.
+        for motif in ["\\*", "*\\*", "\\**", "*\\", "\\?", "\\", "?\\*\\", "a/\\*"] {
+            let e = Filtre::nouveau(TypeFiltre::Dos, &[], &[motif.to_string()]);
+            assert!(e.is_err(), "{motif} aurait dû être refusé");
+        }
+        // Un motif qui garde un caractère ordinaire reste permis, et les inclusions aussi.
+        for motif in ["\\*.tmp", "*\\a", "\\temp\\*", "*.x"] {
+            assert!(
+                Filtre::nouveau(TypeFiltre::Dos, &[], &[motif.to_string()]).is_ok(),
+                "{motif}"
+            );
+        }
+        assert!(Filtre::nouveau(TypeFiltre::Dos, &["\\*".to_string()], &[]).is_ok());
+    }
+
+    #[test]
+    fn avertissement_pour_chaque_entree_dos_avec_barre_oblique() {
+        let mut p = Profil::nouveau(
+            "p",
+            std::path::PathBuf::from("g"),
+            std::path::PathBuf::from("d"),
+            crate::profil::Mode::Sauvegarde,
+        );
+        p.inclusions = vec!["*.txt".into(), "a/b".into()];
+        p.exclusions = vec!["docs/old".into(), "\\x\\".into(), "build/*.o".into()];
+        p.versions.exclusions = vec!["v/w".into()];
+        let a = avertissements_barre_oblique(&p);
+        assert_eq!(a.len(), 4, "{a:?}");
+        assert!(a.iter().any(|l| l.contains("« docs/old »")), "{a:?}");
+        assert!(
+            a.iter()
+                .all(|l| l.contains("interprété comme plusieurs motifs")),
+            "{a:?}"
+        );
+        // Aucun avertissement pour des expressions régulières.
+        p.type_filtre = TypeFiltre::Regex;
+        p.versions.exclusions.clear();
+        assert!(avertissements_barre_oblique(&p).is_empty());
     }
 
     #[test]

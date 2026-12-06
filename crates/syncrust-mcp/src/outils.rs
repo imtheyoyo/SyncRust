@@ -168,9 +168,11 @@ fn developper_sans_fuite(texte: &str, avec: &Contexte, sans: &Contexte) -> Resul
 
 /// Confine un profil à la racine : refuse les programmes (sans
 /// `--autoriser-programmes`), refuse toute dépendance à l'environnement du
-/// serveur, et remplace `gauche`, `droite` et `dossier_etat` par leur chemin
+/// serveur (chemins, programmes, inclusions, exclusions et exclusions de
+/// versions), et remplace `gauche`, `droite` et `dossier_etat` par leur chemin
 /// développé, absolu et résolu, qui doit rester dans la racine. Ces chemins sont
 /// FIGÉS (aucun `%` restant) : le moteur ne peut plus les développer autrement.
+/// Les filtres sont figés eux aussi (valeurs développées, sans environnement).
 /// Les dossiers de versions (sous gauche et droite) et le dossier des journaux
 /// (à côté du profil) en dépendent : ils restent donc dans la racine.
 fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
@@ -205,8 +207,23 @@ fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
             developper_sans_fuite(arg, &ctx, &ctx_sans)?;
         }
     }
+    // Filtres : développés ici (même vérification) puis figés, comme les chemins.
+    // Le moteur les développerait sinon avec l'environnement complet, et un
+    // motif invalide en citerait la valeur.
+    let figer = |liste: &[String]| -> Result<Vec<String>, String> {
+        liste
+            .iter()
+            .map(|t| developper_sans_fuite(t, &ctx, &ctx_sans))
+            .collect()
+    };
+    let inclusions = figer(&p.inclusions)?;
+    let exclusions = figer(&p.exclusions)?;
+    let exclusions_versions = figer(&p.versions.exclusions)?;
     p.gauche = resoudre_champ(racine, "gauche", Path::new(&gauche))?;
     p.droite = resoudre_champ(racine, "droite", Path::new(&droite))?;
+    p.inclusions = inclusions;
+    p.exclusions = exclusions;
+    p.versions.exclusions = exclusions_versions;
     Ok(())
 }
 
