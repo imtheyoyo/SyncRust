@@ -1,5 +1,19 @@
 # Journal des modifications
 
+## 0.3.0 (en cours)
+
+Lot 0 : socle commun (types partagés, points d'accroche, corrections mineures). Aucune fonction nouvelle n'est active avec un profil v0.2 : il se lit, se réécrit et se comporte à l'identique.
+
+- Profil : nouvelles sections `elevation`, `[securite]`, `[liens]`, `[verrous]`, `[reseau]`, `[secrets]`, `[compression]`, toutes avec une valeur par défaut qui reproduit la v0.2 ; `Profil::verifier_coherence()` refuse les combinaisons contradictoires avant tout effet.
+- Moteur : `lancer_avec_options` (options de lancement, `Session` avec instantanés, connexions réseau et capacités de sécurité) ; points d'accroche pour la sécurité NTFS, les liens, les fichiers verrouillés, les instantanés VSS, le réseau et la compression, appelant des modules documentés à signatures figées (`securite`, `liens`, `verrous`, `vss`, `reseau`, `volumes`, `secrets`, `emplacement`, `compression`, `elevation`).
+- Windows : modules `win` (chemins longs) et `privileges` (jeton, privilèges), qui portent l'appel de l'API Windows (`unsafe` réservé à l'API Windows, avec `// SAFETY:` imposé par `#![deny(clippy::undocumented_unsafe_blocks)]`).
+- Secrets : types `Secret` (affichage masqué, effacement, non sérialisable) et `Coffre` (`Coffre::en_memoire` pour les tests) ; le coffre chiffré arrive avec le lot C.
+- Rapport : nouvelles actions et champs partagés (liens, groupes de liens physiques, origine de lecture) ; la date posée sur une destination est celle du contenu réellement lu.
+- MCP : options `--autoriser-vss` et `--racine-reseau \\hote\partage` (désactivées par défaut) ; confinement des nouveaux champs ; `syncrust_supprimer` ne suit plus un lien en dernier composant (le lien est supprimé seul).
+- CLI : sous-commande de secrets et relance élevée (socles).
+- Corrections : arguments de programmes passés à `cmd.exe` avec `raw_arg` ; nom de journal unique (plus d'écrasement entre deux exécutions de la même seconde) ; un dossier conservé parce qu'il contient des éléments exclus ne répète plus l'avertissement de suppression.
+- Dépendances déclarées pour les lots A à D : `zip`, `aes-gcm`, `argon2`, `getrandom`, `zeroize`, `rpassword`, `windows-sys`, `windows`, `windows-link`. Version minimale de Rust : 1.88 (résolveur 3, tâche d'intégration continue dédiée).
+
 ## 0.2.0 (06/12/2026)
 - Filtres DOS (jokers, un motif sans `\` vaut aussi pour le nom seul) et expressions régulières ; inclusions/exclusions ; taille min/max ; une exclusion qui exclurait tout est refusée.
 - Variables `%NOM%` : environnement, variables du profil, dates, heure, `%PROFILENAME%`, `%THISPATH%`, compteur `%AUTOINC%`.

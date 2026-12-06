@@ -1,19 +1,33 @@
 # Architecture de SyncRust
 
-## Enchaînement d'une exécution (`moteur::lancer_avec`)
+## Enchaînement d'une exécution (`moteur::lancer_avec_options`)
+
+`lancer` et `lancer_avec` appellent `lancer_avec_options` avec les options par défaut (instantanés autorisés, aucun coffre, aucun confinement). Aux valeurs par défaut du profil, l'enchaînement est celui de la v0.2 : chaque point d'accroche v0.3 ne fait rien.
 
 ```
 profil TOML
-  │ 1. développement des variables (gauche, droite, filtres)      variables.rs
-  │ 2. programme « avant »                                        programmes.rs
-  │ 3. scan gauche et droite, filtrés pendant le parcours         scan.rs + filtre.rs
-  │ 4. plan d'actions (décisions, état de base en synchro)       plan.rs + comparaison.rs
-  │ 5. garde-fous (abandon avant toute écriture)                  garde.rs
-  │ 6. exécution (copie sûre, vérification, versions)             executer.rs + versions.rs
-  │ 7. état de base (synchro), compteur %AUTOINC%                 etat.rs, variables.rs
-  │ 8. programme « après »                                        programmes.rs
-  ▼ 9. journal, rapport, code de retour (0, 1, 2, 3)              journal.rs
+  │  1. journal « Début »
+  │  2. développement des variables, puis Profil::verifier_coherence()       variables.rs, profil.rs
+  │     et autorisations du contexte (VSS), élévation exigée                 elevation.rs
+  │  3. programme « avant »                                                  programmes.rs
+  │  4. connexions réseau (avant tout accès aux dossiers)                    reseau.rs  → Session
+  │  5. contrôles des dossiers (existence, distincts), création de la droite
+  │  6. destination non disque (archive ZIP) ouverte                         compression/, emplacement.rs
+  │  7. instantanés VSS (mode « toujours », jamais en simulation)            vss.rs     → racines de lecture
+  │  8. sécurité NTFS : privilèges, système de fichiers capable d'ACL        securite.rs, privileges.rs
+  │  9. scan gauche (racine de lecture) et droite (disque ou archive),       scan.rs + filtre.rs
+  │     filtrés pendant le parcours, puis combiner_scans
+  │ 10. plan d'actions (décisions, état de base en synchro)                  plan.rs + comparaison.rs
+  │ 11. garde-fous (abandon avant toute écriture)                            garde.rs
+  │ 12. exécution : disque (executer_session) OU archive                     executer.rs, versions.rs, liens.rs, verrous.rs
+  │     (executer_vers_emplacement)
+  │ 13. état de base (synchro), compteur %AUTOINC%                           etat.rs, variables.rs
+  │ 14. libération des instantanés (AVANT le programme « après »)            session.rs
+  │ 15. programme « après » ; déconnexion réseau (Drop de la Session)        programmes.rs, reseau.rs
+  ▼ 16. journal sous un nom unique, rapport, code de retour (0, 1, 2, 3)     journal.rs
 ```
+
+Dans l'état actuel du socle (lot 0), les étapes 4, 7, 8 et les accroches de `executer_session` appellent des fonctions dont le corps est un module documenté à compléter dans les lots A à D (voir « Modules v0.3 »). Les signatures sont figées.
 
 Règles invariantes :
 - Aucune écriture disque avant l'étape 6 ; en simulation, aucune écriture du tout (seul le journal est écrit), à DEUX exceptions voulues et explicites dans le profil : un programme « avant » ou « après » dont `executer_en_simulation` est vrai (il s'exécute, donc peut écrire), et le compteur `%AUTOINC%` si `autoinc.incrementer_en_simulation` est vrai (le fichier `.autoinc` est mis à jour).
@@ -24,6 +38,9 @@ Règles invariantes :
 - Le scan ignore toujours les dossiers de versions `$SRV$` et les fichiers `*.syncrust.tmp`.
 - Le journal est écrit même quand l'exécution échoue avant le scan (développement des variables refusé, motif invalide, dossier absent) : la dernière ligne est « Fin (échec) ».
 - Les règles d'attributs (temporaires, système, dossiers cachés ou système) sont jugées côté par côté pendant le parcours, mais le scan remonte la liste des éléments écartés (`ResultatScan::ecartes_attributs`) et `retirer_ecartes_par_attributs` les retire des DEUX cartes (comme `filtrer_tailles`), un dossier écarté entraînant tout son contenu : un fichier qui prend l'attribut d'un seul côté n'est donc pas vu comme supprimé (sa copie de l'autre côté n'est pas supprimée en synchro).
+- Aucune écriture à la racine d'un côté lue dans un instantané : la lecture se fait dans l'instantané (`Session::racine_lecture_gauche` / `racine_lecture_droite`), l'écriture toujours dans le dossier réel du profil.
+- Le nom du journal est unique : horodatage du début de l'exécution, suffixe ` (n)` en cas de collision ; un journal existant n'est jamais écrasé (`Journal::ecrire_fichier_unique`).
+- Un dossier qui contient des éléments écartés (filtre, attributs, taille) n'est pas supprimé comme « orphelin vide » : il est conservé sans erreur ni avertissement répété (`Entree::contient_ecartes`).
 - Aucun `println!` dans `syncrust-core` : tout passe par `Journal` et `Rapport`.
 
 ## Crates
@@ -31,8 +48,8 @@ Règles invariantes :
 | Crate | Rôle |
 |---|---|
 | `syncrust-core` | moteur, sans interface |
-| `syncrust-cli` | binaire `syncrust` (`run`, `plan`, `init`) ; `plan` utilise `developper_profil_verifie` comme le lancement réel (erreur claire si le développement est trop profond) |
-| `syncrust-mcp` | serveur MCP de test, confiné à `--racine` ; profils avec programmes refusés sauf `--autoriser-programmes` ; `gauche`, `droite` et `dossier_etat` sont développés puis FIGÉS (chemins résolus, aucun `%` restant) ; `inclusions`, `exclusions` et `versions.exclusions` sont développées puis figées elles aussi (valeurs développées sans environnement) ; un profil dont un chemin, un filtre ou un argument de programme se développe différemment avec et sans environnement est refusé (« variables d'environnement interdites dans un profil MCP ») |
+| `syncrust-cli` | binaire `syncrust` (`run`, `plan`, `init`, relance élevée, commande de secrets) ; `plan` utilise `developper_profil_verifie` comme le lancement réel (erreur claire si le développement est trop profond) |
+| `syncrust-mcp` | serveur MCP de test, confiné à `--racine` ; profils avec programmes refusés sauf `--autoriser-programmes` ; instantanés VSS refusés sauf `--autoriser-vss` ; chemins réseau refusés sauf préfixe `--racine-reseau \\hote\partage` (contrôle lexical) ; liens : le dernier composant n'est pas suivi par `syncrust_supprimer`, cibles confinées à la racine ; coffre toujours sous `<racine>` ; `nom_archive` développé, figé, nom simple ; `gauche`, `droite` et `dossier_etat` sont développés puis FIGÉS (chemins résolus, aucun `%` restant) ; `inclusions`, `exclusions` et `versions.exclusions` sont développées puis figées elles aussi (valeurs développées sans environnement) ; un profil dont un chemin, un filtre ou un argument de programme se développe différemment avec et sans environnement est refusé (« variables d'environnement interdites dans un profil MCP ») |
 
 ## Profil v0.2 (`profil.rs`)
 
@@ -88,6 +105,72 @@ Sauvegarde et miroir : `deux_cotes` (défaut `gauche_ecrase`), `seulement_gauche
 ### Variables (`variables.rs`)
 `%NOM%` développé dans `gauche`, `droite`, filtres et arguments des programmes. Ordre : variables d'environnement, variables du profil, variables internes. Une variable inconnue est laissée telle quelle. Le développement est borné (profondeur 10, 32 768 caractères de travail) : à la limite, le texte concerné est SUPPRIMÉ (jamais laissé avec un `%X%` encore développable) et la troncature est signalée. `developper_verifie` / `developper_profil_verifie` renvoient alors l'erreur « développement des variables trop profond ou trop long » ; le moteur n'utilise que ces versions (gauche, droite, dossier_etat, filtres, programmes). `Contexte::sans_environnement` désactive les variables d'environnement, `THISPATH` et `THISDRIVE` (utilisé par le serveur MCP). Le compteur `%AUTOINC%` est lu et écrit dans `<dossier_etat développé>/<nom>.autoinc` (`dossier_etat` développé SANS `%AUTOINC%`, donc le même dossier que l'état de base). Le contexte est créé une seule fois par exécution (même instant pour le programme « avant » et pour les chemins). Internes : calendaires (`DAY`, `MONTH`, `YEAR`, `YEAR2`, `DAYOFWEEK`, `DAYOFWEEKNAME`, `MONTHNAME`, `DAYOFYEAR`, `WEEKOF`, suffixes `_P`/`_N`), heure (`HOUR`, `MINUTE`, `SECOND`), `PROFILENAME`, `THISPATH`, `THISDRIVE`, `AUTOINC`. Noms de jours et de mois en anglais sur 3 lettres.
 
+## Invariants v0.3
+
+Ils s'appliquent dès que l'option correspondante est activée ; aux valeurs par défaut, rien ne change.
+
+**Instantanés VSS**
+- Contexte non persistant, sans writers, libéré automatiquement : si le processus meurt, Windows supprime l'instantané. Jamais d'instantané orphelin.
+- Aucun instantané en simulation ni pour `plan`. On lit dans un instantané, on n'y écrit jamais. Libération avant le programme « après ».
+- Règle critique : la date posée sur la destination est celle du contenu réellement lu (instantané), lue AVANT la copie (`ContenuCopie.mtime`).
+- Chemin réseau ou volume non pris en charge : un avertissement, puis lecture directe.
+- La lecture de sauvegarde (`SeBackupPrivilege`) ne contourne pas un verrou de partage ; elle ne règle que l'accès refusé.
+
+**Liens**
+- La règle v0.2 est maintenue : jamais d'écriture ni de suppression À TRAVERS un lien.
+- Remplacer ou supprimer un lien n'agit que sur le lien (`remove_file` ou `remove_dir`), jamais sur sa cible, jamais `remove_dir_all`.
+- `suivre` n'est permis que du côté lu et refusé en synchro. Un lien d'un côté face à un élément réel de l'autre donne un conflit.
+- Anti-récursion : cible sous la racine, cible contenant la racine ou chevauchant un lien déjà suivi ignorée avec avertissement ; profondeur limitée à 64 liens suivis. Les liens ne sont jamais mis en version.
+- Un lien physique n'est créé que vers un fichier de la destination déjà copié ou à jour, par `<nom>.syncrust.tmp` puis renommage.
+
+**Sécurité NTFS**
+- Appliquée au temporaire AVANT le renommage : le fichier final n'est jamais visible avec de mauvais droits. Échec de la DACL : destination inchangée, erreur.
+- Système de fichiers sans ACL persistantes, ou premier `ERROR_NOT_SUPPORTED` : un seul avertissement, copie d'ACL désactivée pour la suite. Propriétaire, groupe ou SACL sans privilège : déclassement avec un avertissement, puis DACL seule.
+- Jamais d'ACL modifiée sur les racines, ni sur la source en sauvegarde et miroir.
+
+**Archives ZIP**
+- Une archive existante n'est jamais modifiée sur place : reconstruction dans `<nom>.zip.syncrust.tmp`, relecture et vérification, renommage atomique. Erreur ou abandon : temporaire supprimé, ancienne archive intacte.
+- Marqueur SyncRust dans le commentaire d'archive : une archive sans marqueur n'est jamais remplacée ni supprimée. En mode `par_fichier`, les fichiers étrangers de la destination sont ignorés avec avertissement, jamais supprimés.
+- Les noms d'entrée invalides lus dans une archive (`..`, chemin absolu, lecteur) ne sont jamais interprétés.
+
+**Réseau et secrets**
+- Connexion temporaire (`CONNECT_TEMPORARY`), jamais `CONNECT_UPDATE_PROFILE` ; on ne déconnecte que ce qu'on a créé. Un échec de connexion arrête l'exécution avant le scan (journal écrit).
+- Le mot de passe n'apparaît jamais dans le journal, le rapport, les messages d'erreur ni la sortie MCP. `Secret` : `Debug` masqué, effacement à la libération (`zeroize`), pas de `Serialize`. `SYNCRUST_MOT_DE_PASSE` est retirée de l'environnement des programmes « avant » et « après ».
+- Le profil ne contient jamais un mot de passe, seulement le NOM d'une entrée du coffre.
+
+**Élévation**
+- Relance élevée seulement par la CLI, dans une console interactive. Jamais depuis le serveur MCP ni une exécution non interactive : échec clair. Le programme « avant » ne s'exécute pas si l'élévation est refusée.
+
+## Profil v0.3 (`profil.rs`)
+
+Tous les champs v0.3 ont une valeur par défaut qui reproduit le comportement v0.2, et ne sont pas réécrits à l'enregistrement quand ils valent leur défaut : un profil v0.2 se lit et se réécrit à l'identique. `Profil::verifier_coherence()` refuse les combinaisons contradictoires avant tout effet (appelée par le moteur après le développement des variables).
+
+| Champ | Défaut | Rôle |
+|---|---|---|
+| `elevation` | `indifferent` | `indifferent`, `toujours`, `jamais` |
+| `[securite]` | `copier = false` | copie propriétaire, groupe, DACL (SACL en option), comparaison de sécurité |
+| `[liens]` | `ignorer` (fichiers et dossiers) | `ignorer`, `suivre`, `copier_lien` ; `corriger_cible`, `ignorer_jonctions_systeme`, `liens_physiques` |
+| `[verrous]` | `essais = 0`, `vss = non` | nouvelles tentatives, `vss` (`non`, `si_verrouille`, `toujours`), `lecture_sauvegarde` |
+| `[reseau.gauche]`, `[reseau.droite]` | absents | identifiant, ordre d'essai, identité courante, déconnexion |
+| `[secrets]` | `fichier_cle` | protection du coffre : fichier-clé ou mot de passe maître |
+| `[compression]` | `aucune` | `par_fichier` ou `unique` ; niveau, chiffrement AES, nom de l'entrée du coffre, `nom_archive`, extensions non compressées |
+
+## Modules v0.3 (`syncrust-core/src/`)
+
+| Module | Rôle |
+|---|---|
+| `session.rs` | `Session` : connexions réseau, instantanés, capacités de sécurité, racines de lecture ; `OptionsLancement` |
+| `win.rs`, `privileges.rs` | accès Windows minimal (chemins longs, privilèges `SeBackupPrivilege`, etc.) ; `unsafe` réservé à l'API Windows, `// SAFETY:` obligatoire (lint `undocumented_unsafe_blocks`) |
+| `securite.rs` | copie et comparaison de la sécurité NTFS |
+| `liens.rs` | liens symboliques, jonctions, liens physiques |
+| `verrous.rs`, `vss.rs` | `LecteurSource` (relecture, sauvegarde, instantané) ; instantanés VSS |
+| `reseau.rs`, `volumes.rs` | connexions `\\hote\partage` ; variables de volume |
+| `secrets.rs` | `Secret`, `Coffre` (`Coffre::en_memoire` pour les tests) |
+| `emplacement.rs`, `compression/` | trait `Emplacement` (destination non disque) ; archives ZIP |
+| `elevation.rs` | décision d'élévation, vérification |
+
+Chaque module du lot 0 non complet est un module documenté dont les signatures sont figées ; les lots A à D ne modifient que les corps.
+
 ## Reporté
-- v0.3 : ACL NTFS, liens et jonctions (copie comme lien), fichiers verrouillés et VSS, chemins réseau avec identifiants.
+- v0.3 en cours : le socle (lot 0) est en place ; ACL NTFS, liens, verrous et VSS, réseau et coffre, compression arrivent par lots (voir `docs/PLAN_v0.3.md`).
 - Plus tard : base d'intégrité, delta, sauvegarde rapide, arbre de sélection, filtres temporels.
