@@ -1,7 +1,11 @@
-//! Comparaison de deux éléments par taille et date uniquement (jamais le contenu).
+//! Comparaison de deux éléments par taille et date ; le contenu n'est haché
+//! que sur demande (`methode_lente`).
 
 use crate::profil::Profil;
 use crate::scan::Entree;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
 
 /// Tolérance sur les dates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +63,26 @@ pub fn comparer(gauche: &Entree, droite: &Entree, tolerance: &Tolerance) -> Etat
     } else {
         EtatComparaison::DroiteRecent
     }
+}
+
+/// Empreinte blake3 du contenu d'un fichier, lu en flux (mémoire constante).
+pub fn hacher_fichier(chemin: &Path) -> io::Result<blake3::Hash> {
+    let mut fichier = File::open(chemin)?;
+    let mut hacheur = blake3::Hasher::new();
+    let mut tampon = vec![0u8; 64 * 1024];
+    loop {
+        let n = fichier.read(&mut tampon)?;
+        if n == 0 {
+            break;
+        }
+        hacheur.update(&tampon[..n]);
+    }
+    Ok(hacheur.finalize())
+}
+
+/// Deux fichiers ont-ils exactement le même contenu ? (comparaison par hachage)
+pub fn contenus_identiques(a: &Path, b: &Path) -> io::Result<bool> {
+    Ok(hacher_fichier(a)? == hacher_fichier(b)?)
 }
 
 #[cfg(test)]
@@ -142,5 +166,17 @@ mod tests {
             comparer(&f(9, 1000), &f(5, 2000), &t),
             EtatComparaison::DroiteRecent
         );
+    }
+
+    #[test]
+    fn hachage_detecte_un_contenu_different() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+        std::fs::write(&a, b"abcdef").unwrap();
+        std::fs::write(&b, b"abcdeg").unwrap();
+        std::fs::write(&c, b"abcdef").unwrap();
+        assert!(!contenus_identiques(&a, &b).unwrap());
+        assert!(contenus_identiques(&a, &c).unwrap());
+        assert!(contenus_identiques(&a, &d.path().join("absent")).is_err());
     }
 }

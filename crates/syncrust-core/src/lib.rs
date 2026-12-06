@@ -17,15 +17,15 @@ pub mod profil;
 pub mod scan;
 pub mod variables;
 
-pub use comparaison::{comparer, EtatComparaison, Tolerance};
+pub use comparaison::{comparer, contenus_identiques, hacher_fichier, EtatComparaison, Tolerance};
 pub use erreur::{Erreur, Result};
 pub use etat::{Etat, FichierVu};
 pub use executer::{code_retour, executer, Rapport};
 pub use filtre::{filtrer_tailles, Filtre};
-pub use garde::{verifier, Abandon};
+pub use garde::{verifier, verifier_tout, Abandon, GardeFou};
 pub use journal::Journal;
 pub use moteur::{lancer, lancer_avec};
-pub use plan::{planifier, Action, Conflit, Plan};
+pub use plan::{planifier, planifier_a, Action, Conflit, Plan};
 pub use profil::{
     Attributs, AutoInc, Copie, DecisionDeuxCotes, DecisionUnCote, Decisions, EmplacementVersions,
     Garde, Mode, Profil, Programme, QuandApres, QuandVersionner, ResolutionConflit, TypeFiltre,
