@@ -36,7 +36,10 @@ pub use profil::{
 pub use programmes::{
     codes_acceptes, lancer_programme, lancer_programme_avec_env, ResultatProgramme,
 };
-pub use scan::{ignorer_selon_attributs, scanner, scanner_profil, Entree};
+pub use scan::{
+    ignorer_selon_attributs, scanner, scanner_avec_reserves, scanner_profil,
+    scanner_profil_avec_avertissements, Entree,
+};
 pub use variables::{
     autoinc_courant, autoinc_incrementer, developper, developper_profil, Contexte,
 };

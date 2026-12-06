@@ -74,11 +74,33 @@ pub fn scanner(
     filtre: &Filtre,
     attributs: &Attributs,
 ) -> Result<BTreeMap<String, Entree>> {
+    Ok(scanner_avec_reserves(racine, filtre, attributs, true)?.0)
+}
+
+/// Comme [`scanner`], et renvoie aussi les chemins relatifs des éléments
+/// ignorés à cause d'un nom réservé : fichier utilisateur `*.syncrust.tmp`, ou
+/// dossier `$SRV$` quand le côté n'est pas versionné (`versionne` faux). Un
+/// dossier `$SRV$` d'un côté versionné est un dossier de SyncRust : il est
+/// ignoré sans être signalé.
+pub fn scanner_avec_reserves(
+    racine: &Path,
+    filtre: &Filtre,
+    attributs: &Attributs,
+    versionne: bool,
+) -> Result<(BTreeMap<String, Entree>, Vec<String>)> {
     let mut resultat = BTreeMap::new();
+    let mut reserves = Vec::new();
     if racine.is_dir() {
-        parcourir(racine, "", filtre, attributs, &mut resultat)?;
+        let mut ctx = Parcours {
+            filtre,
+            attributs,
+            versionne,
+            resultat: &mut resultat,
+            reserves: &mut reserves,
+        };
+        parcourir(racine, "", &mut ctx)?;
     }
-    Ok(resultat)
+    Ok((resultat, reserves))
 }
 
 /// Scanne les deux côtés d'un profil (variables déjà développées) avec son
@@ -86,20 +108,52 @@ pub fn scanner(
 pub fn scanner_profil(
     profil: &Profil,
 ) -> Result<(BTreeMap<String, Entree>, BTreeMap<String, Entree>)> {
-    let filtre = Filtre::depuis_profil(profil)?;
-    let mut gauche = scanner(&profil.gauche, &filtre, &profil.attributs)?;
-    let mut droite = scanner(&profil.droite, &filtre, &profil.attributs)?;
-    filtrer_tailles(profil, &mut gauche, &mut droite);
+    let (gauche, droite, _) = scanner_profil_avec_avertissements(profil)?;
     Ok((gauche, droite))
 }
 
-fn parcourir(
-    dossier: &Path,
-    prefixe: &str,
-    filtre: &Filtre,
-    attributs: &Attributs,
-    resultat: &mut BTreeMap<String, Entree>,
-) -> Result<()> {
+/// Comme [`scanner_profil`], et renvoie aussi les avertissements « élément au
+/// nom réservé ignoré » (voir [`scanner_avec_reserves`]).
+pub fn scanner_profil_avec_avertissements(
+    profil: &Profil,
+) -> Result<(
+    BTreeMap<String, Entree>,
+    BTreeMap<String, Entree>,
+    Vec<String>,
+)> {
+    let filtre = Filtre::depuis_profil(profil)?;
+    let (mut gauche, rg) = scanner_avec_reserves(
+        &profil.gauche,
+        &filtre,
+        &profil.attributs,
+        profil.versions.gauche,
+    )?;
+    let (mut droite, rd) = scanner_avec_reserves(
+        &profil.droite,
+        &filtre,
+        &profil.attributs,
+        profil.versions.droite,
+    )?;
+    filtrer_tailles(profil, &mut gauche, &mut droite);
+    let avertissements = rg
+        .iter()
+        .map(|r| (r, "gauche"))
+        .chain(rd.iter().map(|r| (r, "droite")))
+        .map(|(r, cote)| format!("élément au nom réservé ignoré : {r} (côté {cote})"))
+        .collect();
+    Ok((gauche, droite, avertissements))
+}
+
+/// État partagé d'un parcours.
+struct Parcours<'a> {
+    filtre: &'a Filtre,
+    attributs: &'a Attributs,
+    versionne: bool,
+    resultat: &'a mut BTreeMap<String, Entree>,
+    reserves: &'a mut Vec<String>,
+}
+
+fn parcourir(dossier: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<()> {
     let lecture = fs::read_dir(dossier).map_err(|e| Erreur::io(dossier, e))?;
     for element in lecture {
         let element = element.map_err(|e| Erreur::io(dossier, e))?;
@@ -111,25 +165,29 @@ fn parcourir(
             continue;
         }
         let est_dossier = meta.is_dir();
-        if est_dossier && nom.eq_ignore_ascii_case(DOSSIER_VERSIONS) {
-            continue;
-        }
-        if !est_dossier && nom.to_lowercase().ends_with(SUFFIXE_TEMPORAIRE) {
-            continue;
-        }
         let relatif = if prefixe.is_empty() {
             nom.clone()
         } else {
             format!("{prefixe}/{nom}")
         };
-        if !filtre.retenir(&relatif, est_dossier) {
+        if est_dossier && nom.eq_ignore_ascii_case(DOSSIER_VERSIONS) {
+            if !ctx.versionne {
+                ctx.reserves.push(relatif);
+            }
+            continue;
+        }
+        if !est_dossier && nom.to_lowercase().ends_with(SUFFIXE_TEMPORAIRE) {
+            ctx.reserves.push(relatif);
+            continue;
+        }
+        if !ctx.filtre.retenir(&relatif, est_dossier) {
             continue;
         }
         let bruts = attributs_bruts(&meta);
-        if ignorer_selon_attributs(bruts, est_dossier, attributs) {
+        if ignorer_selon_attributs(bruts, est_dossier, ctx.attributs) {
             continue;
         }
-        resultat.insert(
+        ctx.resultat.insert(
             cle(&relatif),
             Entree {
                 chemin_relatif: relatif.clone(),
@@ -141,7 +199,7 @@ fn parcourir(
             },
         );
         if est_dossier {
-            parcourir(&element.path(), &relatif, filtre, attributs, resultat)?;
+            parcourir(&element.path(), &relatif, ctx)?;
         }
     }
     Ok(())

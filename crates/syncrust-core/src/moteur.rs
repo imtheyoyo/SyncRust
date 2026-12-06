@@ -8,10 +8,10 @@ use crate::journal::{horodatage_compact_maintenant, Journal};
 use crate::plan::planifier;
 use crate::profil::{Mode, Profil};
 use crate::programmes::{self, DecisionAvant};
-use crate::scan::scanner_profil;
+use crate::scan::scanner_profil_avec_avertissements;
 use crate::variables::{autoinc_incrementer, developper_profil, Contexte};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// Lance un profil (journal non verbeux). Voir [`lancer_avec`].
 pub fn lancer(profil: &Profil, simulation: bool, dossier_journaux: &Path) -> Result<Rapport> {
@@ -61,7 +61,7 @@ pub fn lancer_avec(
             simulation,
             ..Rapport::default()
         },
-        None => match preparer_et_executer(profil, simulation, &mut journal) {
+        None => match preparer_et_executer(profil, &ctx, simulation, &mut journal) {
             Ok(r) => r,
             Err(e) => {
                 journal.erreur(&e.to_string());
@@ -97,13 +97,16 @@ pub fn lancer_avec(
     Ok(rapport)
 }
 
+/// `ctx` est le contexte créé une seule fois par `lancer_avec` : même instant
+/// pour le programme « avant » et pour les chemins.
 fn preparer_et_executer(
     profil: &Profil,
+    ctx: &Contexte,
     simulation: bool,
     journal: &mut Journal,
 ) -> Result<Rapport> {
     let profil_brut = profil;
-    let profil = &developper_profil(profil, &Contexte::depuis_profil(profil));
+    let profil = &developper_profil(profil, ctx);
     journal.info(&format!("Gauche : {}", profil.gauche.display()));
     journal.info(&format!("Droite : {}", profil.droite.display()));
     if !profil.gauche.is_dir() {
@@ -112,12 +115,16 @@ fn preparer_et_executer(
             profil.gauche.display()
         )));
     }
+    // Avant toute création de dossier, même si la droite n'existe pas encore.
+    verifier_dossiers_distincts(profil)?;
     if !profil.droite.exists() && !simulation {
         fs::create_dir_all(&profil.droite).map_err(|e| Erreur::io(&profil.droite, e))?;
     }
-    verifier_dossiers_distincts(profil)?;
 
-    let (gauche, droite) = scanner_profil(profil)?;
+    let (gauche, droite, reserves) = scanner_profil_avec_avertissements(profil)?;
+    for r in &reserves {
+        journal.avertissement(r);
+    }
     journal.info(&format!(
         "Éléments analysés : {} à gauche, {} à droite",
         gauche.len(),
@@ -174,12 +181,63 @@ fn incrementer_compteur(profil: &Profil, simulation: bool, abandon: bool, journa
     }
 }
 
-/// Refuse un couple de dossiers identiques ou imbriqués.
-fn verifier_dossiers_distincts(profil: &Profil) -> Result<()> {
-    let (Ok(g), Ok(d)) = (profil.gauche.canonicalize(), profil.droite.canonicalize()) else {
-        return Ok(());
+/// Chemin absolu normalisé, même s'il n'existe pas encore : normalisation
+/// lexicale (`.` et `..`), puis le plus long préfixe existant est résolu
+/// (liens, casse, `\\?\`) et le reste lui est rajouté.
+fn chemin_absolu_normalise(chemin: &Path) -> PathBuf {
+    let absolu = std::path::absolute(chemin).unwrap_or_else(|_| chemin.to_path_buf());
+    let mut norm = PathBuf::new();
+    for c in absolu.components() {
+        match c {
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::CurDir => {}
+            autre => norm.push(autre.as_os_str()),
+        }
+    }
+    let mut existant = norm.clone();
+    let mut reste = Vec::new();
+    while !existant.exists() {
+        match existant.file_name() {
+            Some(n) => reste.push(n.to_os_string()),
+            None => break,
+        }
+        if !existant.pop() {
+            break;
+        }
+    }
+    let mut resolu = existant.canonicalize().unwrap_or(existant);
+    for n in reste.iter().rev() {
+        resolu.push(n);
+    }
+    resolu
+}
+
+/// `chemin` est-il `base` ou situé dessous ? Sous Windows, la casse est ignorée.
+fn est_sous(chemin: &Path, base: &Path) -> bool {
+    let normaliser = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| {
+                let t = c.as_os_str().to_string_lossy().into_owned();
+                if cfg!(windows) {
+                    t.to_lowercase()
+                } else {
+                    t
+                }
+            })
+            .collect()
     };
-    if g.starts_with(&d) || d.starts_with(&g) {
+    let (c, b) = (normaliser(chemin), normaliser(base));
+    c.len() >= b.len() && c[..b.len()] == b[..]
+}
+
+/// Refuse un couple de dossiers identiques ou imbriqués, avant toute création
+/// de dossier : la droite peut ne pas exister encore (`gauche\sous`).
+fn verifier_dossiers_distincts(profil: &Profil) -> Result<()> {
+    let g = chemin_absolu_normalise(&profil.gauche);
+    let d = chemin_absolu_normalise(&profil.droite);
+    if est_sous(&g, &d) || est_sous(&d, &g) {
         return Err(Erreur::Profil(
             "les dossiers gauche et droite sont identiques ou imbriqués".into(),
         ));
