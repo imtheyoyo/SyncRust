@@ -81,7 +81,8 @@ pub fn liste() -> Value {
                  "mode":{"type":"string","enum":["sauvegarde","miroir","synchro"]},
                  "exclusions":{"type":"array","items":{"type":"string"}},
                  "garde_suppression_pct":{"type":"integer"},
-                 "tolerance_s":{"type":"integer"},"tolerance_heure":{"type":"boolean"}}),
+                 "tolerance_s":{"type":"integer"},"tolerance_heure":{"type":"boolean"},
+                 "options":{"type":"object","description":"Autres champs du profil TOML (ex. {\"decisions\":{\"deux_cotes\":\"plus_grand\"},\"versions\":{\"droite\":true}}), fusionnés récursivement."}}),
           json!(["profil","gauche","droite","mode"])),
         o("syncrust_plan", "Calcule le plan d'actions sans rien modifier.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
@@ -172,6 +173,13 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
             if let Some(x) = a.get("tolerance_heure").and_then(Value::as_bool) {
                 p.tolerance_heure = x;
             }
+            if let Some(opts) = a.get("options").filter(|o| o.is_object()) {
+                let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+                fusionner(&mut v, opts);
+                let chemin_fichier = p.chemin_fichier.take();
+                p = serde_json::from_value(v).map_err(|e| format!("options invalides : {e}"))?;
+                p.chemin_fichier = chemin_fichier;
+            }
             if let Some(dir) = c.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -241,5 +249,17 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path) -> Result<Value, String> {
             }
         }
         autre => Err(format!("outil inconnu : {autre}")),
+    }
+}
+
+/// Fusion récursive de deux objets JSON (`ajout` l'emporte).
+fn fusionner(base: &mut Value, ajout: &Value) {
+    match (base, ajout) {
+        (Value::Object(b), Value::Object(a)) => {
+            for (k, v) in a {
+                fusionner(b.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (b, a) => *b = a.clone(),
     }
 }

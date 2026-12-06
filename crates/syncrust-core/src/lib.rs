@@ -23,5 +23,9 @@ pub use garde::{verifier, Abandon};
 pub use journal::Journal;
 pub use moteur::{lancer, lancer_avec};
 pub use plan::{planifier, Action, Conflit, Plan};
-pub use profil::{Mode, Profil};
+pub use profil::{
+    Attributs, AutoInc, Copie, DecisionDeuxCotes, DecisionUnCote, Decisions, EmplacementVersions,
+    Garde, Mode, Profil, Programme, QuandApres, QuandVersionner, ResolutionConflit, TypeFiltre,
+    Versions,
+};
 pub use scan::{scanner, Entree};
