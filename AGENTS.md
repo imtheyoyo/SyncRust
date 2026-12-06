@@ -7,7 +7,7 @@
 
 - **SyncRust** : sauvegarde et synchronisation de fichiers en Rust, **Windows 11 x64**, application **portable** (tout dans `data\` à côté de l'exécutable).
 - **Workspace Cargo** : `syncrust-core` (moteur, sans interface), `syncrust-cli` (binaire `syncrust`), `syncrust-mcp` (serveur MCP de test, confiné à un dossier racine).
-- **Feuille de route** : v0.2 moteur complet, v0.3 Windows avancé, v0.4 FTP/SFTP, v0.5 S3/WebDAV, v0.6 clouds, v0.7 planification, v0.8 interface Tauri 2 + Svelte, v1.0 non-régression.
+- **Feuille de route** : v0.2 moteur complet, v0.3 Windows avancé, v0.4 FTP/FTPS/SFTP, v0.5 planification, v0.6 interface Tauri 2 + Svelte, v1.0 non-régression (S3, WebDAV et clouds grand public écartés).
 - **Risque principal** : **perte de données**. Toute modification de `plan`, `executer`, `etat`, `garde` ou `comparaison` est sensible par nature.
 
 ### Sources de référence (hors dépôt)
