@@ -1,0 +1,320 @@
+{
+ "intro": "Recette de la v0.3.0 : elle ne couvre que les <b>nouveautés</b> (liens, sécurité NTFS, verrous, VSS et élévation, réseau, coffre et volumes, compression, corrections de la v0.2 et serveur MCP) ; la non-régression de la v0.2 n'est pas rejouée. <b>Prérequis.</b> (1) Remplace <code>syncrust-mcp.exe</code> par celui de l'artefact CI de la PR n°3 (<code>syncrust-windows-x64</code>), redémarre l'application Claude et vérifie avec <code>syncrust_version</code> (0.3.0). (2) Configuration MCP : <code>--racine &lt;dossier de test&gt; --autoriser-programmes --autoriser-vss --racine-reseau \\\\127.0.0.1\\sr_test</code>. Les tests marqués « serveur élevé » demandent un serveur lancé en administrateur ; ceux marqués « sans options » un second serveur lancé avec la seule option <code>--racine</code>. Les liens symboliques exigent un serveur élevé ou le mode développeur de Windows. (3) <b>Préparation unique</b> du partage et du compte de test : lance R-00, puis le test « Préparer UNE FOIS un partage local… » de la section Réseau (PowerShell administrateur, compte créé avec <code>New-LocalUser</code> et un mot de passe généré) ; le dernier test, « Nettoyer après la recette », supprime partage, compte, disques virtuels et dossiers temporaires. Les étapes « MCP » sont des appels d'outils du serveur <code>syncrust-mcp</code> (chemins relatifs à la racine ; chaque test travaille dans son sous-dossier <code>r03/rNN</code>) ; les autres sont du PowerShell (copie le bloc entier avec « Copier »). Les tests « CLI » ou « par l'utilisateur » ne passent pas par MCP. Marque chaque test OK ou Échec, note ce qui ne va pas, puis clique sur « Copier le rapport » et colle-le dans la conversation.",
+ "tests": [
+  {
+   "id": "R-00",
+   "s": "Préparation",
+   "t": "Préparer la session PowerShell (à refaire si tu fermes la fenêtre) ; sert aux tests marqués « CLI » ou « par l'utilisateur »",
+   "steps": "cd <dossier du zip décompressé>\n$T = \"$env:TEMP\\recette03\"; Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $T | Out-Null\nfunction F($chemin, $contenu, $date) { $p = Join-Path $T $chemin; New-Item -ItemType Directory (Split-Path $p) -Force | Out-Null; [IO.File]::WriteAllText($p, $contenu); if ($date) { (Get-Item -LiteralPath $p -Force).LastWriteTime = $date } }\nfunction Profil($nom, $mode, $extra = \"\", $droite = \"$T\\$nom\\d\") { New-Item -ItemType Directory \"$T\\$nom\\g\", \"$T\\$nom\\d\" -Force | Out-Null; $txt = \"nom = `\"$nom`\"`ngauche = '$T\\$nom\\g'`ndroite = '$droite'`nmode = `\"$mode`\"`n$extra`n\"; [IO.File]::WriteAllText(\"$T\\$nom.toml\", $txt, (New-Object Text.UTF8Encoding $false)) }\nfunction Run($nom, [switch]$Sim) { $a = @(\"run\", \"$T\\$nom.toml\"); if ($Sim) { $a += \"--simulation\" }; & .\\syncrust.exe @a; \"code=$LASTEXITCODE\" }\nfunction Plan($nom) { & .\\syncrust.exe plan \"$T\\$nom.toml\" }\nfunction L($nom) { Get-ChildItem -LiteralPath \"$T\\$nom\" -Recurse -Force | ForEach-Object { $_.FullName.Substring($T.Length + 1) + $(if ($_.PSIsContainer) { \"\\\" } else { \" (\" + $_.Length + \" o)\" }) } }\nfunction Lire($chemin) { Get-Content -LiteralPath (Join-Path $T $chemin) -Raw }\n.\\syncrust.exe --version\n.\\syncrust-mcp.exe --version",
+   "att": "« syncrust 0.3.0 » et « syncrust-mcp 0.3.0 » s'affichent, aucune erreur rouge."
+  },
+  {
+   "id": "R-01",
+   "s": "Liens",
+   "t": "Créer des liens (symboliques, jonction, physique) par MCP et les lister (serveur élevé ou mode développeur pour les liens symboliques)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r01/g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r01/g/dos/f.txt\",\"contenu\":\"fichier du dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/lf\",\"cible\":\"a.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/ld\",\"cible\":\"dos\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/jonc\",\"cible\":\"dos\",\"type\":\"jonction\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/dur.txt\",\"cible\":\"a.txt\",\"type\":\"physique\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/pd\",\"cible\":\"dos\",\"type\":\"physique\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/lf\",\"cible\":\"a.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r01/g/x\",\"cible\":\"a.txt\",\"type\":\"autre\"}\nMCP syncrust_lister {\"dossier\":\"r03/r01/g\"}\nPowerShell : fsutil hardlink list \"<dossier de test>\\r03\\r01\\g\\a.txt\"",
+   "att": "Les quatre premières créations répondent {\"lien\":\"r03/r01/g/…\",\"cible\":…,\"type\":…} : le chemin est relatif à la racine, aucun chemin absolu. Refus clairs : « un lien physique exige un fichier ordinaire existant » (cible = dossier), « … existe déjà » (lf recréé), « type attendu : symbolique_fichier, symbolique_dossier, jonction ou physique ». syncrust_lister : lf a lien.nature = symbolique_fichier et cible « a.txt » ; ld = symbolique_dossier ; jonc = jonction (cible absolue) ; dur.txt a lien = null (fichier ordinaire) et la taille de a.txt ; les liens sont listés sans être suivis (dos/f.txt n'apparaît qu'une fois, pas sous ld ni jonc). fsutil liste deux noms : a.txt et dur.txt."
+  },
+  {
+   "id": "R-02",
+   "s": "Liens",
+   "t": "Liens ignorés par défaut (comportement v0.2 conservé)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r02/g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r02/g/dos/f.txt\",\"contenu\":\"f\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r02/g/lf\",\"cible\":\"a.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r02/g/ld\",\"cible\":\"dos\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r02/g/jonc\",\"cible\":\"dos\",\"type\":\"jonction\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r02/p.toml\",\"gauche\":\"r03/r02/g\",\"droite\":\"r03/r02/d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_plan {\"profil\":\"r03/r02/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r02/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r02/d\"}",
+   "att": "Le plan ne contient que a.txt, le dossier dos et dos/f.txt (aucune action pour lf, ld ni jonc) et aucun avertissement. Exécution : code_retour 0, liens_copies 0. d contient a.txt, dos et dos/f.txt, mais ni lf, ni ld, ni jonc."
+  },
+  {
+   "id": "R-03",
+   "s": "Liens",
+   "t": "liens = suivre : le contenu des cibles est copié en fichiers réels ; cycles ignorés ; refusé en synchro",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r03/g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r03/ext/x.txt\",\"contenu\":\"x\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r03/ext/sous/y.txt\",\"contenu\":\"y\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r03/g/sous/z.txt\",\"contenu\":\"z\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r03/g/ld\",\"cible\":\"../ext\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r03/g/lf\",\"cible\":\"../ext/x.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r03/g/sous/boucle\",\"cible\":\"..\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r03/p.toml\",\"gauche\":\"r03/r03/g\",\"droite\":\"r03/r03/d\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"fichiers\":\"suivre\",\"dossiers\":\"suivre\"}}}\nMCP syncrust_plan {\"profil\":\"r03/r03/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r03/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r03/d\"}\nMCP syncrust_plan {\"profil\":\"r03/r03/p.toml\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r03/s.toml\",\"gauche\":\"r03/r03/g\",\"droite\":\"r03/r03/d2\",\"mode\":\"synchro\",\"options\":{\"liens\":{\"dossiers\":\"suivre\"}}}",
+   "att": "Premier plan : copies de a.txt, ld/x.txt, ld/sous/y.txt, lf et sous/z.txt ; un avertissement « lien ignoré : sous/boucle (cycle : la cible est un ancêtre du dossier en cours) ». Après exécution, d contient ld/x.txt (« x »), ld/sous/y.txt (« y ») et lf (« x ») ; dans la liste de d, ld et lf ont lien = null (éléments réels, pas des liens) et sous/boucle est absent. Second plan : aucune action. Le dernier appel est refusé : « liens = suivre est incompatible avec le mode synchro »."
+  },
+  {
+   "id": "R-04",
+   "s": "Liens",
+   "t": "liens = copier_lien : liens recréés à l'identique, cible absolue réécrite, simulation sans écriture",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r04/g/dos/f.txt\",\"contenu\":\"f\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r04/g/relatif\",\"cible\":\"dos/f.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r04/g/jonc\",\"cible\":\"dos\",\"type\":\"jonction\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r04/p.toml\",\"gauche\":\"r03/r04/g\",\"droite\":\"r03/r04/d\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"fichiers\":\"copier_lien\",\"dossiers\":\"copier_lien\"}}}\nMCP syncrust_plan {\"profil\":\"r03/r04/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r04/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r04/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r04/d\"}\nMCP syncrust_plan {\"profil\":\"r03/r04/p.toml\"}\nVariante sans correction : MCP syncrust_creer_profil {\"profil\":\"r03/r04/p2.toml\",\"gauche\":\"r03/r04/g\",\"droite\":\"r03/r04/d2\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"dossiers\":\"copier_lien\",\"fichiers\":\"copier_lien\",\"corriger_cible\":false}}} puis syncrust_executer {\"profil\":\"r03/r04/p2.toml\",\"simulation\":false} et syncrust_lister {\"dossier\":\"r03/r04/d2\"}",
+   "att": "Le plan contient copier_lien_g_vers_d pour relatif et pour jonc. Simulation : liens_copies = 2 et d ne contient encore aucun des deux liens. Exécution réelle : code_retour 0, liens_copies = 2. Dans d, relatif reste un lien vers « dos/f.txt » (cible relative conservée) et jonc est une jonction dont la cible absolue se termine par « r03\\r04\\d\\dos » (et non plus « \\g\\dos »). Plan suivant : aucune action. Variante : la cible de jonc dans d2 est restée « …\\g\\dos » (non corrigée)."
+  },
+  {
+   "id": "R-05",
+   "s": "Liens",
+   "t": "Lien sortant de la racine : création refusée, lien existant jamais suivi (MCP + PowerShell par l'utilisateur pour la jonction sortante)",
+   "steps": "PowerShell : $HORS = \"$env:TEMP\\recette03_hors\"; New-Item -ItemType Directory $HORS -Force | Out-Null; Set-Content \"$HORS\\secret.txt\" \"secret\"\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r05/g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r05/g/l1\",\"cible\":\"../../../..\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r05/g/l2\",\"cible\":\"C:\\\\Windows\",\"type\":\"jonction\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r05/g/l3\",\"cible\":\"../../../../secret.txt\",\"type\":\"physique\"}\nMCP syncrust_creer_lien {\"chemin\":\"../hors.lnk\",\"cible\":\"x\",\"type\":\"symbolique_fichier\"}\nPowerShell : New-Item -ItemType Junction -Path \"<dossier de test>\\r03\\r05\\g\\sortie\" -Target $HORS\nMCP syncrust_creer_profil {\"profil\":\"r03/r05/p.toml\",\"gauche\":\"r03/r05/g\",\"droite\":\"r03/r05/d\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"dossiers\":\"suivre\"}}}\nMCP syncrust_plan {\"profil\":\"r03/r05/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r05/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r05/d\"}\nPowerShell (nettoyage) : Remove-Item \"<dossier de test>\\r03\\r05\\g\\sortie\" -Force; Remove-Item $HORS -Recurse -Force",
+   "att": "Les quatre créations sont refusées avec un message qui contient « racine » (« la cible du lien sort du dossier racine de test » ou chemin hors du dossier racine) et aucun lien n'est créé. Plan : aucune action ne mentionne « secret » ; un avertissement cite « sortie » et « confinement ». Exécution sans erreur (rapport.erreurs vide) ; d ne contient pas « sortie » et secret.txt n'apparaît dans aucune réponse."
+  },
+  {
+   "id": "R-06",
+   "s": "Liens",
+   "t": "Miroir : un lien orphelin est supprimé seul, sa cible reste intacte",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r06/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r06/ext/x.txt\",\"contenu\":\"x\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r06/d/orphelin_dossier\",\"cible\":\"../ext\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r06/d/orphelin_fichier\",\"cible\":\"../ext/x.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r06/p.toml\",\"gauche\":\"r03/r06/g\",\"droite\":\"r03/r06/d\",\"mode\":\"miroir\",\"options\":{\"liens\":{\"fichiers\":\"copier_lien\",\"dossiers\":\"copier_lien\"}}}\nMCP syncrust_plan {\"profil\":\"r03/r06/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r06/p.toml\"}\nMCP syncrust_lister {\"dossier\":\"r03/r06/d\"}\nMCP syncrust_executer {\"profil\":\"r03/r06/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r06/ext\"}",
+   "att": "Le plan contient supprimer_d pour orphelin_dossier et orphelin_fichier. Simulation : suppressions = 2 mais les deux liens sont toujours listés dans d. Exécution réelle : code_retour 0, suppressions = 2, les liens ont disparu de d, et r03/r06/ext/x.txt existe toujours (taille 1) : la cible n'a pas été touchée."
+  },
+  {
+   "id": "R-07",
+   "s": "Liens",
+   "t": "Liens physiques recréés à destination (liens_physiques = true)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r07/g/a.txt\",\"contenu\":\"contenu\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r07/g/b.txt\",\"cible\":\"a.txt\",\"type\":\"physique\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r07/g/seul.txt\",\"contenu\":\"seul\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r07/p.toml\",\"gauche\":\"r03/r07/g\",\"droite\":\"r03/r07/d\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"liens_physiques\":true}}}\nMCP syncrust_plan {\"profil\":\"r03/r07/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r07/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r07/p.toml\",\"simulation\":false}\nPowerShell : fsutil hardlink list \"<dossier de test>\\r03\\r07\\d\\a.txt\" ; fsutil hardlink list \"<dossier de test>\\r03\\r07\\d\\seul.txt\"\nMCP syncrust_plan {\"profil\":\"r03/r07/p.toml\"}\nVariante sans l'option : MCP syncrust_creer_profil {\"profil\":\"r03/r07/p2.toml\",\"gauche\":\"r03/r07/g\",\"droite\":\"r03/r07/d2\",\"mode\":\"sauvegarde\"} puis syncrust_executer {\"profil\":\"r03/r07/p2.toml\",\"simulation\":false} et fsutil hardlink list sur d2\\a.txt",
+   "att": "Plan : liens_physiques = [[\"a.txt\",\"b.txt\"]]. Simulation : aucun fichier écrit dans d. Exécution réelle : code_retour 0, liens_physiques_crees = 1, journal « lien physique créé : b.txt -> a.txt ». fsutil liste deux noms (a.txt et b.txt) pour d\\a.txt et un seul pour seul.txt. Plan suivant : actions et liens_physiques vides. Variante : deux fichiers séparés dans d2 (un seul nom pour a.txt)."
+  },
+  {
+   "id": "R-08",
+   "s": "Sécurité NTFS",
+   "t": "Lire la sécurité NTFS : alias à la place des SID, chemin relatif, empreinte stable",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r08/f.txt\",\"contenu\":\"x\"}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r08/f.txt\"}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r08/f.txt\"}\nMCP syncrust_lire_securite {\"chemin\":\"../x\"}",
+   "att": "Réponse : chemin relatif (« r03/r08/f.txt »), proprietaire et groupe sous forme d'alias (UTILISATEUR_COURANT, ADMINISTRATEURS, SYSTEM, UTILISATEURS…), dacl_protegee = false (héritage actif), dacl = liste d'ACE {type, droits, drapeaux, sid, heritee}, empreinte de 16 caractères hexadécimaux. Aucun SID « S-1-5-21… », aucun nom d'utilisateur ni chemin absolu dans la réponse. Les deux lectures donnent la même empreinte. Le chemin « ../x » est refusé (hors du dossier racine)."
+  },
+  {
+   "id": "R-09",
+   "s": "Sécurité NTFS",
+   "t": "Définir la DACL : contrôle total de l'utilisateur courant toujours ajouté",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r09/f.txt\",\"contenu\":\"x\"}\nMCP syncrust_definir_securite {\"chemin\":\"r03/r09/f.txt\",\"proteger\":true,\"aces\":[{\"sid\":\"*S-1-5-32-545\",\"droits\":\"lecture\"}]}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r09/f.txt\"}\nPowerShell : icacls \"<dossier de test>\\r03\\r09\\f.txt\"\nMCP syncrust_definir_securite {\"chemin\":\"r03/r09/f.txt\",\"proteger\":true,\"aces\":[{\"autoriser\":false,\"sid\":\"*S-1-5-32-545\",\"droits\":\"ecriture\"}]}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r09/f.txt\"}\nMCP syncrust_definir_securite {\"chemin\":\"../x\",\"aces\":[]}",
+   "att": "Premier appel : {\"defini\":\"r03/r09/f.txt\",\"aces\":2,\"protegee\":true} (une ACE demandée plus le contrôle total ajouté). La lecture montre dacl_protegee = true, une ACE de type A pour UTILISATEURS (lecture) et une ACE pour UTILISATEUR_COURANT. icacls n'affiche plus d'héritage : Utilisateurs en (R), l'utilisateur courant en (F) ; le fichier reste lisible et supprimable par MCP. Second appel : une ACE de refus (type D) pour UTILISATEURS apparaît, avec toujours l'ACE de l'utilisateur courant. Le chemin « ../x » est refusé."
+  },
+  {
+   "id": "R-10",
+   "s": "Sécurité NTFS",
+   "t": "Copie de la DACL avec le fichier, comparaison de sécurité seule, simulation sans écriture",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r10/g/a.txt\",\"contenu\":\"a\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r03/r10/p.toml\",\"gauche\":\"r03/r10/g\",\"droite\":\"r03/r10/d\",\"mode\":\"sauvegarde\",\"options\":{\"securite\":{\"copier\":true,\"proprietaire\":false,\"groupe\":false,\"dacl\":true,\"comparer\":true}}}\nMCP syncrust_executer {\"profil\":\"r03/r10/p.toml\",\"simulation\":false}\nMCP syncrust_definir_securite {\"chemin\":\"r03/r10/g/a.txt\",\"proteger\":true,\"aces\":[{\"sid\":\"*S-1-5-32-545\",\"droits\":\"lecture\"}]}\nMCP syncrust_plan {\"profil\":\"r03/r10/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r10/p.toml\"}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r10/d/a.txt\"}\nMCP syncrust_executer {\"profil\":\"r03/r10/p.toml\",\"simulation\":false}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r10/g/a.txt\"}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r10/d/a.txt\"}\nMCP syncrust_plan {\"profil\":\"r03/r10/p.toml\"}",
+   "att": "Première exécution : copies = 1, code 0 ; la dacl de d/a.txt est celle de g/a.txt. Après modification de la seule sécurité de la source (contenu et date inchangés), le plan contient une seule action copier_securite_g_vers_d sur a.txt. Simulation : la dacl de d/a.txt n'a pas changé. Exécution réelle : securites_copiees = 1, copies = 0, code 0 ; les deux dacl (liste d'ACE) sont alors identiques (dacl_protegee = true des deux côtés). Plan final : aucune action."
+  },
+  {
+   "id": "R-11",
+   "s": "Sécurité NTFS",
+   "t": "Propriétaire, groupe et SACL : déclassement avec un seul avertissement sans privilèges, copie complète sous élévation (deux passages : serveur non élevé puis élevé)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r11/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r11/g/b.txt\",\"contenu\":\"b\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r11/p.toml\",\"gauche\":\"r03/r11/g\",\"droite\":\"r03/r11/d\",\"mode\":\"sauvegarde\",\"options\":{\"securite\":{\"copier\":true,\"proprietaire\":true,\"groupe\":true,\"dacl\":true,\"sacl\":true}}}\nMCP syncrust_executer {\"profil\":\"r03/r11/p.toml\",\"simulation\":false}\nRefaire avec un serveur MCP élevé (profil p2.toml, droite r03/r11/d2).\nMCP syncrust_lire_securite {\"chemin\":\"r03/r11/d/a.txt\"}",
+   "att": "Serveur non élevé : a.txt et b.txt sont copiés, la DACL est copiée, et UN SEUL avertissement du type « sécurité NTFS : privilèges insuffisants, composants non copiés : … » (SACL ; propriétaire et groupe aussi si le privilège de restauration manque) apparaît pour les deux fichiers ; code_retour 1. Serveur élevé : aucun avertissement, code 0, propriétaire et groupe de d/a.txt identiques à ceux de g/a.txt. Dans les deux cas, aucune erreur."
+  },
+  {
+   "id": "R-12",
+   "s": "Sécurité NTFS",
+   "t": "Attributs Windows par MCP : poser, retirer, modifier le lien lui-même (liens symboliques : serveur élevé ou mode développeur)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r12/f.txt\",\"contenu\":\"x\"}\nMCP syncrust_definir_attributs {\"chemin\":\"r03/r12/f.txt\",\"lecture_seule\":true,\"cache\":true,\"temporaire\":true}\nMCP syncrust_lister {\"dossier\":\"r03/r12\"}\nPowerShell : (Get-Item -Force \"<dossier de test>\\r03\\r12\\f.txt\").Attributes\nMCP syncrust_definir_attributs {\"chemin\":\"r03/r12/f.txt\",\"lecture_seule\":false,\"cache\":false,\"temporaire\":false}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r12/lf\",\"cible\":\"f.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_definir_attributs {\"chemin\":\"r03/r12/lf\",\"cache\":true}\nMCP syncrust_lister {\"dossier\":\"r03/r12\"}\nMCP syncrust_definir_attributs {\"chemin\":\"../x\",\"cache\":true}",
+   "att": "Premier appel : noms contient lecture_seule, cache et temporaire (et normalement archive) ; chemin relatif dans la réponse. syncrust_lister donne les mêmes attributs_noms. PowerShell : ReadOnly, Hidden, Archive, Temporary. Après retrait, les trois noms ont disparu. Sur le lien lf, seul le lien reçoit l'attribut cache : f.txt n'est pas caché (attributs_noms sans cache dans la liste). Le chemin « ../x » est refusé."
+  },
+  {
+   "id": "R-13",
+   "s": "Verrous, VSS et élévation",
+   "t": "Réessais : le verrou se relâche pendant les tentatives (MCP, Windows)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r13/p.toml\",\"gauche\":\"r03/r13/g\",\"droite\":\"r03/r13/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"essais\":3,\"pause_s\":2}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r13/g/v.txt\",\"contenu\":\"contenu\"}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r13/g/v.txt\",\"secondes\":3,\"mode\":\"exclusif\"}\nMCP syncrust_executer {\"profil\":\"r03/r13/p.toml\",\"simulation\":false}   (aussitôt après le verrouillage)\nMCP syncrust_lister {\"dossier\":\"r03/r13/d\"}",
+   "att": "Le fichier est copié (d/v.txt présent, même taille). Le journal contient « nouvelle tentative 1/3 » (et 2/3 au besoin). Le rapport indique reessais ≥ 1 et aucune erreur ; code_retour 0."
+  },
+  {
+   "id": "R-14",
+   "s": "Verrous, VSS et élévation",
+   "t": "Échec après les réessais, destination intacte (MCP, Windows)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r14/p.toml\",\"gauche\":\"r03/r14/g\",\"droite\":\"r03/r14/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"essais\":1,\"pause_s\":1}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r14/d/v.txt\",\"contenu\":\"ancien\",\"mtime\":1600000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r14/g/v.txt\",\"contenu\":\"nouveau\",\"mtime\":1700000000}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r14/g/v.txt\",\"secondes\":20,\"mode\":\"exclusif\"}\nMCP syncrust_executer {\"profil\":\"r03/r14/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r14/d\"}",
+   "att": "Erreur « fichier verrouillé après 2 tentative(s) », code_retour 2. d/v.txt contient toujours « ancien » (même taille que « ancien », 6 octets). Aucun fichier *.syncrust.tmp ne reste dans d."
+  },
+  {
+   "id": "R-15",
+   "s": "Verrous, VSS et élévation",
+   "t": "VSS si_verrouille (serveur élevé + --autoriser-vss)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r15/p.toml\",\"gauche\":\"r03/r15/g\",\"droite\":\"r03/r15/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"vss\":\"si_verrouille\"}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r15/g/v.txt\",\"contenu\":\"contenu\",\"mtime\":1700000000}\nPowerShell : (Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\nMCP syncrust_verrouiller {\"chemin\":\"r03/r15/g/v.txt\",\"secondes\":60,\"mode\":\"exclusif\"}\nMCP syncrust_executer {\"profil\":\"r03/r15/p.toml\",\"simulation\":false}\nPowerShell : (Get-CimInstance Win32_ShadowCopy | Measure-Object).Count",
+   "att": "v.txt est copié, lus_depuis_instantane = 1, journal « Instantané VSS créé pour le volume … », date de d/v.txt = date fixée (mtime 1700000000, soit 2023-11-14 23:13:20 UTC). Le compte d'instantanés revient à sa valeur initiale (quelques secondes de délai possibles)."
+  },
+  {
+   "id": "R-16",
+   "s": "Verrous, VSS et élévation",
+   "t": "VSS toujours : lecture dans l'instantané, simulation sans instantané (serveur élevé + --autoriser-vss)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r16/p.toml\",\"gauche\":\"r03/r16/g\",\"droite\":\"r03/r16/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"vss\":\"toujours\"}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r16/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r16/g/b.txt\",\"contenu\":\"b\"}\nPowerShell : (Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\nMCP syncrust_executer {\"profil\":\"r03/r16/p.toml\"}\nPowerShell : (Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\nMCP syncrust_executer {\"profil\":\"r03/r16/p.toml\",\"simulation\":false}\nPowerShell : (Get-CimInstance Win32_ShadowCopy | Measure-Object).Count",
+   "att": "Simulation : aucun instantané créé (compte inchangé), aucune copie. Exécution réelle : lus_depuis_instantane = 2 (nombre de fichiers copiés), journal « Instantané VSS créé », compte d'instantanés revenu à sa valeur initiale."
+  },
+  {
+   "id": "R-17",
+   "s": "Verrous, VSS et élévation",
+   "t": "Lecture de sauvegarde d'un fichier interdit en lecture (serveur élevé, puis serveur non élevé)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r17/p.toml\",\"gauche\":\"r03/r17/g\",\"droite\":\"r03/r17/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"lecture_sauvegarde\":true}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r17/g/secret.txt\",\"contenu\":\"secret\"}\nPowerShell : icacls \"<dossier de test>\\r03\\r17\\g\\secret.txt\" /deny \"*S-1-1-0:(RD,REA,RA,RC)\"\nMCP syncrust_executer {\"profil\":\"r03/r17/p.toml\",\"simulation\":false}   (serveur élevé)\nRefaire avec un serveur non élevé (supprimer d/secret.txt avant).\nPowerShell (nettoyage) : icacls \"<dossier de test>\\r03\\r17\\g\\secret.txt\" /remove:d \"*S-1-1-0\"",
+   "att": "Serveur élevé : secret.txt copié dans d, journal « lecture avec le privilège de sauvegarde ». Serveur non élevé : erreur d'accès refusé et avertissement « privilège de sauvegarde absent (processus non élevé) »."
+  },
+  {
+   "id": "R-18",
+   "s": "Verrous, VSS et élévation",
+   "t": "Relance avec invite UAC (par l'utilisateur, CLI en console non élevée)",
+   "steps": "Profil r18 sauvegarde 'elevation = \"toujours\"'\nF r18\\g\\a.txt \"a\"\n.\\syncrust.exe run \"$T\\r18.toml\"            # accepter l'invite UAC\n.\\syncrust.exe run \"$T\\r18.toml\"            # refuser l'invite UAC\n.\\syncrust.exe run \"$T\\r18.toml\" --sans-elevation",
+   "att": "Invite UAC, nouvelle console élevée (séparée), message « Exécution élevée terminée (code N) » et journal écrit dans <profil>\\journaux. Invite refusée : « élévation refusée… », code 2. --sans-elevation : erreur « le profil exige un processus élevé », code 2."
+  },
+  {
+   "id": "R-19",
+   "s": "Verrous, VSS et élévation",
+   "t": "MCP avec élévation requise : échec clair, jamais d'invite (serveur non élevé ; variante avec serveur élevé)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r19/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r19/p.toml\",\"gauche\":\"r03/r19/g\",\"droite\":\"r03/r19/d\",\"mode\":\"sauvegarde\",\"options\":{\"elevation\":\"toujours\",\"programme_avant\":{\"commande\":\"cmd\",\"arguments\":[\"/C\",\"echo x> \\\"<dossier de test>\\\\r03\\\\r19\\\\temoin.txt\\\"\"],\"attendre\":true}}}\nMCP syncrust_executer {\"profil\":\"r03/r19/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r19\"}\nVariante, serveur élevé : même profil avec \"elevation\":\"jamais\" (p2.toml).",
+   "att": "Erreur claire « le profil exige un processus élevé… » indiquant que le serveur MCP n'ouvre jamais d'invite d'élévation ; aucune invite UAC ; le programme « avant » ne s'est pas exécuté (pas de temoin.txt dans r03/r19) ; un journal est écrit dans r03/r19/journaux. Variante : « le profil exige un processus non élevé »."
+  },
+  {
+   "id": "R-20",
+   "s": "Réseau, coffre et volumes",
+   "t": "Préparer UNE FOIS un partage local et un compte local de test (par l'utilisateur, PowerShell ADMINISTRATEUR)",
+   "steps": "# PowerShell ADMINISTRATEUR, une seule fois. Le mot de passe est généré puis affiché : note-le pour les tests suivants.\n$MDP = ([guid]::NewGuid().ToString('N')) + 'aA1!'\nNew-LocalUser -Name sr_test -Password (ConvertTo-SecureString $MDP -AsPlainText -Force) -PasswordNeverExpires -Description 'Compte de test SyncRust' | Out-Null\nNew-Item -ItemType Directory 'C:\\sr_test_partage' -Force | Out-Null\nicacls 'C:\\sr_test_partage' /grant 'sr_test:(OI)(CI)M' | Out-Null\nNew-SmbShare -Name sr_test -Path 'C:\\sr_test_partage' -FullAccess sr_test,$env:USERNAME\n\"Partage : \\\\127.0.0.1\\sr_test  utilisateur : sr_test  mot de passe : $MDP\"\n# Le serveur MCP doit être lancé avec : --racine <dossier de test> --racine-reseau \\\\127.0.0.1\\sr_test (adresse IP, pas « localhost », pour éviter l'erreur 1219).\n# Nettoyage en fin de recette : voir le dernier test.",
+   "att": "« Partage : \\\\127.0.0.1\\sr_test … » s'affiche avec un mot de passe (à noter : « <MDP du compte de test> » dans les tests suivants). `net use` ne liste aucune connexion vers 127.0.0.1. Aucune demande de confirmation (New-LocalUser accepte un mot de passe de plus de 14 caractères, contrairement à `net user`)."
+  },
+  {
+   "id": "R-21",
+   "s": "Réseau, coffre et volumes",
+   "t": "Partage UNC avec identifiants du coffre (MCP, serveur lancé avec --racine-reseau \\\\127.0.0.1\\sr_test)",
+   "steps": "MCP syncrust_secret_definir {\"nom\":\"partage-test\",\"utilisateur\":\"sr_test\",\"mot_de_passe\":\"<MDP du compte de test>\"}\nMCP syncrust_secret_lister {}\nMCP syncrust_creer_profil {\"profil\":\"r03/r21/p.toml\",\"gauche\":\"r03/r21/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r21\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"partage-test\",\"identifiant_d_abord\":true,\"sans_identite_courante\":true}}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r21/g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_executer {\"profil\":\"r03/r21/p.toml\",\"simulation\":false}\nMCP syncrust_lire_journal {\"chemin\":\"r03/r21/journaux\"}   (puis le dernier journal)\nPowerShell : Get-Content C:\\sr_test_partage\\r21\\a.txt ; net use",
+   "att": "Le secret est listé par son nom (aucune valeur renvoyée). L'exécution copie 1 fichier, code 0 ; C:\\sr_test_partage\\r21\\a.txt contient « alpha ». Le journal contient « Réseau : connecté à \\\\127.0.0.1\\sr_test (utilisateur sr_test) » et NI le mot de passe NI aucune autre trace de lui (recherche du mot de passe dans toutes les réponses MCP et dans le journal : introuvable). Après l'exécution, `net use` ne liste plus \\\\127.0.0.1\\sr_test."
+  },
+  {
+   "id": "R-22",
+   "s": "Réseau, coffre et volumes",
+   "t": "Mauvais mot de passe : message clair, aucune fuite (MCP)",
+   "steps": "MCP syncrust_secret_definir {\"nom\":\"partage-faux\",\"utilisateur\":\"sr_test\",\"mot_de_passe\":\"Mot-de-passe-Faux-Zk93\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r22/p.toml\",\"gauche\":\"r03/r22/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r22\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"partage-faux\",\"identifiant_d_abord\":true,\"sans_identite_courante\":true}}}}\nMCP syncrust_executer {\"profil\":\"r03/r22/p.toml\",\"simulation\":false}\nMCP syncrust_lire_journal {\"chemin\":\"r03/r22/journaux\"}   (puis le dernier journal)\nPowerShell : Test-Path C:\\sr_test_partage\\r22 ; net use",
+   "att": "Erreur « connexion à \\\\127.0.0.1\\sr_test impossible, avec l'identifiant « sr_test » : identifiants refusés par le serveur (nom d'utilisateur ou mot de passe incorrect) [code 1326] ». Ni la réponse MCP ni le journal ne contiennent « Mot-de-passe-Faux-Zk93 ». Journal d'échec écrit. Test-Path donne False ; aucune connexion dans `net use`."
+  },
+  {
+   "id": "R-23",
+   "s": "Réseau, coffre et volumes",
+   "t": "Secret introuvable : erreur avant toute action (MCP, serveur avec --autoriser-programmes)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r23/p.toml\",\"gauche\":\"r03/r23/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r23\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"inexistant\"}},\"programme_avant\":{\"commande\":\"cmd\",\"arguments\":[\"/C\",\"echo x> \\\"<dossier de test>\\\\r03\\\\r23\\\\temoin.txt\\\"\"],\"attendre\":true}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r23/g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_plan {\"profil\":\"r03/r23/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r23/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r23\"}\nPowerShell : Test-Path C:\\sr_test_partage\\r23 ; net use",
+   "att": "Le plan et l'exécution échouent avec « Secret : secret « inexistant » introuvable dans le coffre ». Le programme « avant » ne s'est PAS exécuté (aucun temoin.txt dans r03/r23), rien n'est copié, aucune connexion (`net use`)."
+  },
+  {
+   "id": "R-24",
+   "s": "Réseau, coffre et volumes",
+   "t": "Le coffre est portable (CLI, mode fichier-clé)",
+   "steps": "$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\n$P = \"$T\\portable\"; New-Item -ItemType Directory $P -Force | Out-Null\nCopy-Item .\\syncrust.exe $P\n'<MDP du compte de test>' | & \"$P\\syncrust.exe\" secret ajouter partage-test --utilisateur sr_test\n& \"$P\\syncrust.exe\" secret lister\nGet-ChildItem \"$P\\data\\secrets\"\nSelect-String -Path \"$P\\data\\secrets\\*\" -Pattern '<MDP du compte de test>' -SimpleMatch\n# Copie du dossier data\\ avec un autre exécutable :\n$Q = \"$T\\portable2\"; New-Item -ItemType Directory $Q -Force | Out-Null\nCopy-Item .\\syncrust.exe $Q; Copy-Item \"$P\\data\" $Q -Recurse\nProfil r24 sauvegarde \"[reseau.droite]`nidentifiant = 'partage-test'`nidentifiant_d_abord = true`nsans_identite_courante = true\" '\\\\127.0.0.1\\sr_test\\r24'\nF r24\\g\\a.txt \"alpha\"\n& \"$Q\\syncrust.exe\" run \"$T\\r24.toml\"\nGet-Content C:\\sr_test_partage\\r24\\a.txt\nRemove-Item \"$Q\\data\\secrets\\coffre.cle\"; & \"$Q\\syncrust.exe\" run \"$T\\r24.toml\"",
+   "att": "« Secret « partage-test » enregistré. » puis la liste « partage-test ». data\\secrets contient coffre.cle (32 octets) et coffre.toml ; Select-String ne trouve pas le mot de passe. Le profil s'exécute avec l'exécutable copié ailleurs (Copies : 1, code=0) et C:\\sr_test_partage\\r24\\a.txt existe. Sans coffre.cle dans la copie : erreur « fichier-clé introuvable »."
+  },
+  {
+   "id": "R-25",
+   "s": "Réseau, coffre et volumes",
+   "t": "Mot de passe maître (option par profil) : variable d'environnement, mauvais mot de passe (CLI, suite du test précédent)",
+   "steps": "$P = \"$T\\portable\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = 'maitre-recette-1'\n'<MDP du compte de test>' | & \"$P\\syncrust.exe\" secret ajouter partage-maitre --utilisateur sr_test --protection mot-de-passe\n& \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\nProfil r25 sauvegarde \"[secrets]`nprotection = 'mot_de_passe'`n[reseau.droite]`nidentifiant = 'partage-maitre'`nidentifiant_d_abord = true`nsans_identite_courante = true\" '\\\\127.0.0.1\\sr_test\\r25'\nF r25\\g\\a.txt \"alpha\"\n& \"$P\\syncrust.exe\" run \"$T\\r25.toml\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = 'mauvais'\n& \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\n'' | & \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\nGet-ChildItem \"$P\\data\\secrets\"; Select-String -Path \"$P\\data\\secrets\\*\" -Pattern 'maitre-recette-1','<MDP du compte de test>' -SimpleMatch",
+   "att": "Avec le bon mot de passe maître : le secret est enregistré, listé, et le profil s'exécute (code=0). Avec un mauvais : « mot de passe maître incorrect (ou coffre altéré) », code 2. Sans variable et sans console : message qui cite SYNCRUST_MOT_DE_PASSE_MAITRE. data\\secrets contient coffre-maitre.toml en plus de coffre.toml ; ni le mot de passe maître ni le mot de passe du compte n'y figurent."
+  },
+  {
+   "id": "R-26",
+   "s": "Réseau, coffre et volumes",
+   "t": "Variables de volume %LABEL=…% et %SERIAL=…% désignent le bon volume (CLI, PowerShell ADMINISTRATEUR)",
+   "steps": "# Un disque virtuel de 64 Mo, étiquette SR_TEST_A, lettre R:\n$VHD = \"$env:TEMP\\sr_a.vhdx\"; Remove-Item $VHD -Force -ErrorAction SilentlyContinue\n@\"\ncreate vdisk file=\"$VHD\" maximum=64 type=expandable\nselect vdisk file=\"$VHD\"\nattach vdisk\ncreate partition primary\nformat fs=ntfs label=\"SR_TEST_A\" quick\nassign letter=R\n\"@ | diskpart\nProfil r26 sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r26'\nF r26\\g\\a.txt \"alpha\"\nPlan r26\nRun r26\nGet-ChildItem R:\\syncrust_r26 -Recurse | Select-Object FullName\ncmd /c \"vol R:\"\n# Même profil avec le numéro de série affiché par « vol R: » (format 1234-ABCD) :\nProfil r26b sauvegarde \"\" '%SERIAL=<série de R:>%syncrust_r26b'\nF r26b\\g\\b.txt \"beta\"\nRun r26b\nGet-ChildItem R:\\syncrust_r26b -Recurse | Select-Object FullName",
+   "att": "Le plan et l'exécution visent R:\\syncrust_r26 (Copies : 1, code=0) ; R:\\syncrust_r26\\a.txt existe. Idem pour r26b avec le numéro de série, en majuscules ou minuscules, avec ou sans tiret. Aucune erreur rouge."
+  },
+  {
+   "id": "R-27",
+   "s": "Réseau, coffre et volumes",
+   "t": "Deux volumes de même étiquette : le profil refuse de démarrer, sauf %IGNORE_ERR% (CLI, suite du test précédent)",
+   "steps": "# R: est attaché. Second disque virtuel avec la MÊME étiquette, lettre S:\n$VHD2 = \"$env:TEMP\\sr_b.vhdx\"; Remove-Item $VHD2 -Force -ErrorAction SilentlyContinue\n@\"\ncreate vdisk file=\"$VHD2\" maximum=64 type=expandable\nselect vdisk file=\"$VHD2\"\nattach vdisk\ncreate partition primary\nformat fs=ntfs label=\"SR_TEST_A\" quick\nassign letter=S\n\"@ | diskpart\nProfil r27 sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r27'\nF r27\\g\\a.txt \"alpha\"\nRun r27\nGet-ChildItem R:\\syncrust_r27, S:\\syncrust_r27 -ErrorAction SilentlyContinue\n# Tolérance explicite :\nProfil r27b sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r27b%IGNORE_ERR%'\nF r27b\\g\\a.txt \"alpha\"\nRun r27b\nGet-ChildItem R:\\syncrust_r27b, S:\\syncrust_r27b -ErrorAction SilentlyContinue",
+   "att": "r27 : « Volume : 2 volumes ont l'étiquette « SR_TEST_A » (R:\\, S:\\) ; utilisez %SERIALVOL=…% … ou ajoutez %IGNORE_ERR% … », code=2, aucun fichier copié, aucun dossier syncrust_r27. r27b : copie réussie (code=0) sur UN seul des deux volumes (R: en pratique, choix déterministe)."
+  },
+  {
+   "id": "R-28",
+   "s": "Compression",
+   "t": "Un zip par fichier (compression par_fichier) : lecture par MCP, second passage sans réécriture",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r28/g/a.txt\",\"contenu\":\"contenu de a\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r28/g/sous/b.txt\",\"contenu\":\"contenu de b\",\"mtime\":1700000005}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r28/g/photo.png\",\"contenu\":\"pas vraiment une image\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r03/r28/p.toml\",\"gauche\":\"r03/r28/g\",\"droite\":\"r03/r28/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"par_fichier\"}}}\nMCP syncrust_executer {\"profil\":\"r03/r28/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r28/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r28/d\"}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r28/d/sous/b.txt.zip\",\"verifier\":true}\nMCP syncrust_executer {\"profil\":\"r03/r28/p.toml\",\"simulation\":false}",
+   "att": "Simulation : copies = 3, rien d'écrit dans d. Exécution réelle : code 0 ; d contient a.txt.zip, sous/b.txt.zip et photo.png.zip, et AUCUN fichier non compressé (pas de a.txt). syncrust_lister_zip : marqueur « syncrust:par_fichier:1 », nb_entrees = 1, entrée « b.txt » de taille 12, mtime = 1700000005 (date d'origine conservée), verifie = true, chiffree = false. Second passage : copies = 0, suppressions = 0, archives non réécrites (mêmes tailles et dates dans syncrust_lister)."
+  },
+  {
+   "id": "R-29",
+   "s": "Compression",
+   "t": "Archive unique (compression unique) : création, lecture, second passage",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r29/g/a.txt\",\"contenu\":\"contenu de a\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r29/g/sous/b.txt\",\"contenu\":\"contenu de b\",\"mtime\":1700000005}\nMCP syncrust_creer_profil {\"profil\":\"r03/r29/essai.toml\",\"gauche\":\"r03/r29/g\",\"droite\":\"r03/r29/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\"}}}\nMCP syncrust_executer {\"profil\":\"r03/r29/essai.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r29/essai.toml\",\"simulation\":false}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r29/d/essai.zip\",\"verifier\":true}\nMCP syncrust_executer {\"profil\":\"r03/r29/essai.toml\",\"simulation\":false}\nVariante : \"nom_archive\":\"sauve.zip\" (profil p2.toml, droite r03/r29/d2) puis syncrust_lister {\"dossier\":\"r03/r29/d2\"}",
+   "att": "Simulation : copies = 2 et d/essai.zip n'existe pas. Exécution réelle : code 0, d/essai.zip existe (le nom par défaut est %PROFILENAME%.zip). syncrust_lister_zip : marqueur « syncrust:unique:1 », verifie = true, entrées « a.txt », « sous/ » et « sous/b.txt » (taille 12, mtime 1700000005). Second passage : copies = 0, code 0. Variante : l'archive de d2 s'appelle « sauve.zip »."
+  },
+  {
+   "id": "R-30",
+   "s": "Compression",
+   "t": "Chiffrement AES-256 avec un secret du coffre (mot de passe jamais exposé)",
+   "steps": "MCP syncrust_secret_definir {\"nom\":\"zip-secret\",\"mot_de_passe\":\"Zip-Recette-Qx47\"}\nMCP syncrust_secret_definir {\"nom\":\"zip-autre\",\"mot_de_passe\":\"Autre-Mot-De-Passe-Pm82\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r30/g/a.txt\",\"contenu\":\"contenu de a\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r03/r30/p.toml\",\"gauche\":\"r03/r30/g\",\"droite\":\"r03/r30/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\",\"chiffrement\":\"aes256\",\"mot_de_passe\":\"zip-secret\"}}}\nMCP syncrust_executer {\"profil\":\"r03/r30/p.toml\",\"simulation\":false}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r30/d/p.zip\",\"mot_de_passe_secret\":\"zip-secret\",\"verifier\":true}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r30/d/p.zip\",\"mot_de_passe_secret\":\"zip-autre\",\"verifier\":true}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r30/d/p.zip\",\"mot_de_passe_secret\":\"absent\"}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r30/d/p.zip\"}",
+   "att": "Exécution : code 0, journal « Destination : archive ZIP unique … (Deflate niveau 6, AES-256) ». Lecture avec zip-secret : verifie = true, entrée « a.txt » avec chiffree = true. Avec zip-autre : erreur « mot de passe incorrect ». Avec « absent » : erreur « secret « absent » introuvable dans le coffre ». Sans nom : les secrets du coffre sont essayés et la lecture réussit. Aucune réponse, aucun journal ne contient « Zip-Recette-Qx47 » ni « Autre-Mot-De-Passe-Pm82 »."
+  },
+  {
+   "id": "R-31",
+   "s": "Compression",
+   "t": "Miroir et archive unique : entrées retirées, modifiées, ajoutées ; convergence",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r31/g/a.txt\",\"contenu\":\"a v1\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r31/g/b.txt\",\"contenu\":\"b v1\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r31/g/sous/c.txt\",\"contenu\":\"c v1\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r03/r31/p.toml\",\"gauche\":\"r03/r31/g\",\"droite\":\"r03/r31/d\",\"mode\":\"miroir\",\"options\":{\"compression\":{\"mode\":\"unique\"}}}\nMCP syncrust_executer {\"profil\":\"r03/r31/p.toml\",\"simulation\":false}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r31/g/a.txt\",\"contenu\":\"a v2 modifié\",\"mtime\":1700000100}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r31/g/nouveau.txt\",\"contenu\":\"tout neuf\",\"mtime\":1700000100}\nMCP syncrust_supprimer {\"chemin\":\"r03/r31/g/b.txt\"}\nMCP syncrust_supprimer {\"chemin\":\"r03/r31/g/sous\"}\nMCP syncrust_executer {\"profil\":\"r03/r31/p.toml\",\"simulation\":false}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r31/d/p.zip\",\"verifier\":true}\nMCP syncrust_executer {\"profil\":\"r03/r31/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r31/d\"}",
+   "att": "Second passage réel : copies = 2, suppressions = 3, code 0. L'archive contient exactement « a.txt » (taille de « a v2 modifié ») et « nouveau.txt » ; b.txt, sous/ et sous/c.txt ont disparu. Troisième passage : copies = 0, suppressions = 0. d ne contient que p.zip (aucun *.syncrust.tmp)."
+  },
+  {
+   "id": "R-32",
+   "s": "Compression",
+   "t": "Archive étrangère jamais remplacée ni supprimée (par_fichier et unique ; Compress-Archive par l'utilisateur)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r32/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r32/g/faux\",\"contenu\":\"contenu source\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r32/d/notes.txt\",\"contenu\":\"mes notes\"}\nPowerShell : Set-Content \"$env:TEMP\\perso.txt\" \"archive de l'utilisateur\"; Compress-Archive \"$env:TEMP\\perso.txt\" \"<dossier de test>\\r03\\r32\\d\\faux.zip\"; Copy-Item \"<dossier de test>\\r03\\r32\\d\\faux.zip\" \"<dossier de test>\\r03\\r32\\d\\p2.zip\"\nMCP syncrust_creer_profil {\"profil\":\"r03/r32/p.toml\",\"gauche\":\"r03/r32/g\",\"droite\":\"r03/r32/d\",\"mode\":\"miroir\",\"options\":{\"compression\":{\"mode\":\"par_fichier\"}}}\nMCP syncrust_plan {\"profil\":\"r03/r32/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r32/p.toml\",\"simulation\":false}\nMCP syncrust_supprimer {\"chemin\":\"r03/r32/g/faux\"}\nMCP syncrust_executer {\"profil\":\"r03/r32/p.toml\",\"simulation\":false}\nMCP syncrust_creer_profil {\"profil\":\"r03/r32/p2.toml\",\"gauche\":\"r03/r32/g\",\"droite\":\"r03/r32/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\"}}}\nMCP syncrust_plan {\"profil\":\"r03/r32/p2.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r32/p2.toml\",\"simulation\":false}\nPowerShell : Get-FileHash \"<dossier de test>\\r03\\r32\\d\\faux.zip\", \"<dossier de test>\\r03\\r32\\d\\p2.zip\"",
+   "att": "par_fichier : le plan avertit au sujet de notes.txt et de faux.zip (étrangers) et n'y touche pas. Exécution : a.txt.zip est créé ; une erreur « faux.zip … jamais remplacée » (code 2) car « faux » devrait s'écrire dans faux.zip ; faux.zip et notes.txt restent intacts. Après suppression de g/faux : code 0, faux.zip et notes.txt toujours là (le miroir ne supprime pas les étrangers). unique : le profil p2 (archive p2.zip sans marqueur SyncRust) est refusé au plan et à l'exécution avec un message qui cite le « marqueur » ; p2.zip est inchangé (empreinte identique à celle de faux.zip, copie de départ)."
+  },
+  {
+   "id": "R-33",
+   "s": "Compression",
+   "t": "Combinaisons de compression refusées avant tout effet (MCP)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r33/a.toml\",\"gauche\":\"r03/r33/g\",\"droite\":\"r03/r33/d\",\"mode\":\"synchro\",\"options\":{\"compression\":{\"mode\":\"unique\"}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r33/b.toml\",\"gauche\":\"r03/r33/g\",\"droite\":\"r03/r33/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\"},\"versions\":{\"droite\":true}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r33/c.toml\",\"gauche\":\"r03/r33/g\",\"droite\":\"r03/r33/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\",\"nom_archive\":\"../x.zip\"}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r33/e.toml\",\"gauche\":\"r03/r33/g\",\"droite\":\"r03/r33/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\",\"chiffrement\":\"aes256\"}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r33/f.toml\",\"gauche\":\"r03/r33/g\",\"droite\":\"r03/r33/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\",\"chiffrement\":\"aes256\",\"mot_de_passe\":\"inexistant\"}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r33/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_executer {\"profil\":\"r03/r33/f.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r33\"}",
+   "att": "Refus à la création : « la compression est incompatible avec le mode synchro » ; « le mode de compression « unique » est incompatible avec versions.droite (utilisez la rotation %AUTOINC%) » ; « compression.nom_archive doit être un nom de fichier simple… » ; « compression.chiffrement exige compression.mot_de_passe (nom d'une entrée du coffre de secrets) ». Le profil f.toml est accepté (le secret n'est lu qu'à l'exécution) mais l'exécution échoue avec un message qui cite le secret « inexistant » sans aucune valeur ; aucune archive n'est créée dans d et aucun fichier de profil n'existe pour a, b, c, e."
+  },
+  {
+   "id": "R-34",
+   "s": "Compression",
+   "t": "Ouverture des archives avec 7-Zip (par l'utilisateur)",
+   "steps": "# Reprendre les archives des tests « un zip par fichier », « archive unique » et « AES-256 » dans le dossier de test.\n# 1. Avec 7-Zip (explorateur de fichiers) : ouvrir r03\\r29\\d\\essai.zip (test « archive unique »), puis extraire.\n# 2. Ouvrir l'archive chiffrée du test AES-256 : 7-Zip demande un mot de passe ; saisir « Zip-Recette-Qx47 », puis extraire.\n# 3. En ligne de commande (si 7z.exe est dans le PATH) :\n7z t \"<dossier de test>\\r03\\r30\\d\\p.zip\" -pZip-Recette-Qx47\n7z l -slt \"<dossier de test>\\r03\\r29\\d\\essai.zip\"\n7z t \"<dossier de test>\\r03\\r30\\d\\p.zip\" -pFaux",
+   "att": "Les archives s'ouvrent sans avertissement. L'archive unique contient a.txt, sous\\b.txt avec la date de modification d'origine (14/11/2023 23:13:25 UTC, à l'heure locale près) et le contenu attendu. L'archive chiffrée demande un mot de passe, « Zip-Recette-Qx47 » l'ouvre (méthode AES-256) et les fichiers extraits sont identiques aux sources ; `7z t` annonce « Everything is Ok ». Avec « -pFaux » : erreur « Wrong password »."
+  },
+  {
+   "id": "R-35",
+   "s": "Défauts v0.2 corrigés",
+   "t": "syncrust_supprimer ne suit plus un lien (MCP, liens symboliques : serveur élevé ou mode développeur)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r35/g/f.txt\",\"contenu\":\"f\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r35/d/lien\",\"cible\":\"../g\",\"type\":\"symbolique_dossier\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r35/d/lien_fichier\",\"cible\":\"../g/f.txt\",\"type\":\"symbolique_fichier\"}\nMCP syncrust_supprimer {\"chemin\":\"r03/r35/d/lien\"}\nMCP syncrust_supprimer {\"chemin\":\"r03/r35/d/lien_fichier\"}\nMCP syncrust_lister {\"dossier\":\"r03/r35\"}\nMCP syncrust_supprimer {\"chemin\":\".\"}",
+   "att": "Les deux liens sont supprimés seuls ; g/f.txt existe toujours (taille 1). La suppression de « . » (la racine) est refusée."
+  },
+  {
+   "id": "R-36",
+   "s": "Défauts v0.2 corrigés",
+   "t": "Un journal par exécution, même dans la même seconde (nom unique, y compris en cas d'échec)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r36/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r36/p.toml\",\"gauche\":\"r03/r36/g\",\"droite\":\"r03/r36/d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_executer {\"profil\":\"r03/r36/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r36/p.toml\"}\nMCP syncrust_lire_journal {\"chemin\":\"r03/r36/journaux\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r36/q.toml\",\"gauche\":\"r03/r36/absent\",\"droite\":\"r03/r36/d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_executer {\"profil\":\"r03/r36/q.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r36/q.toml\"}\nMCP syncrust_lire_journal {\"chemin\":\"r03/r36/journaux\"}",
+   "att": "Après les deux premières exécutions : deux fichiers de journal distincts dans r03/r36/journaux (nom de la forme <profil>_<AAAAMMJJ-HHMMSS>.log, avec un suffixe _1 si les deux exécutions tombent dans la même seconde), aucun écrasé. Les deux exécutions sur un dossier gauche absent échouent mais écrivent chacune un journal : quatre fichiers au total."
+  },
+  {
+   "id": "R-37",
+   "s": "Défauts v0.2 corrigés",
+   "t": "Programme « avant » lancé par cmd : argument avec guillemets et espaces (serveur avec --autoriser-programmes)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r37/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r37/dossier avec espace/x.txt\",\"contenu\":\"x\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r37/p.toml\",\"gauche\":\"r03/r37/g\",\"droite\":\"r03/r37/d\",\"mode\":\"sauvegarde\",\"options\":{\"programme_avant\":{\"commande\":\"cmd\",\"arguments\":[\"/C\",\"echo ok> \\\"<dossier de test>\\\\r03\\\\r37\\\\dossier avec espace\\\\o.txt\\\"\"],\"attendre\":true}}}\nMCP syncrust_executer {\"profil\":\"r03/r37/p.toml\"}\nMCP syncrust_lister {\"dossier\":\"r03/r37/dossier avec espace\"}\nMCP syncrust_executer {\"profil\":\"r03/r37/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r37/dossier avec espace\"}",
+   "att": "Simulation : le programme n'est pas exécuté (pas de o.txt). Exécution réelle : code_retour 0, o.txt est créé dans « dossier avec espace » (taille 4 : « ok » et fin de ligne) ; a.txt est copié dans d."
+  },
+  {
+   "id": "R-38",
+   "s": "Défauts v0.2 corrigés",
+   "t": "Miroir : un dossier conservé parce qu'il ne contient que des éléments exclus ne répète plus d'avertissement",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r38/g/a.txt\",\"contenu\":\"a\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r38/d/a.txt\",\"contenu\":\"a\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r38/d/orphelin/x.db-wal\",\"contenu\":\"x\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r38/p.toml\",\"gauche\":\"r03/r38/g\",\"droite\":\"r03/r38/d\",\"mode\":\"miroir\"}\nMCP syncrust_plan {\"profil\":\"r03/r38/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r38/p.toml\",\"simulation\":false}\nMCP syncrust_plan {\"profil\":\"r03/r38/p.toml\"}\nMCP syncrust_executer {\"profil\":\"r03/r38/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r03/r38/d\"}",
+   "att": "Les deux plans : aucune action supprimer_d et avertissements vides. Les deux exécutions : suppressions = 0, rapport.avertissements vide, code_retour 0. d/orphelin/x.db-wal existe toujours (fichier exclu par défaut, jamais supprimé)."
+  },
+  {
+   "id": "R-39",
+   "s": "Divers MCP",
+   "t": "Chemins réseau : refusés sauf sous un préfixe --racine-reseau (serveur lancé avec --racine-reseau \\\\127.0.0.1\\sr_test)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r39/a.toml\",\"gauche\":\"r03/r39/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r39\",\"mode\":\"sauvegarde\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r39/b.toml\",\"gauche\":\"r03/r39/g\",\"droite\":\"//127.0.0.1/SR_TEST/r39\",\"mode\":\"sauvegarde\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r39/c.toml\",\"gauche\":\"r03/r39/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\autre\\\\d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r39/d.toml\",\"gauche\":\"r03/r39/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test2\\\\d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r39/e.toml\",\"gauche\":\"r03/r39/g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\..\\\\autre\\\\d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r39/f.toml\",\"gauche\":\"r03/r39/g\",\"droite\":\"r03/r39/d\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"x\"}}}}",
+   "att": "Acceptés : a.toml et b.toml (préfixe reconnu sans tenir compte de la casse ni du type de séparateur). Refusés : c.toml (autre partage), d.toml (« sr_test2 » n'est pas « sr_test »), e.toml (remontée par « .. »), et f.toml (une section reseau n'a de sens que sur un partage autorisé)."
+  },
+  {
+   "id": "R-40",
+   "s": "Divers MCP",
+   "t": "Serveur lancé SANS options : réseau, VSS et programmes refusés ; --racine-reseau invalide (second serveur MCP avec la seule option --racine)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r03/r40/a.toml\",\"gauche\":\"r03/r40/g\",\"droite\":\"\\\\\\\\nas\\\\save\\\\d\",\"mode\":\"sauvegarde\"}\nMCP syncrust_creer_profil {\"profil\":\"r03/r40/b.toml\",\"gauche\":\"r03/r40/g\",\"droite\":\"r03/r40/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"vss\":\"si_verrouille\"}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r40/c.toml\",\"gauche\":\"r03/r40/g\",\"droite\":\"r03/r40/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"vss\":\"toujours\"}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r40/e.toml\",\"gauche\":\"r03/r40/g\",\"droite\":\"r03/r40/d\",\"mode\":\"sauvegarde\",\"options\":{\"verrous\":{\"vss\":\"non\",\"essais\":2}}}\nMCP syncrust_creer_profil {\"profil\":\"r03/r40/f.toml\",\"gauche\":\"r03/r40/g\",\"droite\":\"r03/r40/d\",\"mode\":\"sauvegarde\",\"options\":{\"programme_avant\":{\"commande\":\"cmd\",\"arguments\":[\"/C\",\"exit\"]}}}\nPowerShell : .\\syncrust-mcp.exe --racine \"$env:TEMP\\mcp_x\" --racine-reseau C:\\x ; \"code=$LASTEXITCODE\"\nPowerShell : .\\syncrust-mcp.exe --racine \"$env:TEMP\\mcp_x\" --racine-reseau ; \"code=$LASTEXITCODE\"",
+   "att": "a.toml : refusé avec un message qui cite « --racine-reseau » et ne reprend pas le chemin « nas ». b.toml et c.toml : refusés avec un message qui cite « --autoriser-vss ». e.toml : accepté (vss = non et réessais restent permis). f.toml : refusé (programmes refusés sans --autoriser-programmes). Les deux lancements en PowerShell : message « --racine-reseau attend un partage de la forme \\\\hote\\partage », code=2."
+  },
+  {
+   "id": "R-41",
+   "s": "Divers MCP",
+   "t": "Réponses des outils v0.3 : chemins relatifs à la racine, jamais de chemin absolu, de SID ni de nom d'utilisateur",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r41/g/a.txt\",\"contenu\":\"a\"}\nMCP syncrust_creer_lien {\"chemin\":\"r03/r41/g/b.txt\",\"cible\":\"a.txt\",\"type\":\"physique\"}\nMCP syncrust_lire_securite {\"chemin\":\"r03/r41/g/a.txt\"}\nMCP syncrust_definir_securite {\"chemin\":\"r03/r41/g/a.txt\",\"aces\":[]}\nMCP syncrust_definir_attributs {\"chemin\":\"r03/r41/g/a.txt\",\"archive\":true}\nMCP syncrust_creer_profil {\"profil\":\"r03/r41/p.toml\",\"gauche\":\"r03/r41/g\",\"droite\":\"r03/r41/d\",\"mode\":\"sauvegarde\",\"options\":{\"compression\":{\"mode\":\"unique\"}}}\nMCP syncrust_executer {\"profil\":\"r03/r41/p.toml\",\"simulation\":false}\nMCP syncrust_lister_zip {\"chemin\":\"r03/r41/d/p.zip\"}\nChercher dans chaque réponse : « <dossier de test> », le nom de l'utilisateur Windows, « S-1-5-21 ».",
+   "att": "Les réponses de syncrust_creer_lien, syncrust_lire_securite, syncrust_definir_securite, syncrust_definir_attributs et syncrust_lister_zip donnent des chemins relatifs à la racine (« r03/r41/g/b.txt »…) et ne contiennent ni le dossier de test, ni le nom d'utilisateur, ni aucun SID « S-1-5-21… »."
+  },
+  {
+   "id": "R-42",
+   "s": "Divers MCP",
+   "t": "Coffre du serveur MCP confiné à <racine>/data/secrets, outils en écriture seule",
+   "steps": "MCP syncrust_secret_definir {\"nom\":\"s1\",\"utilisateur\":\"u1\",\"mot_de_passe\":\"Mdp-Recette-Aa11\"}\nMCP syncrust_secret_definir {\"nom\":\"s1\",\"utilisateur\":\"u1\",\"mot_de_passe\":\"Mdp-Recette-Bb22\"}\nMCP syncrust_secret_lister {}\nMCP syncrust_lister {\"dossier\":\"data/secrets\"}\nMCP syncrust_secret_supprimer {\"nom\":\"s1\"}\nMCP syncrust_secret_supprimer {\"nom\":\"s1\"}\nMCP syncrust_secret_lister {}\nMCP syncrust_secret_definir {\"nom\":\"s2\",\"mot_de_passe\":\"\"}",
+   "att": "Premier appel : {\"nom\":\"s1\",\"enregistre\":true,\"remplace\":false} ; le deuxième : remplace = true. La liste ne renvoie que les noms (« s1 »), jamais un identifiant ni un mot de passe. data/secrets contient coffre.cle et coffre.toml (dans la racine de test, pas à côté de l'exécutable). Suppression : supprime = true puis false. Liste vide. Aucune réponse ne contient « Mdp-Recette-Aa11 » ni « Mdp-Recette-Bb22 ». Le dernier appel (mot de passe vide) est accepté ou refusé avec un message sans valeur."
+  },
+  {
+   "id": "R-43",
+   "s": "Divers MCP",
+   "t": "Outil syncrust_verrouiller : limites et confinement (Windows)",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r03/r43/f.txt\",\"contenu\":\"x\"}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r43/f.txt\",\"secondes\":0}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r43/f.txt\",\"secondes\":301}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r43/absent.txt\",\"secondes\":5}\nMCP syncrust_verrouiller {\"chemin\":\"../dehors.txt\",\"secondes\":5}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r43\",\"secondes\":5}\nMCP syncrust_verrouiller {\"chemin\":\"r03/r43/f.txt\",\"secondes\":10,\"mode\":\"exclusif\"}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r03/r43/f.txt\",\"contenu\":\"y\"}",
+   "att": "secondes = 0 ou 301 : « « secondes » doit être compris entre 1 et 300 ». Fichier absent, dossier : « le chemin doit désigner un fichier existant ». « ../dehors.txt » : refusé (racine). Le verrou valide rend la main aussitôt avec verrou_reel = true ; l'écriture qui suit pendant les 10 s échoue (fichier utilisé par un autre processus), puis réussit une fois le verrou expiré."
+  },
+  {
+   "id": "R-44",
+   "s": "Nettoyage",
+   "t": "Nettoyer après la recette (par l'utilisateur, PowerShell ADMINISTRATEUR)",
+   "steps": "Remove-SmbShare -Name sr_test -Force\nRemove-LocalUser -Name sr_test\nRemove-Item 'C:\\sr_test_partage' -Recurse -Force\nforeach ($v in \"$env:TEMP\\sr_a.vhdx\", \"$env:TEMP\\sr_b.vhdx\") { if (Test-Path $v) { \"select vdisk file=`\"$v`\"`ndetach vdisk\" | diskpart; Remove-Item $v -Force } }\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\nRemove-Item \"$env:TEMP\\recette03\", \"$env:TEMP\\recette03_hors\", \"$env:TEMP\\perso.txt\", \"$env:TEMP\\mcp_x\" -Recurse -Force -ErrorAction SilentlyContinue\nnet use\nGet-SmbShare sr_test -ErrorAction SilentlyContinue\nGet-LocalUser sr_test -ErrorAction SilentlyContinue\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\n# Puis supprimer le dossier r03 de la racine de test (MCP : syncrust_supprimer {\"chemin\":\"r03\"}) et retirer les options --autoriser-vss, --autoriser-programmes et --racine-reseau de la configuration MCP si elles ne servent plus.",
+   "att": "Aucune erreur. `net use` ne liste aucune connexion vers 127.0.0.1, le partage et le compte sr_test n'existent plus, les deux disques virtuels sont détachés et leurs fichiers supprimés, le compte d'instantanés VSS est celui d'avant la recette."
+  }
+ ]
+}
