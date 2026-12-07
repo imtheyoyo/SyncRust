@@ -1,0 +1,25 @@
+//! Les exemples TOML du README doivent rester valides : chaque bloc
+//! ```` ```toml ```` est lu comme un profil (complété par les champs de base) et
+//! passe la vérification de cohérence.
+
+use syncrust_core::Profil;
+
+#[test]
+fn les_exemples_toml_du_readme_sont_des_profils_valides() {
+    let readme = include_str!("../../../README.md");
+    let mut nb = 0;
+    let mut rest = readme;
+    while let Some(debut) = rest.find("```toml\n") {
+        let apres = &rest[debut + "```toml\n".len()..];
+        let fin = apres.find("```").expect("bloc toml non fermé");
+        let bloc = &apres[..fin];
+        let texte =
+            format!("nom = \"t\"\ngauche = \"a\"\ndroite = \"b\"\nmode = \"sauvegarde\"\n{bloc}");
+        let p: Profil = toml::from_str(&texte).unwrap_or_else(|e| panic!("{e}\n{texte}"));
+        p.verifier_coherence()
+            .unwrap_or_else(|e| panic!("{e}\n{texte}"));
+        nb += 1;
+        rest = &apres[fin..];
+    }
+    assert!(nb >= 7, "{nb} blocs TOML trouvés");
+}

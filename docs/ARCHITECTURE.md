@@ -157,20 +157,21 @@ Tous les champs v0.3 ont une valeur par défaut qui reproduit le comportement v0
 
 ## Modules v0.3 (`syncrust-core/src/`)
 
-| Module | Rôle |
-|---|---|
-| `session.rs` | `Session` : connexions réseau, instantanés, capacités de sécurité, racines de lecture ; `OptionsLancement` |
-| `win.rs`, `privileges.rs` | accès Windows minimal (chemins longs, privilèges `SeBackupPrivilege`, etc.) ; `unsafe` réservé à l'API Windows, `// SAFETY:` obligatoire (lint `undocumented_unsafe_blocks`) |
-| `securite.rs` | copie et comparaison de la sécurité NTFS |
-| `liens.rs` | liens symboliques, jonctions, liens physiques |
-| `verrous.rs`, `vss.rs` | `LecteurSource` (relecture, sauvegarde, instantané) ; instantanés VSS |
-| `reseau.rs`, `volumes.rs` | connexions `\\hote\partage` ; variables de volume |
-| `secrets.rs` | `Secret`, `Coffre` (`Coffre::en_memoire` pour les tests) |
-| `emplacement.rs`, `compression/` | trait `Emplacement` (destination non disque) ; archives ZIP |
-| `elevation.rs` | décision d'élévation, vérification |
+Chaque module garde un noyau pur, testé sous Linux, et isole l'accès à l'API Windows (code `unsafe` réservé à ces fichiers, `// SAFETY:` obligatoire).
 
-Chaque module du lot 0 non complet est un module documenté dont les signatures sont figées ; les lots A à D ne modifient que les corps.
+- **`session.rs`** : `OptionsLancement` (interactivité, coffre, confinement, autorisations VSS et réseau) et `Session`, qui vit le temps d'une exécution. Elle possède les connexions réseau, les instantanés VSS et les capacités de sécurité, et les libère dans l'ordre inverse de leur création, même sur erreur ou panique.
+- **`privileges.rs`** : jeton du processus. `GardePrivileges` active un privilège (sauvegarde, restauration, sécurité, prise de possession, lien symbolique) le temps d'une opération et rétablit l'état précédent à sa destruction ; les gardes simultanées sont comptées. `est_eleve()` indique l'élévation ; hors Windows rien ne s'active. `win.rs` porte le reste de l'accès Windows (chemins longs).
+- **`liens.rs`** (et `liens_win.rs`) : liens symboliques, jonctions et liens physiques. Noyau pur (`corriger_cible`, `decider_suivi`, `analyser_reparse`) ; identité de fichier pour détecter les cycles et regrouper les liens physiques. Le moteur n'écrit ni ne supprime jamais à travers un lien.
+- **`securite.rs`** (et `securite_win.rs`) : lecture et écriture du descripteur de sécurité (SDDL), empreinte normalisée pour comparer, déclassement des composants selon les privilèges, alias des SID pour le serveur MCP, attributs Windows.
+- **`verrous.rs`** : `LecteurSource`, qui lit un fichier source avec nouvelles tentatives sur un verrou, repli sur un instantané VSS, puis sur le privilège de sauvegarde ; il renvoie les messages à journaliser et la date du contenu lu. Les flux alternatifs ne sont pas copiés par la lecture de sauvegarde.
+- **`vss.rs`** : instantanés de volume. Contexte non persistant, sans writers, libéré par Windows si le processus meurt ; interfaces COM décrites à la main et testées avec un faux fournisseur sous Linux ; jamais en simulation ni pour `plan`.
+- **`elevation.rs`** : décision `elevation = indifferent | toujours | jamais` ; renvoie `Erreur::ElevationRequise` avant le programme « avant ». La relance avec invite UAC est faite par la CLI seule (`syncrust-cli/src/elevation.rs`).
+- **`secrets.rs`** : `Secret` (affichage masqué, effacé à la libération, non sérialisable) et `Coffre` chiffré en AES-256-GCM, protégé par un fichier-clé ou par un mot de passe maître (Argon2id) ; `Coffre::en_memoire` pour les tests.
+- **`reseau.rs`** : chemins `\\hote\partage`, algorithme de connexion (identifiant du coffre, identité courante) sur un trait `Connecteur` (WNet sous Windows, faux en test). Connexion temporaire, fermée à la destruction de la `Connexion` ; une connexion existante n'est jamais fermée en simulation ni pour `plan`.
+- **`volumes.rs`** : énumération des volumes et variables `%LABEL=…%`, `%SERIAL=…%` et voisines ; plusieurs volumes correspondants sont une erreur sauf `%IGNORE_ERR%`. `HWSERIAL` n'est pas pris en charge.
+- **`emplacement.rs`** : trait synchrone `Emplacement` pour une destination qui n'est pas un dossier ordinaire (archive ZIP en v0.3, FTP/SFTP en v0.4) et `executer_vers_emplacement` ; seules les copies, créations de dossier et suppressions à droite y sont possibles.
+- **`compression/`** : deux destinations ZIP, `par_fichier` (`x.ext.zip`) et `unique` (une archive dans `droite`), chiffrement AES-256 (format AE-2), marqueur SyncRust dans le commentaire d'archive, dates conservées exactement (`horodatage`). Lecture de l'archive : `lister_archive` et `lire_marqueur` (outil MCP `syncrust_lister_zip`).
 
 ## Reporté
-- v0.3 en cours : le socle (lot 0) est en place ; ACL NTFS, liens, verrous et VSS, réseau et coffre, compression arrivent par lots (voir `docs/PLAN_v0.3.md`).
+- DPAPI pour la protection du coffre ; numéro de série matériel (`HWSERIAL`) ; copie des flux de données alternatifs en lecture de sauvegarde.
 - Plus tard : base d'intégrité, delta, sauvegarde rapide, arbre de sélection, filtres temporels.
