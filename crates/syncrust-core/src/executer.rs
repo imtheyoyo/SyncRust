@@ -8,7 +8,7 @@ use crate::profil::{Copie, EmplacementVersions, Mode, Profil};
 use crate::scan::joindre;
 use crate::securite;
 use crate::session::Session;
-use crate::verrous::{ContenuCopie, LecteurSource, OrigineLecture};
+use crate::verrous::{ContenuCopie, LecteurSource, Niveau, OrigineLecture};
 use crate::versions;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -493,6 +493,16 @@ fn est_fichier(chemin: &Path) -> bool {
     fs::symlink_metadata(chemin).is_ok_and(|m| m.is_file())
 }
 
+/// Écrit dans le journal les lignes produites par le lecteur de sources.
+fn vider_messages_lecteur(ctx: &Contexte, journal: &mut Journal) {
+    for m in ctx.lecteur.vider_messages() {
+        match m.niveau {
+            Niveau::Info => journal.info(&m.texte),
+            Niveau::Avertissement => journal.avertissement(&m.texte),
+        }
+    }
+}
+
 fn copier(
     ctx: &Contexte,
     src_cote: Cote,
@@ -505,7 +515,9 @@ fn copier(
     let src = joindre(ctx.racine_lecture(src_cote), chemin);
     let dst = joindre(ctx.racine_ecriture(dst_cote), chemin);
     journal.detail(&format!("Copie ({sens}) : {chemin}"));
-    let meta = match fs::metadata(&src) {
+    // Par le lecteur : un accès refusé sur les attributs suit la même règle que la
+    // lecture (repli sur le privilège de sauvegarde si le profil l'autorise).
+    let meta = match ctx.lecteur.metadonnees(&src) {
         Ok(m) => m,
         Err(e) => return erreur(r, journal, format!("Copie de {chemin} impossible : {e}")),
     };
@@ -523,7 +535,10 @@ fn copier(
         return;
     }
     let racine_versionnee = versionne.then(|| ctx.racine_ecriture(dst_cote));
-    match copier_fichier(ctx, &src, &dst, chemin, &meta, racine_versionnee, journal) {
+    let resultat = copier_fichier(ctx, &src, &dst, chemin, &meta, racine_versionnee, journal);
+    // Nouvelles tentatives, instantané créé, lecture de sauvegarde : lignes du lecteur.
+    vider_messages_lecteur(ctx, journal);
+    match resultat {
         Ok(succes) => {
             r.copies += 1;
             r.octets += succes.octets;

@@ -2,8 +2,7 @@
 //!
 //! La relance élevée est faite par la CLI seule (jamais par le serveur MCP ni
 //! dans une exécution non interactive) : le moteur se contente de renvoyer
-//! [`Erreur::ElevationRequise`]. Le lot B ajoute les tests de table et la
-//! relance côté CLI.
+//! [`Erreur::ElevationRequise`], avant le programme « avant ».
 
 use crate::erreur::{Erreur, Result};
 use crate::privileges;
@@ -31,10 +30,19 @@ pub fn decider(demande: Elevation, eleve: bool) -> Decision {
 /// Vérifie l'élévation du processus courant pour `p`. À appeler AVANT le
 /// programme « avant ».
 pub fn verifier(p: &Profil) -> Result<()> {
-    match decider(p.elevation, privileges::est_eleve()) {
+    verifier_etat(p.elevation, privileges::est_eleve())
+}
+
+/// Comme [`verifier`], avec l'état d'élévation fourni (pur, testable sans
+/// Windows).
+pub fn verifier_etat(demande: Elevation, eleve: bool) -> Result<()> {
+    match decider(demande, eleve) {
         Decision::Continuer => Ok(()),
         Decision::ElevationRequise => Err(Erreur::ElevationRequise(
-            "le profil exige un processus élevé (administrateur) : relancez en administrateur"
+            "le profil exige un processus élevé (elevation = \"toujours\") : lancez SyncRust \
+             en administrateur. La ligne de commande propose de relancer elle-même dans une \
+             console interactive ; le serveur MCP et les exécutions non interactives \
+             n'ouvrent jamais d'invite d'élévation"
                 .into(),
         )),
         Decision::ElevationInterdite => Err(Erreur::Profil(
@@ -59,6 +67,20 @@ mod tests {
         assert_eq!(decider(Toujours, false), ElevationRequise);
         assert_eq!(decider(Jamais, false), Continuer);
         assert_eq!(decider(Jamais, true), ElevationInterdite);
+    }
+
+    #[test]
+    fn verifier_etat_donne_l_erreur_attendue() {
+        use Elevation::*;
+        assert!(verifier_etat(Indifferent, false).is_ok());
+        assert!(verifier_etat(Toujours, true).is_ok());
+        assert!(verifier_etat(Jamais, false).is_ok());
+        let e = verifier_etat(Toujours, false).unwrap_err();
+        assert!(matches!(e, Erreur::ElevationRequise(_)), "{e}");
+        assert!(e.to_string().contains("administrateur"));
+        assert!(e.to_string().contains("MCP"), "message clair pour le MCP");
+        let e = verifier_etat(Jamais, true).unwrap_err();
+        assert!(matches!(e, Erreur::Profil(_)), "{e}");
     }
 
     #[test]

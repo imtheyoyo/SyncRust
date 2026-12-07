@@ -18,8 +18,10 @@ rpassword.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Relance élevée (lot B) : ShellExecuteExW « runas », attente du processus.
+# `Win32_System_Registry` : exigé par windows-sys pour SHELLEXECUTEINFOW (champ HKEY).
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
