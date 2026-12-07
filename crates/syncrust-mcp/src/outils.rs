@@ -426,15 +426,19 @@ fn resoudre_ou_reseau(racine: &Path, p: &str, cfg: &Config) -> Result<PathBuf, S
 
 /// Options de lancement du serveur : jamais interactif, tout lien reste dans la
 /// racine, coffre confiné (lot C), VSS et réseau selon `cfg`.
-fn options_lancement(racine: &Path, cfg: &Config, verbeux: bool) -> OptionsLancement {
-    OptionsLancement {
+fn options_lancement(
+    racine: &Path,
+    cfg: &Config,
+    verbeux: bool,
+) -> Result<OptionsLancement, String> {
+    Ok(OptionsLancement {
         verbeux,
         interactif: false,
-        coffre: outils_secrets::coffre_mcp(racine),
+        coffre: Some(outils_secrets::coffre_mcp(racine)?),
         confinement: Some(racine.to_path_buf()),
         racines_reseau: cfg.racines_reseau.clone(),
         autoriser_vss: cfg.autoriser_vss,
-    }
+    })
 }
 
 fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
@@ -528,7 +532,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
         }
         "syncrust_plan" => {
             let (p, _) = charger(racine, a, cfg)?;
-            let options = options_lancement(racine, cfg, false);
+            let options = options_lancement(racine, cfg, false)?;
             let (plan, avert_scan) = calculer_plan(&p, &options).map_err(|e| e.to_string())?;
             // Chemins déjà figés par `confiner` : l'état se lit tel quel.
             let base_presente = Etat::charger(&p).map_err(|e| e.to_string())?.is_some();
@@ -574,7 +578,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
             let verbeux = a.get("verbeux").and_then(Value::as_bool).unwrap_or(false);
             let dossier = chemin.parent().unwrap_or(racine).join("journaux");
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
-            let options = options_lancement(racine, cfg, verbeux);
+            let options = options_lancement(racine, cfg, verbeux)?;
             let r = lancer_avec_options(&p, sim, &dossier, &options).map_err(|e| e.to_string())?;
             let journal = r
                 .journal

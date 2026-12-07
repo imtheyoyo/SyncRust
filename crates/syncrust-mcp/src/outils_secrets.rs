@@ -100,10 +100,19 @@ fn supprimer(a: &Value, racine: &Path) -> Result<Value, String> {
 
 /// Coffre transmis au moteur pour les exécutions et plans du serveur : celui de
 /// `<racine>\data\secrets\` (fichier-clé), relu à chaque appel pour voir les
-/// secrets définis entre-temps. `None` si le dossier sort de la racine ou si le
-/// coffre est illisible (le moteur répond alors « aucun coffre disponible »).
-pub fn coffre_mcp(racine: &Path) -> Option<Arc<Coffre>> {
-    ouvrir(racine).ok().map(Arc::new)
+/// secrets définis entre-temps. Une erreur d'ouverture (coffre altéré, clé
+/// absente, dossier qui sort de la racine) est renvoyée telle quelle : elle ne
+/// se confond jamais avec « aucun coffre ». Le message ne reprend ni chemin
+/// absolu ni détail du fichier, donc aucune valeur secrète.
+pub fn coffre_mcp(racine: &Path) -> Result<Arc<Coffre>, String> {
+    let dossier = dossier_coffre(racine)?;
+    Coffre::ouvrir(&dossier, Protection::FichierCle)
+        .map(Arc::new)
+        .map_err(|_| {
+            "le coffre de secrets de la racine de test (data/secrets) est illisible ou altéré ; \
+             restaurez-le ou supprimez ce dossier pour repartir d'un coffre vide"
+                .to_string()
+        })
 }
 
 #[cfg(test)]
@@ -149,6 +158,31 @@ mod tests {
     }
 
     #[test]
+    fn coffre_altere_est_une_erreur_et_non_aucun_coffre() {
+        let (_t, r) = racine();
+        let cfg = Config::default();
+        appeler(
+            "syncrust_secret_definir",
+            &json!({"nom":"nas","mot_de_passe":"Pw-Unique-91"}),
+            &r,
+            &cfg,
+        )
+        .unwrap()
+        .unwrap();
+        std::fs::write(r.join("data/secrets/coffre.toml"), "pas un coffre = [").unwrap();
+        let e = coffre_mcp(&r).map(|_| ()).unwrap_err();
+        assert!(e.contains("illisible ou altéré"), "{e}");
+        let chemin = r.to_string_lossy();
+        assert!(
+            !e.contains(chemin.as_ref()) && !e.contains("Pw-Unique-91"),
+            "{e}"
+        );
+        // Un coffre absent reste un coffre vide, pas une erreur.
+        let (_t2, r2) = racine();
+        assert!(coffre_mcp(&r2).unwrap().noms().is_empty());
+    }
+
+    #[test]
     fn parametres_refuses_sans_echo_des_valeurs() {
         let (_t, r) = racine();
         let cfg = Config::default();
@@ -184,6 +218,6 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("hors du dossier racine"), "{e}");
         assert!(std::fs::read_dir(dehors.path()).unwrap().next().is_none());
-        assert!(coffre_mcp(&r).is_none());
+        assert!(coffre_mcp(&r).is_err());
     }
 }

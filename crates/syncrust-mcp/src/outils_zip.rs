@@ -52,12 +52,10 @@ fn lister_zip(args: &Value, racine: &Path) -> Result<Value, String> {
         .get("verifier")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let coffre = coffre_mcp(racine);
+    // Un coffre illisible est une erreur, jamais « aucun coffre ».
+    let coffre = coffre_mcp(racine)?;
     let mdp = match args.get("mot_de_passe_secret").and_then(Value::as_str) {
         Some(nom) => {
-            let coffre = coffre
-                .as_ref()
-                .ok_or_else(|| "aucun coffre de secrets disponible sur ce serveur".to_string())?;
             // L'erreur de `lire` ne contient jamais de valeur.
             let secret = coffre.lire(nom).map_err(|e| e.to_string())?;
             Some(secret.mot_de_passe().to_string())
@@ -65,7 +63,7 @@ fn lister_zip(args: &Value, racine: &Path) -> Result<Value, String> {
         None => None,
     };
     let marqueur = lire_marqueur(&chemin).map_err(|e| e.to_string())?;
-    let entrees = lister_archive(&chemin, coffre.as_deref(), mdp.as_deref(), verifier)
+    let entrees = lister_archive(&chemin, Some(&*coffre), mdp.as_deref(), verifier)
         .map_err(|e| e.to_string())?;
     let liste: Vec<Value> = entrees
         .iter()
