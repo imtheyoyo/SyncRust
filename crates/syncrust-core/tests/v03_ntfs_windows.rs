@@ -137,10 +137,16 @@ fn jonction_copiee_comme_lien_et_cible_absolue_corrigee() {
         .expect("jonction recréée");
     assert_eq!(lien.nature, NatureLien::Jonction);
     // Cible sous la racine gauche : réécrite vers la racine droite.
-    let attendu = texte(&b.d.join("reel")).to_lowercase();
+    // Les préfixes `\??\` (jonction) et `\\?\` (racine canonique) sont ignorés.
+    let sans_prefixe = |s: &str| {
+        s.to_lowercase()
+            .trim_start_matches(r"\??\")
+            .trim_start_matches(r"\\?\")
+            .to_string()
+    };
     assert_eq!(
-        lien.cible.to_lowercase().trim_start_matches(r"\??\"),
-        attendu
+        sans_prefixe(&lien.cible),
+        sans_prefixe(&texte(&b.d.join("reel")))
     );
     // Deuxième passage : rien à faire.
     let (plan, _) = calculer_plan(&p, &OptionsLancement::default()).unwrap();
