@@ -78,6 +78,24 @@ pub fn resoudre(racine: &Path, p: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Chemin `p` relatif à la racine, avec `/` (comme `syncrust_lister`) : un
+/// rapport ne contient jamais le chemin absolu de la racine (il révélerait le
+/// nom de l'utilisateur). La racine elle-même s'écrit `.` ; un chemin hors de
+/// la racine (cas exclu par `resoudre`) ne renvoie que son dernier composant.
+pub fn relatif(racine: &Path, p: &Path) -> String {
+    match p.strip_prefix(racine) {
+        Ok(r) if r.as_os_str().is_empty() => ".".to_string(),
+        Ok(r) => r
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => p
+            .file_name()
+            .map_or_else(|| ".".to_string(), |n| n.to_string_lossy().into_owned()),
+    }
+}
+
 pub fn texte<'a>(a: &'a Value, cle: &str) -> Result<&'a str, String> {
     a.get(cle)
         .and_then(Value::as_str)
@@ -679,5 +697,20 @@ fn fusionner(base: &mut Value, ajout: &Value) {
             }
         }
         (b, a) => *b = a.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests_relatif {
+    use super::relatif;
+    use std::path::Path;
+
+    #[test]
+    fn chemin_relatif_a_la_racine() {
+        let r = Path::new("/home/x/racine");
+        assert_eq!(relatif(r, &r.join("d").join("f.txt")), "d/f.txt");
+        assert_eq!(relatif(r, r), ".");
+        // Hors racine (ne doit pas arriver) : seul le dernier composant sort.
+        assert_eq!(relatif(r, Path::new("/ailleurs/secret/f.txt")), "f.txt");
     }
 }

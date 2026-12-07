@@ -17,7 +17,7 @@
 //! Les chemins se résolvent avec `outils::resoudre` (ou `resoudre_sans_suivre`
 //! pour désigner un lien lui-même).
 
-use crate::outils::{resoudre, resoudre_sans_suivre, texte, Config};
+use crate::outils::{relatif, resoudre, resoudre_sans_suivre, texte, Config};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use syncrust_core::liens;
@@ -132,7 +132,7 @@ fn creer_lien(a: &Value, racine: &Path) -> Result<Value, String> {
     let cible = texte(a, "cible")?;
     let genre = texte(a, "type")?;
     if std::fs::symlink_metadata(&chemin).is_ok() {
-        return Err(format!("{} existe déjà", s(&chemin)));
+        return Err(format!("{} existe déjà", relatif(racine, &chemin)));
     }
     let parent = chemin
         .parent()
@@ -180,7 +180,7 @@ fn creer_lien(a: &Value, racine: &Path) -> Result<Value, String> {
             )
         }
     }
-    Ok(json!({"lien":s(&chemin),"cible":cible,"type":genre}))
+    Ok(json!({"lien":relatif(racine, &chemin),"cible":cible,"type":genre}))
 }
 
 /// Description lisible d'une ACE, SID remplacé par un alias.
@@ -212,7 +212,7 @@ fn lire_securite(a: &Value, racine: &Path) -> Result<Value, String> {
     );
     let dacl: Vec<Value> = analyse.dacl.iter().map(|x| ace_json(x, c)).collect();
     Ok(json!({
-        "chemin": s(&chemin),
+        "chemin": relatif(racine, &chemin),
         "proprietaire": alias(&analyse.proprietaire),
         "groupe": alias(&analyse.groupe),
         "dacl_protegee": analyse.dacl_protegee,
@@ -242,7 +242,7 @@ fn definir_securite(a: &Value, racine: &Path) -> Result<Value, String> {
         .ok_or_else(|| "la définition de sécurité n'existe que sous Windows".to_string())?;
     let sddl = securite::construire_dacl(&aces, proteger, &courant)?;
     securite::definir_dacl(&chemin, &sddl).map_err(|e| e.to_string())?;
-    Ok(json!({"defini":s(&chemin),"aces":aces.len() + 1,"protegee":proteger}))
+    Ok(json!({"defini":relatif(racine, &chemin),"aces":aces.len() + 1,"protegee":proteger}))
 }
 
 fn definir_attributs(a: &Value, racine: &Path) -> Result<Value, String> {
@@ -256,5 +256,5 @@ fn definir_attributs(a: &Value, racine: &Path) -> Result<Value, String> {
         }
     }
     let bits = securite::modifier_attributs(&chemin, ajout, retrait).map_err(|e| e.to_string())?;
-    Ok(json!({"chemin":s(&chemin),"attributs":bits,"noms":noms_attributs(bits)}))
+    Ok(json!({"chemin":relatif(racine, &chemin),"attributs":bits,"noms":noms_attributs(bits)}))
 }

@@ -9,7 +9,7 @@
 //! (`mot_de_passe_secret`), jamais fourni en clair ni renvoyé ; sans nom, les
 //! secrets du coffre sont essayés. Un mot de passe faux donne une erreur claire.
 
-use crate::outils::{resoudre, texte, Config};
+use crate::outils::{relatif, resoudre, texte, Config};
 use crate::outils_secrets::coffre_mcp;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -79,7 +79,7 @@ fn lister_zip(args: &Value, racine: &Path) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({
-        "chemin": chemin.to_string_lossy(),
+        "chemin": relatif(racine, &chemin),
         "marqueur": marqueur,
         "nb_entrees": liste.len(),
         "verifie": verifier,

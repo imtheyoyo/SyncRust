@@ -106,11 +106,14 @@ fn creer_un_lien_symbolique_le_lister_et_le_supprimer_seul() {
     let (_t, r) = racine();
     let mut s = Serveur::lancer(&r);
     s.ecrire("g/f.txt", "f");
-    s.outil(
-        "syncrust_creer_lien",
-        json!({"chemin":"g/lf","cible":"f.txt","type":"symbolique_fichier"}),
-    )
-    .unwrap();
+    let v = s
+        .outil(
+            "syncrust_creer_lien",
+            json!({"chemin":"g/lf","cible":"f.txt","type":"symbolique_fichier"}),
+        )
+        .unwrap();
+    assert_eq!(v["lien"], "g/lf", "{v}");
+    assert!(!v.to_string().contains(r.to_str().unwrap()), "{v}");
     s.outil(
         "syncrust_creer_lien",
         json!({"chemin":"g/ld","cible":"../g","type":"symbolique_dossier"}),
@@ -339,6 +342,9 @@ fn definir_attributs_lecture_seule() {
             json!({"chemin":"f.txt","lecture_seule":true}),
         )
         .unwrap();
+    // Chemin relatif à la racine : jamais le chemin absolu (nom d'utilisateur).
+    assert_eq!(v["chemin"], "f.txt", "{v}");
+    assert!(!v.to_string().contains(r.to_str().unwrap()), "{v}");
     assert!(
         v["noms"]
             .as_array()
@@ -441,6 +447,8 @@ fn windows_jonction_lecture_et_definition_de_securite() {
         .outil("syncrust_lire_securite", json!({"chemin":"d/f.txt"}))
         .unwrap();
     assert_eq!(v["dacl_protegee"], true, "{v}");
+    assert_eq!(v["chemin"], "d/f.txt", "{v}");
+    assert!(!v.to_string().contains(r.to_str().unwrap()), "{v}");
     let aces = v["dacl"].as_array().unwrap();
     assert!(
         aces.iter()

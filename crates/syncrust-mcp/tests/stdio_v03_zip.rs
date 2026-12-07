@@ -181,6 +181,12 @@ fn archive_par_fichier_executer_puis_lister() {
         .unwrap();
     assert_eq!(l["marqueur"], "syncrust:par_fichier:1");
     assert_eq!(noms(&l), ["a.txt"]);
+    // Chemin relatif à la racine : jamais le chemin absolu (nom d'utilisateur).
+    assert_eq!(l["chemin"], "d/a.txt.zip", "{l}");
+    assert!(
+        !l.to_string().contains(t.path().to_str().unwrap()),
+        "chemin absolu dans {l}"
+    );
     // `syncrust_lister` voit le fichier zip comme un fichier ordinaire.
     let d = s.outil("syncrust_lister", json!({"dossier":"d"})).unwrap();
     assert!(d.to_string().contains("a.txt.zip"), "{d}");
