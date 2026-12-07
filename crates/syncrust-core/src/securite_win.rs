@@ -70,7 +70,9 @@ unsafe fn lire_pwstr(p: *const u16) -> String {
 }
 
 /// Lit le SDDL de `chemin` pour les composants `info` (bits
-/// `SECURITY_INFORMATION`). Sans suivre ni modifier quoi que ce soit.
+/// `SECURITY_INFORMATION`). Ne modifie rien. `GetNamedSecurityInfoW` SUIT les
+/// points d'analyse : sur un lien (symbolique ou jonction), c'est le
+/// descripteur de la CIBLE qui est lu, pas celui du lien.
 pub(super) fn lire_sddl(chemin: &Path, info: u32) -> io::Result<String> {
     let nom = chemin_large(chemin);
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
