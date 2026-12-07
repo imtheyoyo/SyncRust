@@ -135,7 +135,7 @@ Ils s'appliquent dès que l'option correspondante est activée ; aux valeurs par
 
 **Réseau et secrets**
 - Connexion temporaire (`CONNECT_TEMPORARY`), jamais `CONNECT_UPDATE_PROFILE` ; on ne déconnecte que ce qu'on a créé. Un échec de connexion arrête l'exécution avant le scan (journal écrit).
-- Le mot de passe n'apparaît jamais dans le journal, le rapport, les messages d'erreur ni la sortie MCP. `Secret` : `Debug` masqué, effacement à la libération (`zeroize`), pas de `Serialize`. `SYNCRUST_MOT_DE_PASSE` est retirée de l'environnement des programmes « avant » et « après ».
+- Le mot de passe n'apparaît jamais dans le journal, le rapport, les messages d'erreur ni la sortie MCP. `Secret` : `Debug` masqué, effacement à la libération (`zeroize`), pas de `Serialize`. `SYNCRUST_MOT_DE_PASSE_MAITRE` (et l'ancien nom `SYNCRUST_MOT_DE_PASSE`) sont retirées de l'environnement des programmes « avant » et « après ».
 - Le profil ne contient jamais un mot de passe, seulement le NOM d'une entrée du coffre.
 
 **Élévation**

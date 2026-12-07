@@ -426,7 +426,7 @@ pub enum ProtectionSecrets {
     /// les tâches planifiées tournent sans saisie.
     #[default]
     FichierCle,
-    /// Mot de passe maître (variable `SYNCRUST_MOT_DE_PASSE` ou saisie).
+    /// Mot de passe maître (variable `SYNCRUST_MOT_DE_PASSE_MAITRE` ou saisie).
     MotDePasse,
 }
 

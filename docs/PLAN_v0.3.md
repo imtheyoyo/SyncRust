@@ -279,7 +279,7 @@ vss = "toujours"
 - Échec de connexion : arrêt avant le scan, journal écrit.
 - **Le mot de passe n'apparaît jamais** dans le journal, le rapport, les messages ni la sortie MCP (test de recherche automatique). Le nom d'utilisateur, lui, est journalisé (spec).
 - `Secret` : `Debug` masqué, `zeroize`, pas de `Serialize`.
-- La variable `SYNCRUST_MOT_DE_PASSE` (mode mot de passe maître) est **retirée de l'environnement des programmes avant/après** (`env_remove`).
+- La variable `SYNCRUST_MOT_DE_PASSE_MAITRE` (mode mot de passe maître) est **retirée de l'environnement des programmes avant/après** (`env_remove`).
 
 **Élévation**
 - Relance seulement par la CLI, dans une console interactive.
@@ -534,7 +534,7 @@ Développeur, effort `high` pour `variables.rs`.
 - **Contenu** :
   - **Coffre** `data\secrets\coffre.toml` :
     - entrées AES-256-GCM (données AAD = nom de l'entrée ; `utilisateur\0mot_de_passe`), nonce aléatoire, encodage hexadécimal (pas de dépendance base64) ;
-    - clé : `data\secrets\coffre.cle` (32 octets aléatoires), ou Argon2id à partir de `SYNCRUST_MOT_DE_PASSE` ou d'une saisie ;
+    - clé : `data\secrets\coffre.cle` (32 octets aléatoires), ou Argon2id à partir de `SYNCRUST_MOT_DE_PASSE_MAITRE` ou d'une saisie ;
     - écriture atomique (temporaire puis renommage).
   - **CLI** : `syncrust secret definir <nom> --utilisateur <u>` (saisie sans écho via rpassword, ou entrée standard), `lister`, `supprimer`.
   - **Réseau** :
@@ -556,7 +556,7 @@ Développeur, effort `high` pour `variables.rs`.
   - [ ] Faux connecteur : chaque branche de l'algorithme (réutilisation, identifiant d'abord, repli, interdiction de l'identité courante) ; déconnexion seulement des connexions créées ici.
   - [ ] CI : connexion UNC avec identifiants réussie, puis plus aucune connexion après l'exécution.
   - [ ] Volumes : table de tests sur des listes factices ; en CI, `%LABEL=<étiquette de C:>%` donne `C:\`.
-  - [ ] `SYNCRUST_MOT_DE_PASSE` absent de l'environnement des programmes.
+  - [ ] `SYNCRUST_MOT_DE_PASSE_MAITRE` absent de l'environnement des programmes.
 - **Recette** :
   - R-70 `%LABEL=…%` (CLI via programme « avant » ou utilisateur) ;
   - R-71 doublon d'étiquette refusé ;
