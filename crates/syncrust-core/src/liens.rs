@@ -334,10 +334,17 @@ pub fn analyser_reparse(tampon: &[u8]) -> Option<Lien> {
     Some(Lien { nature, cible })
 }
 
+/// Taille maximale d'un `REPARSE_DATA_BUFFER` (`MAXIMUM_REPARSE_DATA_BUFFER_SIZE`).
+pub const TAILLE_MAX_REPARSE: usize = 16 * 1024;
+
 /// Construit le tampon `REPARSE_DATA_BUFFER` d'une jonction vers `cible`
 /// (fonction pure) : chemin absolu local, nom de substitution `\??\<cible>` et
 /// nom affiché `<cible>`.
-pub fn tampon_jonction(cible: &str) -> Vec<u8> {
+///
+/// Refuse (`InvalidInput`) une cible dont le tampon dépasserait
+/// [`TAILLE_MAX_REPARSE`] octets : les longueurs du tampon sont des `u16`, et
+/// une troncature produirait un point d'analyse corrompu.
+pub fn tampon_jonction(cible: &str) -> io::Result<Vec<u8>> {
     let affiche = nettoyer_prefixe(cible);
     let substitution = format!("\\??\\{affiche}");
     let sub: Vec<u16> = substitution.encode_utf16().collect();
@@ -348,14 +355,30 @@ pub fn tampon_jonction(cible: &str) -> Vec<u8> {
     let chemin_octets = sub_octets + 2 + aff_octets + 2;
     // Quatre champs de 2 octets avant le PathBuffer.
     let donnees = 8 + chemin_octets;
-    let mut t = Vec::with_capacity(8 + donnees);
+    // En-tête de 8 octets (tag, longueur des données, réservé, champs de nom).
+    let total = 8 + donnees;
+    let trop_long = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "la cible de la jonction est trop longue : le point d'analyse ferait {total} \
+                 octets (au plus {TAILLE_MAX_REPARSE})"
+            ),
+        )
+    };
+    if total > TAILLE_MAX_REPARSE {
+        return Err(trop_long());
+    }
+    // Garde-fou : toutes les longueurs écrites ci-dessous tiennent dans un u16.
+    let u16_de = |n: usize| u16::try_from(n).map_err(|_| trop_long());
+    let mut t = Vec::with_capacity(total);
     t.extend_from_slice(&TAG_POINT_DE_MONTAGE.to_le_bytes());
-    t.extend_from_slice(&(donnees as u16).to_le_bytes());
+    t.extend_from_slice(&u16_de(donnees)?.to_le_bytes());
     t.extend_from_slice(&0u16.to_le_bytes());
     t.extend_from_slice(&0u16.to_le_bytes());
-    t.extend_from_slice(&(sub_octets as u16).to_le_bytes());
-    t.extend_from_slice(&((sub_octets + 2) as u16).to_le_bytes());
-    t.extend_from_slice(&(aff_octets as u16).to_le_bytes());
+    t.extend_from_slice(&u16_de(sub_octets)?.to_le_bytes());
+    t.extend_from_slice(&u16_de(sub_octets + 2)?.to_le_bytes());
+    t.extend_from_slice(&u16_de(aff_octets)?.to_le_bytes());
     for u in &sub {
         t.extend_from_slice(&u.to_le_bytes());
     }
@@ -364,7 +387,7 @@ pub fn tampon_jonction(cible: &str) -> Vec<u8> {
         t.extend_from_slice(&u.to_le_bytes());
     }
     t.extend_from_slice(&[0, 0]);
-    t
+    Ok(t)
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,7 +1029,7 @@ mod tests {
 
     #[test]
     fn jonction_aller_retour() {
-        let t = tampon_jonction("C:\\Dossier\\Cible");
+        let t = tampon_jonction("C:\\Dossier\\Cible").unwrap();
         // En-tête : étiquette de point de montage, longueur cohérente.
         assert_eq!(&t[0..4], &TAG_POINT_DE_MONTAGE.to_le_bytes());
         assert_eq!(usize::from(u16_le(&t, 4).unwrap()) + 8, t.len());
@@ -1016,9 +1039,24 @@ mod tests {
         );
         // Préfixe NT accepté en entrée, retiré en sortie.
         assert_eq!(
-            analyser_reparse(&tampon_jonction("\\??\\D:\\x")).map(|l| l.cible),
+            analyser_reparse(&tampon_jonction("\\??\\D:\\x").unwrap()).map(|l| l.cible),
             Some("D:\\x".to_string())
         );
+    }
+
+    #[test]
+    fn tampon_jonction_refuse_une_cible_trop_longue() {
+        // Limite exacte : 16 384 octets au plus, pas un de plus.
+        // total = 8 + 8 + (2*(4+n) + 2) + (2*n + 2) = 4n + 28 pour n unités de cible.
+        let cible = |n: usize| format!("C:\\{}", "a".repeat(n - 3));
+        let n_max = (TAILLE_MAX_REPARSE - 28) / 4;
+        let t = tampon_jonction(&cible(n_max)).unwrap();
+        assert!(t.len() <= TAILLE_MAX_REPARSE);
+        let e = tampon_jonction(&cible(n_max + 1)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("trop longue"), "{e}");
+        // Très au-delà de u16 : erreur, jamais de troncature ni de panique.
+        assert!(tampon_jonction(&cible(100_000)).is_err());
     }
 
     #[test]
@@ -1047,16 +1085,16 @@ mod tests {
         assert!(analyser_reparse(&[]).is_none());
         assert!(analyser_reparse(&[0; 7]).is_none());
         // Autre étiquette (ex. fichier « à la demande »).
-        let mut t = tampon_jonction("C:\\a");
+        let mut t = tampon_jonction("C:\\a").unwrap();
         t[0..4].copy_from_slice(&0x9000_001Au32.to_le_bytes());
         assert!(analyser_reparse(&t).is_none());
         // Tampon tronqué : jamais de panique.
-        let t = tampon_jonction("C:\\a\\b\\c");
+        let t = tampon_jonction("C:\\a\\b\\c").unwrap();
         for n in 0..t.len() {
             let _ = analyser_reparse(&t[..n]);
         }
         // Décalages hors tampon.
-        let mut t = tampon_jonction("C:\\a");
+        let mut t = tampon_jonction("C:\\a").unwrap();
         t[8..10].copy_from_slice(&0xFFF0u16.to_le_bytes());
         assert!(analyser_reparse(&t).is_none());
     }

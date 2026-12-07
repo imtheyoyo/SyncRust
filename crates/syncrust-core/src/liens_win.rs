@@ -151,7 +151,8 @@ fn creer_jonction(cible: &str, lien: &Path) -> io::Result<()> {
             "une jonction ne peut viser qu'un chemin local absolu (lecteur:\\...)",
         ));
     }
-    let tampon = tampon_jonction(&propre);
+    // Avant de créer le dossier : une cible trop longue ne laisse rien derrière elle.
+    let tampon = tampon_jonction(&propre)?;
     std::fs::create_dir(lien)?;
     let resultat = (|| {
         let h = ouvrir(lien, GENERIC_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)?;
