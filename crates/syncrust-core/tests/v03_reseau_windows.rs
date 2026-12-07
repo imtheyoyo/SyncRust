@@ -10,6 +10,9 @@
 //! - `SYNCRUST_TEST_UTILISATEUR` : le compte de test ;
 //! - `SYNCRUST_TEST_MOT_DE_PASSE` : son mot de passe.
 //!
+//! Ils partagent un même serveur SMB : lancez-les en série
+//! (`-- --include-ignored --test-threads=1`).
+//!
 //! Lancement : `cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored`.
 #![cfg(windows)]
 

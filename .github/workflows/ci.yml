@@ -36,7 +36,7 @@ jobs:
           $env:SYNCRUST_TEST_UNC = '\\127.0.0.1\sr_test'
           $env:SYNCRUST_TEST_UTILISATEUR = 'sr_test'
           $env:SYNCRUST_TEST_MOT_DE_PASSE = $mdp
-          cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored
+          cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored --test-threads=1
       - name: MSRV 1.88
         run: |
           rustup toolchain install 1.88 --profile minimal
