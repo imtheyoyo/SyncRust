@@ -88,6 +88,11 @@ fn morceaux(p: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Chemin absolu (sans accès disque), ou le chemin tel quel en cas d'échec.
+fn absolu(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
 fn egaux(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.to_lowercase() == b.to_lowercase()
@@ -138,6 +143,7 @@ impl Instantanes {
             Box::new(FournisseurFactice::nouveau(table.clone())),
         );
         for (volume, racine) in table {
+            let volume = absolu(&volume);
             inst.crees.borrow_mut().push(Cree { volume, racine });
         }
         inst
@@ -241,7 +247,7 @@ impl Instantanes {
     /// Chemin dans l'instantané du chemin vivant `chemin`, si un instantané
     /// créé couvre son volume.
     fn traduire(&self, chemin: &Path) -> Option<PathBuf> {
-        let absolu = std::path::absolute(chemin).unwrap_or_else(|_| chemin.to_path_buf());
+        let absolu = absolu(chemin);
         let crees = self.crees.borrow();
         let mut meilleur: Option<(usize, PathBuf)> = None;
         for c in crees.iter() {
@@ -265,7 +271,7 @@ impl Instantanes {
         if let Some(p) = self.traduire(chemin) {
             return Ok(p);
         }
-        let absolu = std::path::absolute(chemin).unwrap_or_else(|_| chemin.to_path_buf());
+        let absolu = absolu(chemin);
         let mut garde = self.fournisseur.borrow_mut();
         let Some(f) = garde.as_mut() else {
             return Err("aucun instantané n'est disponible".to_string());
@@ -352,6 +358,9 @@ pub struct FournisseurFactice {
 impl FournisseurFactice {
     /// Couples (volume vivant, dossier tenant lieu d'instantané).
     pub fn nouveau(table: Vec<(PathBuf, PathBuf)>) -> Self {
+        // Volumes rendus absolus comme les chemins comparés (`/vol` devient
+        // `X:\vol` sous Windows).
+        let table = table.into_iter().map(|(v, s)| (absolu(&v), s)).collect();
         FournisseurFactice { table, echec: None }
     }
 
@@ -1783,10 +1792,10 @@ mod tests {
 
     impl Fournisseur for Compteur {
         fn volume_de(&mut self, chemin: &Path) -> Result<PathBuf, String> {
-            if chemin.starts_with("/reseau") {
+            if morceaux(chemin).iter().any(|m| m == "reseau") {
                 Err("chemin réseau non pris en charge".into())
             } else {
-                Ok(PathBuf::from("/vol"))
+                Ok(absolu(Path::new("/vol")))
             }
         }
         fn creer(&mut self, _volume: &Path) -> Result<PathBuf, String> {
