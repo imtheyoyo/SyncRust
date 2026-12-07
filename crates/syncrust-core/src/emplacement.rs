@@ -222,7 +222,15 @@ fn copier(
         }
         return;
     }
-    let mut lecture = match lecteur.ouvrir(&src) {
+    let ouverture = lecteur.ouvrir(&src);
+    // Réessais, instantané, privilège de sauvegarde : messages vers le journal.
+    for m in lecteur.vider_messages() {
+        match m.niveau {
+            crate::verrous::Niveau::Info => j.info(&m.texte),
+            crate::verrous::Niveau::Avertissement => j.avertissement(&m.texte),
+        }
+    }
+    let mut lecture = match ouverture {
         Ok(l) => l,
         Err(e) => return erreur(r, j, format!("Copie de {chemin} impossible : {e}")),
     };
