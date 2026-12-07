@@ -1896,8 +1896,9 @@ mod tests {
         };
         let mut j = Journal::new();
         let i = Instantanes::preparer(&p, false, &o, &mut j);
-        assert_eq!(i.nombre(), 0);
+        // Élevé (CI) : un vrai instantané peut être créé ; rien à vérifier ici.
         if !privileges::est_eleve() {
+            assert_eq!(i.nombre(), 0);
             assert!(
                 j.contenu().contains("VSS indisponible : élévation requise"),
                 "{}",
