@@ -8,9 +8,11 @@ use syncrust_core::secrets::{
     mot_de_passe_maitre_env, ParametresKdf, FICHIER_CLE, FICHIER_COFFRE, FICHIER_COFFRE_MAITRE,
     VARIABLE_MOT_DE_PASSE_MAITRE,
 };
+#[cfg(unix)]
+use syncrust_core::Programme;
 use syncrust_core::{
     lancer_avec_options, Coffre, ConnexionReseau, Erreur, Mode, OptionsLancement, Profil,
-    Programme, Protection, Secret,
+    Protection, Secret,
 };
 use zeroize::Zeroizing;
 
