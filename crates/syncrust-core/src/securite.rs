@@ -337,14 +337,28 @@ pub fn analyser_sddl(sddl: &str) -> Analyse {
     }
 }
 
-/// Alias lisible d'un SID ou d'une abréviation SDDL (fonction pure). Les SID
-/// connus gardent leur nom ; le SID de l'utilisateur courant devient
-/// `UTILISATEUR_COURANT` ; tout autre SID devient `AUTRE_SID` (aucun SID ni nom
-/// d'utilisateur ne fuit dans un rapport).
+/// Alias lisible d'un SID ou d'une abréviation SDDL. Les SID connus gardent
+/// leur nom ; le SID de l'utilisateur courant devient `UTILISATEUR_COURANT` ;
+/// tout autre SID devient `AUTRE_SID` (aucun SID ni nom d'utilisateur ne fuit
+/// dans un rapport).
+///
+/// Le SID courant est reconnu même quand le SDDL l'abrège (l'Administrateur
+/// intégré sort en `LA`) : la comparaison se fait sur les SID binaires
+/// ([`meme_sid`]) et non sur le texte.
 pub fn aliaser_sid(sid: &str, courant: Option<&str>) -> String {
+    aliaser_sid_avec(sid, courant, meme_sid)
+}
+
+/// [`aliaser_sid`] avec la comparaison de SID injectée (pure, testable sous Linux).
+/// `egal(a, b)` n'est appelée que pour une abréviation SDDL de deux lettres
+/// différente du texte du SID courant.
+fn aliaser_sid_avec(sid: &str, courant: Option<&str>, egal: impl Fn(&str, &str) -> bool) -> String {
     let sid = sid.trim().trim_start_matches('*');
-    if courant.is_some_and(|c| c.eq_ignore_ascii_case(sid)) {
-        return "UTILISATEUR_COURANT".to_string();
+    if let Some(c) = courant {
+        let abregee = sid.len() == 2 && sid.chars().all(|ch| ch.is_ascii_uppercase());
+        if c.eq_ignore_ascii_case(sid) || (abregee && egal(sid, c)) {
+            return "UTILISATEUR_COURANT".to_string();
+        }
     }
     let nom = match sid {
         "SY" | "S-1-5-18" => "SYSTEM",
@@ -735,6 +749,21 @@ pub fn sid_utilisateur_courant() -> Option<String> {
     }
 }
 
+/// Deux SID (texte `S-1-…` ou abréviation SDDL de deux lettres) désignent-ils
+/// le même principal ? Comparaison en SID binaires (`EqualSid`) sous Windows ;
+/// faux hors Windows (aucune résolution d'abréviation de SID possible) et faux
+/// si l'un des textes n'est pas un SID valide.
+pub fn meme_sid(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        imp::meme_sid(a, b)
+    }
+    #[cfg(not(windows))]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
 /// Applique à `chemin` les composants `c` du descripteur décrit par `sddl`
 /// (texte SDDL : `O:…`, `G:…`, `D:…`, `S:…`). Le drapeau « protégé » de la DACL
 /// est reporté. Le propriétaire et le groupe exigent le privilège de
@@ -950,6 +979,54 @@ mod tests {
             empreinte_sddl("O:BAD:(A;;FA;;;SY)", avec),
             empreinte_sddl("O:SYD:(A;;FA;;;SY)", avec)
         );
+    }
+
+    #[test]
+    fn aliaser_sid_reconnait_le_sid_courant_abrege() {
+        let moi = "S-1-5-21-111-222-333-500";
+        // Résolution simulée : « LA » est le SID d'RID 500 de cette machine.
+        let egal = |a: &str, b: &str| {
+            let resoudre = |x: &str| {
+                if x == "LA" {
+                    moi.to_string()
+                } else {
+                    x.to_string()
+                }
+            };
+            resoudre(a) == resoudre(b)
+        };
+        assert_eq!(
+            aliaser_sid_avec("LA", Some(moi), egal),
+            "UTILISATEUR_COURANT"
+        );
+        assert_eq!(
+            aliaser_sid_avec("*LA", Some(moi), egal),
+            "UTILISATEUR_COURANT"
+        );
+        // Un autre utilisateur : l'abréviation reste une abréviation.
+        let autre = "S-1-5-21-111-222-333-1001";
+        assert_eq!(
+            aliaser_sid_avec("LA", Some(autre), egal),
+            "AUTRE_ABREVIATION"
+        );
+        // Sans SID courant, ou pour un SID complet : comparaison textuelle.
+        assert_eq!(aliaser_sid_avec("LA", None, egal), "AUTRE_ABREVIATION");
+        assert_eq!(
+            aliaser_sid_avec("S-1-5-21-111-222-333-500", Some(moi), |_, _| false),
+            "UTILISATEUR_COURANT"
+        );
+        // La comparaison injectée n'est consultée que pour une abréviation.
+        assert_eq!(
+            aliaser_sid_avec("S-1-5-21-9-9-9-500", Some(moi), |_, _| panic!("inutile")),
+            "AUTRE_SID"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn meme_sid_hors_windows_compare_le_texte() {
+        assert!(meme_sid("S-1-5-18", "s-1-5-18"));
+        assert!(!meme_sid("LA", "S-1-5-21-1-2-3-500"));
     }
 
     #[test]

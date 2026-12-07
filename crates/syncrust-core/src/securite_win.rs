@@ -11,11 +11,11 @@ use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-    SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorGroup,
+    EqualSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorGroup,
     GetSecurityDescriptorOwner, GetSecurityDescriptorSacl, GetTokenInformation, TokenUser, ACL,
     DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SACL_SECURITY_INFORMATION,
@@ -296,6 +296,30 @@ pub(super) fn sid_utilisateur_courant() -> Option<String> {
         CloseHandle(jeton);
     }
     resultat
+}
+
+/// SID binaire converti depuis un texte (`S-1-…` ou abréviation SDDL),
+/// libéré par `LocalFree` à la destruction. `None` si le texte est invalide.
+fn sid_depuis_texte(texte: &str) -> Option<MemoireLocale> {
+    let nom = en_utf16_nul(texte);
+    let mut sid: PSID = std::ptr::null_mut();
+    // SAFETY: `nom` est une chaîne UTF-16 terminée par 0, vivante pendant
+    // l'appel ; `sid` reçoit un SID alloué par le système (`LocalAlloc`),
+    // libéré par `MemoireLocale`.
+    let ok = unsafe { ConvertStringSidToSidW(nom.as_ptr(), &mut sid) };
+    (ok != 0 && !sid.is_null()).then_some(MemoireLocale(sid))
+}
+
+/// Les deux textes (`S-1-…` ou abréviation SDDL) désignent-ils le même SID ?
+/// Comparaison binaire par `EqualSid` : « LA » et le SID complet de
+/// l'Administrateur intégré sont égaux.
+pub(super) fn meme_sid(a: &str, b: &str) -> bool {
+    let (Some(sa), Some(sb)) = (sid_depuis_texte(a), sid_depuis_texte(b)) else {
+        return false;
+    };
+    // SAFETY: les deux pointeurs sont des SID valides issus de
+    // `ConvertStringSidToSidW`, vivants pendant l'appel.
+    unsafe { EqualSid(sa.0, sb.0) != 0 }
 }
 
 /// Attributs Windows de `chemin` (sans suivre un lien : `GetFileAttributesW`
