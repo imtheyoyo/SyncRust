@@ -437,7 +437,7 @@ pub fn lire_identite(chemin: &Path, suivre: bool) -> io::Result<(IdentiteFichier
         Ok((
             IdentiteFichier {
                 volume: meta.dev(),
-                index: meta.ino(),
+                index: u128::from(meta.ino()),
             },
             nlink,
         ))

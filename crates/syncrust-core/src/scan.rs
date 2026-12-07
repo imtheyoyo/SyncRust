@@ -72,10 +72,14 @@ pub enum NatureLien {
 }
 
 /// Identité d'un fichier sur son volume (liens physiques).
+///
+/// Sous Windows, `index` est l'identifiant de 128 bits de `FileIdInfo` (unique
+/// sur ReFS, où l'index de 64 bits ne l'est pas), avec le numéro de volume de
+/// 64 bits ; en repli, l'ancien index de 64 bits. Ailleurs, le numéro d'inode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdentiteFichier {
     pub volume: u64,
-    pub index: u64,
+    pub index: u128,
 }
 
 /// Éléments d'un scan, indexés par chemin relatif en minuscules.

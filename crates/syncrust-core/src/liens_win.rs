@@ -1,6 +1,7 @@
 //! Version Windows des accès aux liens : lecture des points d'analyse
 //! (`FSCTL_GET_REPARSE_POINT`), création de jonctions (`FSCTL_SET_REPARSE_POINT`),
-//! identité de fichier (`GetFileInformationByHandle`).
+//! identité de fichier (`GetFileInformationByHandleEx` avec `FileIdInfo`, repli
+//! sur `GetFileInformationByHandle`).
 //!
 //! Compilé seulement sous Windows (vérifié par la CI) ; le noyau pur
 //! (`analyser_reparse`, `tampon_jonction`) est dans `liens.rs` et testé sous Linux.
@@ -12,10 +13,10 @@ use std::io;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileAttributesW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
-    OPEN_EXISTING,
+    CreateFileW, FileIdInfo, GetFileAttributesW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -130,14 +131,41 @@ pub(super) fn lire_identite(chemin: &Path, suivre: bool) -> io::Result<(Identite
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Ok((
-        IdentiteFichier {
+    // Identité de 128 bits et numéro de volume de 64 bits (`FileIdInfo`) : sur
+    // ReFS, l'index de 64 bits de `nFileIndex*` n'est pas unique. Repli sur
+    // l'ancien couple (volume 32 bits, index 64 bits) si le système ou le
+    // système de fichiers ne prend pas `FileIdInfo` en charge.
+    let identite = match identite_etendue(h.0) {
+        Some(id) => id,
+        None => IdentiteFichier {
             volume: u64::from(info.dwVolumeSerialNumber),
-            index,
+            index: u128::from(
+                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            ),
         },
-        info.nNumberOfLinks,
-    ))
+    };
+    Ok((identite, info.nNumberOfLinks))
+}
+
+/// Identité par `GetFileInformationByHandleEx(FileIdInfo)` ; `None` si elle
+/// n'est pas prise en charge (Windows ancien, système de fichiers sans identité
+/// de 128 bits, partage réseau).
+fn identite_etendue(h: HANDLE) -> Option<IdentiteFichier> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: `h` est un handle valide ; `info` est un emplacement valide dont
+    // la taille annoncée est celle de `FILE_ID_INFO`, que le système remplit.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    (ok != 0).then(|| IdentiteFichier {
+        volume: info.VolumeSerialNumber,
+        index: u128::from_le_bytes(info.FileId.Identifier),
+    })
 }
 
 /// Crée une jonction `lien` vers `cible` (chemin local absolu) : dossier vide,
