@@ -29,7 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $mdp = ([guid]::NewGuid().ToString('N')) + 'aA1!'
-          net user sr_test $mdp /add /expires:never | Out-Null
+          New-LocalUser -Name sr_test -Password (ConvertTo-SecureString $mdp -AsPlainText -Force) -PasswordNeverExpires | Out-Null
           New-Item -ItemType Directory 'C:\sr_test_partage' -Force | Out-Null
           icacls 'C:\sr_test_partage' /grant 'sr_test:(OI)(CI)M' | Out-Null
           New-SmbShare -Name sr_test -Path 'C:\sr_test_partage' -FullAccess sr_test,$env:USERNAME | Out-Null

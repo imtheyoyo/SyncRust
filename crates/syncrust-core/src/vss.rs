@@ -811,8 +811,8 @@ mod com {
     ///
     /// Séquence (plan v0.3 §5) : InitializeForBackup, SetContext(FILE_SHARE_BACKUP),
     /// SetBackupState(false, false, VSS_BT_COPY, false), [GatherWriterMetadata],
-    /// IsVolumeSupported, StartSnapshotSet, AddToSnapshotSet, PrepareForBackup,
-    /// DoSnapshotSet, GetSnapshotProperties. `avec_metadonnees` ajoute l'étape
+    /// IsVolumeSupported, StartSnapshotSet, AddToSnapshotSet, DoSnapshotSet,
+    /// GetSnapshotProperties (PrepareForBackup est interdit dans ce contexte). `avec_metadonnees` ajoute l'étape
     /// GatherWriterMetadata (reprise si le service refuse la séquence courte).
     pub fn creer_instantane(
         api: &ApiVss,
@@ -873,10 +873,9 @@ mod com {
                 (table.add_to_snapshot_set)(p, volume.as_ptr(), GUID_NUL, &mut instantane),
                 "AddToSnapshotSet",
             )?;
-            a = std::ptr::null_mut();
-            verifier((table.prepare_for_backup)(p, &mut a), "PrepareForBackup")?;
-            s.asynchrone(a, "PrepareForBackup")?
-                .attendre(delai, "PrepareForBackup")?;
+            // Pas de PrepareForBackup : en contexte VSS_CTX_FILE_SHARE_BACKUP
+            // (sans writers), la documentation Microsoft (« Shadow Copy Creation
+            // Details ») indique qu'il renvoie une erreur (VSS_E_BAD_STATE).
             a = std::ptr::null_mut();
             verifier((table.do_snapshot_set)(p, &mut a), "DoSnapshotSet")?;
             s.asynchrone(a, "DoSnapshotSet")?
@@ -1218,9 +1217,6 @@ mod com {
                 "IsVolumeSupported",
                 "StartSnapshotSet",
                 "AddToSnapshotSet",
-                "PrepareForBackup",
-                "QueryStatus",
-                "ReleaseAsync",
                 "DoSnapshotSet",
                 "QueryStatus",
                 "ReleaseAsync",
@@ -1252,7 +1248,6 @@ mod com {
                 "IsVolumeSupported",
                 "StartSnapshotSet",
                 "AddToSnapshotSet",
-                "PrepareForBackup",
                 "DoSnapshotSet",
                 "GetSnapshotProperties",
             ] {
@@ -1310,7 +1305,7 @@ mod com {
             let e = creer_instantane(&api(), &volume(), false, Duration::from_secs(1))
                 .err()
                 .unwrap();
-            assert!(e.message.contains("PrepareForBackup"), "{}", e.message);
+            assert!(e.message.contains("DoSnapshotSet"), "{}", e.message);
             initialiser(Config {
                 statut: VSS_S_ASYNC_CANCELLED,
                 ..config()
@@ -1324,7 +1319,7 @@ mod com {
         #[test]
         fn reprise_si_etat_incorrect() {
             initialiser(Config {
-                echec: Some(("PrepareForBackup", VSS_E_BAD_STATE, 1)),
+                echec: Some(("AddToSnapshotSet", VSS_E_BAD_STATE, 1)),
                 ..config()
             });
             let (_s, _) =
