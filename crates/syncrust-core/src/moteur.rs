@@ -215,6 +215,8 @@ fn scanner_cotes(
     confinement: Option<&Path>,
 ) -> Result<(CarteEntrees, CarteEntrees, Vec<String>)> {
     let filtre = Filtre::depuis_profil(profil)?;
+    // Privilèges de lecture de la sécurité : tenus pendant les deux scans.
+    let _privileges = OptionsScan::privileges(profil);
     let sg = scanner_avec(
         racine_gauche,
         &OptionsScan::depuis_profil(profil, &filtre, profil.versions.gauche, confinement),

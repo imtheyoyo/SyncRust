@@ -3,6 +3,7 @@
 use crate::erreur::{Erreur, Result};
 use crate::filtre::{filtrer_tailles, Filtre};
 use crate::liens::{self, DecisionSuivi, NOM_MARQUEUR, PROFONDEUR_MAX_LIENS};
+use crate::privileges::GardePrivileges;
 use crate::profil::{Attributs, Liens, Profil, TraitementLien};
 use crate::securite::{self, Composants};
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +163,8 @@ impl<'a> OptionsScan<'a> {
             // les mêmes que ceux que la copie applique.
             securite: (s.copier && s.comparer)
                 .then(|| {
+                    // La garde est détruite ici : l'appelant tient la sienne
+                    // pendant le scan (voir [`OptionsScan::privileges`]).
                     securite::composants_utilisables(Composants {
                         proprietaire: s.proprietaire,
                         groupe: s.groupe,
@@ -175,6 +178,23 @@ impl<'a> OptionsScan<'a> {
             confinement,
             cote_destination: false,
         }
+    }
+
+    /// Privilèges nécessaires à la lecture des composants de sécurité de
+    /// [`OptionsScan::depuis_profil`] : à garder vivants pendant tout le scan
+    /// (ils sont rétablis à la destruction de la garde).
+    pub fn privileges(profil: &Profil) -> GardePrivileges {
+        let s = &profil.securite;
+        if !(s.copier && s.comparer) {
+            return GardePrivileges::inerte();
+        }
+        securite::composants_utilisables(Composants {
+            proprietaire: s.proprietaire,
+            groupe: s.groupe,
+            dacl: s.dacl,
+            sacl: s.sacl,
+        })
+        .2
     }
 
     /// Ces options pour le côté qui REÇOIT les écritures (voir
@@ -341,6 +361,8 @@ pub fn scanner_profil_avec_avertissements(
 ) -> Result<(CarteEntrees, CarteEntrees, Vec<String>)> {
     let filtre = Filtre::depuis_profil(profil)?;
     valider_exclusions_versions(profil)?;
+    // Privilèges de lecture de la sécurité : tenus pendant les deux scans.
+    let _privileges = OptionsScan::privileges(profil);
     let sg = scanner_avec(
         &profil.gauche,
         &OptionsScan::depuis_profil(profil, &filtre, profil.versions.gauche, None),

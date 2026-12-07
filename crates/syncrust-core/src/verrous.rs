@@ -21,7 +21,7 @@
 //! Les accès au système passent par le trait [`Ouvreur`], remplaçable par un
 //! faux dans les tests (verrous et accès refusés injectés, sans Windows).
 
-use crate::privileges::{self, Privilege};
+use crate::privileges::{GardePrivileges, Privilege};
 use crate::profil::{ModeVss, Verrous};
 use crate::vss::Instantanes;
 use serde::Serialize;
@@ -137,10 +137,12 @@ pub trait Ouvreur {
         }
     }
 
-    /// Active `SeBackupPrivilege` ; faux si le privilège est absent du jeton
+    /// Active `SeBackupPrivilege` pour la durée de la garde renvoyée (il est
+    /// rétabli à sa destruction) ; `None` si le privilège est absent du jeton
     /// (processus non élevé) ou hors Windows.
-    fn activer_sauvegarde(&self) -> bool {
-        privileges::activer(Privilege::Sauvegarde)
+    fn activer_sauvegarde(&self) -> Option<GardePrivileges> {
+        let mut garde = GardePrivileges::nouvelle();
+        garde.activer(Privilege::Sauvegarde).then_some(garde)
     }
 
     /// Pause entre deux tentatives.
@@ -257,6 +259,8 @@ impl<'a> LecteurSource<'a> {
         let mut restants = essais;
         let mut tentatives: u32 = 1;
         let mut sauvegarde = false;
+        // Privilège de sauvegarde : tenu jusqu'à la fin de cette lecture, puis rétabli.
+        let mut _garde_sauvegarde: Option<GardePrivileges> = None;
         let verrou = loop {
             match operation(src, sauvegarde) {
                 Ok(valeur) => {
@@ -275,7 +279,8 @@ impl<'a> LecteurSource<'a> {
                 }
                 Err(e) => match classer_echec(&e) {
                     NatureEchec::AccesRefuse if self.cfg.lecture_sauvegarde && !sauvegarde => {
-                        if self.ouvreur.activer_sauvegarde() {
+                        if let Some(garde) = self.ouvreur.activer_sauvegarde() {
+                            _garde_sauvegarde = Some(garde);
                             sauvegarde = true;
                             self.noter(
                                 Niveau::Info,
@@ -360,11 +365,13 @@ impl<'a> LecteurSource<'a> {
     pub fn metadonnees(&self, src: &Path) -> io::Result<fs::Metadata> {
         match self.ouvreur.metadonnees(src, false) {
             Err(e)
-                if self.cfg.lecture_sauvegarde
-                    && classer_echec(&e) == NatureEchec::AccesRefuse
-                    && self.ouvreur.activer_sauvegarde() =>
+                if self.cfg.lecture_sauvegarde && classer_echec(&e) == NatureEchec::AccesRefuse =>
             {
-                self.ouvreur.metadonnees(src, true)
+                match self.ouvreur.activer_sauvegarde() {
+                    // Le privilège n'est tenu que le temps de cette lecture.
+                    Some(_garde) => self.ouvreur.metadonnees(src, true),
+                    None => Err(e),
+                }
             }
             autre => autre,
         }
@@ -505,8 +512,8 @@ mod tests {
             self.tenter()?;
             fs::copy(src, dst)
         }
-        fn activer_sauvegarde(&self) -> bool {
-            false
+        fn activer_sauvegarde(&self) -> Option<GardePrivileges> {
+            None
         }
         fn pause(&self, duree: Duration) {
             self.pauses.borrow_mut().push(duree);
@@ -667,8 +674,8 @@ mod tests {
                 Err(io::Error::from_raw_os_error(5))
             }
         }
-        fn activer_sauvegarde(&self) -> bool {
-            self.privilege
+        fn activer_sauvegarde(&self) -> Option<GardePrivileges> {
+            self.privilege.then(GardePrivileges::inerte)
         }
     }
 

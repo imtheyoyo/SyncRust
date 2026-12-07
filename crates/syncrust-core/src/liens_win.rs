@@ -190,9 +190,11 @@ pub(super) fn creer_lien(cible: &str, chemin: &Path, nature: NatureLien) -> io::
         NatureLien::Jonction => creer_jonction(cible, chemin),
         NatureLien::SymboliqueFichier | NatureLien::SymboliqueDossier => {
             // Le privilège de création de lien symbolique n'est pas toujours
-            // activé sur un jeton élevé : essai d'activation, sans conséquence
-            // s'il échoue (le mode développeur suffit aussi).
-            let _ = crate::privileges::activer(crate::privileges::Privilege::LienSymbolique);
+            // activé sur un jeton élevé : essai d'activation le temps de la
+            // création (rétabli ensuite), sans conséquence s'il échoue (le
+            // mode développeur suffit aussi).
+            let mut garde = crate::privileges::GardePrivileges::nouvelle();
+            let _ = garde.activer(crate::privileges::Privilege::LienSymbolique);
             let r = if nature == NatureLien::SymboliqueDossier {
                 symlink_dir(cible, chemin)
             } else {

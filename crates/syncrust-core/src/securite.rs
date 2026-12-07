@@ -19,6 +19,7 @@
 //! - héritage : on copie les ACE explicites et le drapeau « protégé » ; les ACE
 //!   héritées sont recalculées par le système et ignorées dans l'empreinte.
 
+use crate::privileges::{GardePrivileges, Privilege};
 use crate::profil::Profil;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +64,10 @@ pub struct Capacites {
     /// ACL…), à reporter dans le journal et le rapport par le moteur.
     pub avertissements: Vec<String>,
     partage: Arc<EtatPartage>,
+    /// Privilèges activés pour la copie : tenus pendant toute l'exécution
+    /// (partagée entre les copies de `Capacites`), rétablis quand la dernière
+    /// copie est détruite.
+    _garde: Option<Arc<GardePrivileges>>,
 }
 
 impl PartialEq for Capacites {
@@ -505,22 +510,38 @@ fn composants_du_profil(p: &Profil) -> Composants {
     }
 }
 
+/// Composants utilisables avec les privilèges que `garde` peut obtenir : active
+/// au besoin les privilèges de restauration et de sécurité DANS `garde` (ils
+/// sont rétablis à sa destruction), puis déclasse.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn utilisables_avec(
+    demande: Composants,
+    garde: &mut GardePrivileges,
+) -> (Composants, Vec<&'static str>) {
+    let restauration = !(demande.proprietaire || demande.groupe)
+        || (garde.activer(Privilege::Restauration) | garde.activer(Privilege::PriseDePossession));
+    let securite = !demande.sacl || garde.activer(Privilege::Securite);
+    degrader(demande, restauration, securite)
+}
+
 /// Composants réellement utilisables par ce processus : active au besoin les
-/// privilèges de restauration et de sécurité, puis déclasse. Hors Windows,
-/// aucun composant n'est utilisable.
-pub fn composants_utilisables(demande: Composants) -> (Composants, Vec<&'static str>) {
+/// privilèges de restauration et de sécurité, puis déclasse. Les privilèges
+/// restent actifs tant que la garde renvoyée vit : l'appelant la garde pour
+/// toute l'opération (lecture, copie) qui en dépend, puis la détruit. Hors
+/// Windows, aucun composant n'est utilisable.
+pub fn composants_utilisables(
+    demande: Composants,
+) -> (Composants, Vec<&'static str>, GardePrivileges) {
     #[cfg(windows)]
     {
-        use crate::privileges::{activer, Privilege};
-        let restauration = !(demande.proprietaire || demande.groupe)
-            || (activer(Privilege::Restauration) | activer(Privilege::PriseDePossession));
-        let securite = !demande.sacl || activer(Privilege::Securite);
-        degrader(demande, restauration, securite)
+        let mut garde = GardePrivileges::nouvelle();
+        let (c, retires) = utilisables_avec(demande, &mut garde);
+        (c, retires, garde)
     }
     #[cfg(not(windows))]
     {
         let _ = demande;
-        (Composants::default(), Vec::new())
+        (Composants::default(), Vec::new(), GardePrivileges::inerte())
     }
 }
 
@@ -588,7 +609,7 @@ pub fn preparer(p: &Profil, simulation: bool) -> Capacites {
                 }
             }
         }
-        let (utilisables, retires) = composants_utilisables(demande);
+        let (utilisables, retires, garde) = composants_utilisables(demande);
         if !retires.is_empty() {
             c.avertissements.push(format!(
                 "sécurité NTFS : privilèges insuffisants, composants non copiés : {} \
@@ -601,6 +622,8 @@ pub fn preparer(p: &Profil, simulation: bool) -> Capacites {
         }
         c.actif = true;
         c.composants = utilisables;
+        // Les privilèges restent actifs le temps de l'exécution, puis sont rétablis.
+        c._garde = Some(Arc::new(garde));
         c
     }
 }
@@ -1027,6 +1050,61 @@ mod tests {
     fn meme_sid_hors_windows_compare_le_texte() {
         assert!(meme_sid("S-1-5-18", "s-1-5-18"));
         assert!(!meme_sid("LA", "S-1-5-21-1-2-3-500"));
+    }
+
+    /// Jeton factice : privilèges présents (inactifs au départ), états visibles.
+    struct JetonDeTest(Arc<Mutex<Vec<(Privilege, bool)>>>);
+
+    impl crate::privileges::Jeton for JetonDeTest {
+        fn activer(&self, p: Privilege) -> Option<bool> {
+            let mut e = self.0.lock().unwrap();
+            let (_, actif) = e.iter_mut().find(|(q, _)| *q == p)?;
+            Some(std::mem::replace(actif, true))
+        }
+
+        fn regler(&self, p: Privilege, actif: bool) {
+            let mut e = self.0.lock().unwrap();
+            if let Some((_, a)) = e.iter_mut().find(|(q, _)| *q == p) {
+                *a = actif;
+            }
+        }
+    }
+
+    #[test]
+    fn utilisables_avec_active_puis_retablit_les_privileges() {
+        use crate::privileges::Registre;
+        let etats = Arc::new(Mutex::new(vec![
+            (Privilege::Restauration, false),
+            (Privilege::Securite, false),
+        ]));
+        let registre = Arc::new(Registre::nouveau(Box::new(JetonDeTest(Arc::clone(&etats)))));
+        let tout = Composants {
+            proprietaire: true,
+            groupe: true,
+            dacl: true,
+            sacl: true,
+        };
+        let actifs = |e: &Arc<Mutex<Vec<(Privilege, bool)>>>| {
+            e.lock().unwrap().iter().filter(|(_, a)| *a).count()
+        };
+        {
+            let mut garde = GardePrivileges::sur_registre(Arc::clone(&registre));
+            let (c, retires) = utilisables_avec(tout, &mut garde);
+            assert_eq!(c, tout);
+            assert!(retires.is_empty());
+            assert_eq!(actifs(&etats), 2);
+        }
+        // Rien ne reste actif une fois la garde détruite.
+        assert_eq!(actifs(&etats), 0);
+        // Privilège de sécurité absent : SACL retirée, le reste conservé.
+        etats
+            .lock()
+            .unwrap()
+            .retain(|(p, _)| *p != Privilege::Securite);
+        let mut garde = GardePrivileges::sur_registre(registre);
+        let (c, retires) = utilisables_avec(tout, &mut garde);
+        assert!(!c.sacl && c.dacl && c.proprietaire);
+        assert_eq!(retires, ["SACL"]);
     }
 
     #[test]
