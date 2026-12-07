@@ -527,9 +527,13 @@ pub fn connecter_profil_avec_mode(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConnecteurWindows;
 
-#[cfg(windows)]
+/// Texte en UTF-16 terminé par un NUL, effacé à la destruction. La capacité est
+/// exacte dès l'allocation : aucune réallocation (donc aucune copie du mot de
+/// passe restée en mémoire libérée sans effacement) pendant la construction.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn vers_utf16(texte: &str) -> zeroize::Zeroizing<Vec<u16>> {
-    let mut v: Vec<u16> = texte.encode_utf16().collect();
+    let mut v: Vec<u16> = Vec::with_capacity(texte.encode_utf16().count() + 1);
+    v.extend(texte.encode_utf16());
     v.push(0);
     zeroize::Zeroizing::new(v)
 }
@@ -1206,6 +1210,16 @@ mod tests {
             assert!(matches!(e, Erreur::Reseau(_)));
             assert!(e.to_string().contains("aucun réseau"), "{e}");
         }
+    }
+
+    #[test]
+    fn utf16_termine_par_nul_sans_reallocation() {
+        let v = vers_utf16("mdp-é€😀");
+        let attendu: Vec<u16> = "mdp-é€😀".encode_utf16().chain([0]).collect();
+        assert_eq!(*v, attendu);
+        // Capacité exacte : le tampon n'a jamais été réalloué.
+        assert_eq!(v.capacity(), attendu.len());
+        assert_eq!(*vers_utf16(""), vec![0u16]);
     }
 
     #[test]
