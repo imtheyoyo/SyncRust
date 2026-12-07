@@ -17,7 +17,9 @@
 //! 1. une connexion existe déjà : sans identifiant configuré et sans
 //!    `sans_identite_courante`, elle est réutilisée ; avec `ne_pas_deconnecter`,
 //!    elle est réutilisée si son utilisateur est celui configuré, sinon fermée
-//!    (sans force) puis rouverte avec l'identifiant configuré ;
+//!    (sans force) puis rouverte avec l'identifiant configuré — seulement en
+//!    exécution réelle : en simulation et pour un plan, une connexion existante
+//!    sous un autre utilisateur n'est JAMAIS fermée (erreur claire à la place) ;
 //! 2. `identifiant_d_abord` ou `sans_identite_courante` : essai avec
 //!    l'identifiant configuré, puis (sauf `sans_identite_courante`) avec
 //!    l'identité courante ;
@@ -196,12 +198,18 @@ fn erreur_connexion(racine: &str, tentatives: &[(Option<String>, CodeWin32)]) ->
 /// spécification, voir le haut du module). Renvoie la [`Connexion`] à fermer en
 /// fin d'exécution, ou `None` si la connexion existait déjà (réutilisée) ou doit
 /// rester ouverte (`ne_pas_deconnecter`).
+///
+/// `fermeture_permise` est faux en simulation et pour un plan : une connexion
+/// existante sous un autre utilisateur n'est alors jamais fermée (SyncRust ne
+/// ferme pas ce qu'il n'a pas créé sans modifier réellement quelque chose) ;
+/// l'appelant reçoit une erreur claire.
 pub fn connecter_racine(
     c: &Arc<dyn Connecteur>,
     racine: &str,
     options: &ConnexionReseau,
     secret: Option<&Secret>,
     j: &mut Journal,
+    fermeture_permise: bool,
 ) -> Result<Option<Connexion>> {
     let utilisateur_configure = secret.map(Secret::utilisateur);
     let identifiants = secret.map(|s| (s.utilisateur(), s.mot_de_passe()));
@@ -223,6 +231,14 @@ pub fn connecter_racine(
                         "Réseau : connexion existante vers {racine} réutilisée (utilisateur {u_existant})"
                     ));
                     return Ok(None);
+                }
+                if !fermeture_permise {
+                    return Err(Erreur::Reseau(format!(
+                        "le partage {racine} est déjà connecté sous un autre utilisateur \
+                         ({u_existant}) ; exécution réelle requise pour le reconnecter avec \
+                         l'utilisateur configuré {configure} (la connexion existante n'est \
+                         pas fermée en simulation ni pour un plan)"
+                    )));
                 }
                 j.info(&format!(
                     "Réseau : fermeture de la connexion existante vers {racine} (utilisateur \
@@ -319,6 +335,17 @@ pub fn connecter_profil(
     j: &mut Journal,
 ) -> Result<Vec<Connexion>> {
     connecter_profil_avec(p, coffre, o, j, &connecteur_systeme())
+}
+
+/// Comme [`connecter_profil`], pour une simulation ou un plan : une connexion
+/// existante sous un autre utilisateur n'est jamais fermée (erreur claire).
+pub fn connecter_profil_sans_fermeture(
+    p: &Profil,
+    coffre: Option<&Coffre>,
+    o: &OptionsLancement,
+    j: &mut Journal,
+) -> Result<Vec<Connexion>> {
+    connecter_profil_avec_mode(p, coffre, o, j, &connecteur_systeme(), false)
 }
 
 /// Connecteur du système : WNet* sous Windows, sinon un connecteur qui refuse
@@ -451,6 +478,19 @@ pub fn connecter_profil_avec(
     j: &mut Journal,
     connecteur: &Arc<dyn Connecteur>,
 ) -> Result<Vec<Connexion>> {
+    connecter_profil_avec_mode(p, coffre, o, j, connecteur, true)
+}
+
+/// [`connecter_profil_avec`] avec le choix de `fermeture_permise` (faux en
+/// simulation et pour un plan : voir [`connecter_racine`]).
+pub fn connecter_profil_avec_mode(
+    p: &Profil,
+    coffre: Option<&Coffre>,
+    o: &OptionsLancement,
+    j: &mut Journal,
+    connecteur: &Arc<dyn Connecteur>,
+    fermeture_permise: bool,
+) -> Result<Vec<Connexion>> {
     let cibles = valider(p, coffre, o)?;
     let mut traites: Vec<&str> = Vec::new();
     let mut connexions = Vec::new();
@@ -463,7 +503,14 @@ pub fn connecter_profil_avec(
             continue;
         }
         traites.push(&c.racine);
-        if let Some(x) = connecter_racine(connecteur, &c.racine, c.section, c.secret, j)? {
+        if let Some(x) = connecter_racine(
+            connecteur,
+            &c.racine,
+            c.section,
+            c.secret,
+            j,
+            fermeture_permise,
+        )? {
             connexions.push(x);
         }
     }
@@ -695,7 +742,7 @@ mod tests {
         s: Option<&Secret>,
     ) -> (Result<Option<Connexion>>, String) {
         let mut j = Journal::new();
-        let r = connecter_racine(&dyn_(f), R, &o, s, &mut j);
+        let r = connecter_racine(&dyn_(f), R, &o, s, &mut j, true);
         (r, j.contenu())
     }
 
@@ -833,6 +880,68 @@ mod tests {
         );
         assert_eq!(f.utilisateur_ouvert(R).as_deref(), Some("alice"));
         assert!(journal.contains("fermeture de la connexion existante"));
+    }
+
+    #[test]
+    fn simulation_ne_ferme_jamais_une_connexion_existante() {
+        let f = Faux::avec(R, &[("alice", "mdp-tres-secret")]);
+        f.ouvrir_deja(R, "bob");
+        let o = ConnexionReseau {
+            ne_pas_deconnecter: true,
+            ..Default::default()
+        };
+        let mut j = Journal::new();
+        let e = connecter_racine(&dyn_(&f), R, &o, Some(&secret()), &mut j, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("déjà connecté sous un autre utilisateur")
+                && e.contains("exécution réelle requise")
+                && e.contains("bob"),
+            "{e}"
+        );
+        assert!(!e.contains("mdp-tres-secret"));
+        assert_eq!(f.appels(), vec![format!("existe {R}")]);
+        assert_eq!(f.utilisateur_ouvert(R).as_deref(), Some("bob"));
+        // Même utilisateur : réutilisée, simulation comprise.
+        let f = Faux::avec(R, &[("alice", "mdp-tres-secret")]);
+        f.ouvrir_deja(R, "DOM\\Alice");
+        let r = connecter_racine(
+            &dyn_(&f),
+            R,
+            &o,
+            Some(&secret()),
+            &mut Journal::new(),
+            false,
+        );
+        assert!(r.unwrap().is_none());
+    }
+
+    #[test]
+    fn profil_en_simulation_ne_ferme_rien_et_execution_reelle_oui() {
+        let mut p = profil_reseau("g", "\\\\srv\\partage\\d");
+        p.reseau.droite = Some(ConnexionReseau {
+            identifiant: "nas".into(),
+            ne_pas_deconnecter: true,
+            ..Default::default()
+        });
+        let c = coffre();
+        let o = OptionsLancement::default();
+        // Simulation / plan : erreur, connexion de bob intacte, aucun `deconnecter`.
+        let f = Faux::avec(R, &[("alice", "mdp-tres-secret")]);
+        f.ouvrir_deja(R, "bob");
+        let e = connecter_profil_avec_mode(&p, Some(&c), &o, &mut Journal::new(), &dyn_(&f), false)
+            .unwrap_err();
+        assert!(matches!(e, Erreur::Reseau(_)), "{e:?}");
+        assert!(!f.appels().iter().any(|a| a.starts_with("deconnecter")));
+        assert_eq!(f.utilisateur_ouvert(R).as_deref(), Some("bob"));
+        // Exécution réelle : comportement inchangé (fermeture puis reconnexion).
+        let f = Faux::avec(R, &[("alice", "mdp-tres-secret")]);
+        f.ouvrir_deja(R, "bob");
+        let v = connecter_profil_avec(&p, Some(&c), &o, &mut Journal::new(), &dyn_(&f)).unwrap();
+        assert!(v.is_empty());
+        assert!(f.appels().iter().any(|a| a.starts_with("deconnecter")));
+        assert_eq!(f.utilisateur_ouvert(R).as_deref(), Some("alice"));
     }
 
     #[test]

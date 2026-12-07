@@ -111,7 +111,18 @@ pub fn lancer_avec_options(
         },
         None => {
             // Connexions réseau : avant tout accès aux dossiers.
-            match reseau::connecter_profil(&profil_dev, o.coffre.as_deref(), o, &mut journal) {
+            let connexions = if simulation {
+                // Une simulation ne ferme jamais une connexion existante.
+                reseau::connecter_profil_sans_fermeture(
+                    &profil_dev,
+                    o.coffre.as_deref(),
+                    o,
+                    &mut journal,
+                )
+            } else {
+                reseau::connecter_profil(&profil_dev, o.coffre.as_deref(), o, &mut journal)
+            };
+            match connexions {
                 Ok(c) => session.connexions = c,
                 Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
             }
@@ -244,7 +255,9 @@ pub fn calculer_plan(p: &Profil, o: &OptionsLancement) -> Result<(Plan, Vec<Stri
     profil.verifier_coherence()?;
     valider_exclusions_versions(&profil)?;
     let mut journal = Journal::new();
-    let _connexions = reseau::connecter_profil(&profil, o.coffre.as_deref(), o, &mut journal)?;
+    // Un plan ne ferme jamais une connexion existante sous un autre utilisateur.
+    let _connexions =
+        reseau::connecter_profil_sans_fermeture(&profil, o.coffre.as_deref(), o, &mut journal)?;
     let mut destination = compression::ouvrir_destination(&profil, o.coffre.as_deref())?;
     let (gauche, droite, avertissements) = scanner_cotes(
         &profil,
