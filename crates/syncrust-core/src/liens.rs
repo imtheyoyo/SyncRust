@@ -289,8 +289,10 @@ fn lire_nom(t: &[u8], base: usize, offset: u16, longueur: u16) -> Option<String>
     let fin = debut.checked_add(usize::from(longueur))?;
     let octets = t.get(debut..fin)?;
     let unites: Vec<u16> = octets
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     String::from_utf16(&unites).ok()
 }
