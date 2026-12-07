@@ -174,16 +174,24 @@ mod tests {
     }
 
     /// Un seul test pose de vrais verrous (le compteur est global au processus).
+    /// Un fichier distinct par verrou : sous Windows, un second verrou
+    /// exclusif sur un fichier déjà ouvert sans partage échoue (erreur 32).
     #[test]
     fn verrous_limites_a_seize_puis_liberes() {
         let t = tempfile::tempdir().unwrap();
         let racine = t.path().canonicalize().unwrap();
-        std::fs::write(racine.join("f.txt"), "x").unwrap();
-        let poser = |s: u64| verrouiller(&json!({"chemin": "f.txt", "secondes": s}), &racine);
+        let suivant = std::cell::Cell::new(0usize);
+        let poser = |s: u64| {
+            let n = suivant.get();
+            suivant.set(n + 1);
+            let nom = format!("f{n}.txt");
+            std::fs::write(racine.join(&nom), "x").unwrap();
+            verrouiller(&json!({"chemin": nom, "secondes": s}), &racine)
+        };
         let r = poser(1).unwrap();
         assert_eq!(r["mode"], "exclusif");
         assert_eq!(r["verrou_reel"], json!(cfg!(windows)));
-        // Mode lecture partagée accepté, comptage borné.
+        // Comptage borné.
         let mut poses = vec![r];
         loop {
             match poser(2) {
