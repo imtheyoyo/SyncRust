@@ -1,0 +1,61 @@
+{
+ "intro": "Tests proposés par le lot C (réseau, coffre de secrets, variables de volume), à fusionner dans tests_v0.3.0.json. Les étapes « MCP » sont des appels d'outils du serveur MCP (lancé avec --autoriser-programmes et --racine-reseau \\\\127.0.0.1\\sr_test) ; les autres sont du PowerShell qui réutilise les fonctions F, Profil, Run, Plan, L, Lire de R-00. R-69 se fait une fois, en administrateur. Numérotation à ajuster par l'Orchestrateur.",
+ "tests": [
+  {
+   "id": "R-69",
+   "s": "Réseau et secrets (préparation)",
+   "t": "Créer UNE FOIS un partage local et un compte local de test (PowerShell administrateur)",
+   "steps": "# PowerShell ADMINISTRATEUR, une seule fois. Le mot de passe est généré puis affiché : note-le pour R-72, R-73 et R-74.\n$MDP = ([guid]::NewGuid().ToString('N')) + 'aA1!'\nnet user sr_test $MDP /add /expires:never\nNew-Item -ItemType Directory 'C:\\sr_test_partage' -Force | Out-Null\nicacls 'C:\\sr_test_partage' /grant 'sr_test:(OI)(CI)M' | Out-Null\nNew-SmbShare -Name sr_test -Path 'C:\\sr_test_partage' -FullAccess sr_test,$env:USERNAME\n\"Partage : \\\\127.0.0.1\\sr_test  utilisateur : sr_test  mot de passe : $MDP\"\n# Relance ensuite le serveur MCP avec : --racine <dossier de test> --racine-reseau \\\\127.0.0.1\\sr_test (adresse IP, pas « localhost », pour éviter l'erreur 1219).\n# Nettoyage en fin de recette : Remove-SmbShare -Name sr_test -Force; net user sr_test /delete; Remove-Item 'C:\\sr_test_partage' -Recurse -Force",
+   "att": "« Partage : \\\\127.0.0.1\\sr_test … » s'affiche avec un mot de passe. `net use` ne liste aucune connexion vers 127.0.0.1."
+  },
+  {
+   "id": "R-70",
+   "s": "Variables de volume",
+   "t": "%LABEL=…% et %SERIAL=…% désignent le bon volume (CLI)",
+   "steps": "# PowerShell ADMINISTRATEUR : un disque virtuel de 64 Mo, étiquette SR_TEST_A, lettre R:\n$VHD = \"$env:TEMP\\sr_a.vhdx\"; Remove-Item $VHD -Force -ErrorAction SilentlyContinue\n@\"\ncreate vdisk file=\"$VHD\" maximum=64 type=expandable\nselect vdisk file=\"$VHD\"\nattach vdisk\ncreate partition primary\nformat fs=ntfs label=\"SR_TEST_A\" quick\nassign letter=R\n\"@ | diskpart\nProfil r70 sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r70'\nF r70\\g\\a.txt \"alpha\"\nPlan r70\nRun r70\nGet-ChildItem R:\\syncrust_r70 -Recurse | Select-Object FullName\ncmd /c \"vol R:\"\n# Même profil avec le numéro de série affiché par « vol R: » (format 1234-ABCD) :\nProfil r70b sauvegarde \"\" '%SERIAL=<série de R:>%syncrust_r70b'\nF r70b\\g\\b.txt \"beta\"\nRun r70b\nGet-ChildItem R:\\syncrust_r70b -Recurse | Select-Object FullName",
+   "att": "Le plan et l'exécution visent R:\\syncrust_r70 (Copies : 1, code=0) ; R:\\syncrust_r70\\a.txt existe. Idem pour r70b avec le numéro de série, en majuscules ou minuscules, avec ou sans tiret. Aucune erreur rouge."
+  },
+  {
+   "id": "R-71",
+   "s": "Variables de volume",
+   "t": "Deux volumes de même étiquette : le profil refuse de démarrer, sauf %IGNORE_ERR%",
+   "steps": "# Suite de R-70 (R: attaché). Second disque virtuel avec la MÊME étiquette, lettre S:\n$VHD2 = \"$env:TEMP\\sr_b.vhdx\"; Remove-Item $VHD2 -Force -ErrorAction SilentlyContinue\n@\"\ncreate vdisk file=\"$VHD2\" maximum=64 type=expandable\nselect vdisk file=\"$VHD2\"\nattach vdisk\ncreate partition primary\nformat fs=ntfs label=\"SR_TEST_A\" quick\nassign letter=S\n\"@ | diskpart\nProfil r71 sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r71'\nF r71\\g\\a.txt \"alpha\"\nRun r71\nGet-ChildItem R:\\syncrust_r71, S:\\syncrust_r71 -ErrorAction SilentlyContinue\n# Tolérance explicite :\nProfil r71b sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r71b%IGNORE_ERR%'\nF r71b\\g\\a.txt \"alpha\"\nRun r71b\nGet-ChildItem R:\\syncrust_r71b, S:\\syncrust_r71b -ErrorAction SilentlyContinue\n# Nettoyage : diskpart → select vdisk file=<chemin> ; detach vdisk (pour R: et S:)",
+   "att": "r71 : « Volume : 2 volumes ont l'étiquette « SR_TEST_A » (R:\\, S:\\) ; utilisez %SERIALVOL=…% … ou ajoutez %IGNORE_ERR% … », code=2, aucun fichier copié, aucun dossier syncrust_r71. r71b : copie réussie (code=0) sur UN seul des deux volumes (R: en pratique, choix déterministe)."
+  },
+  {
+   "id": "R-72",
+   "s": "Réseau et secrets",
+   "t": "Partage UNC avec identifiants du coffre (MCP, serveur lancé avec --racine-reseau \\\\127.0.0.1\\sr_test)",
+   "steps": "MCP syncrust_secret_definir {\"nom\":\"partage-test\",\"utilisateur\":\"sr_test\",\"mot_de_passe\":\"<MDP de R-69>\"}\nMCP syncrust_secret_lister {}\nMCP syncrust_creer_profil {\"profil\":\"p/r72.toml\",\"gauche\":\"g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r72\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"partage-test\",\"identifiant_d_abord\":true,\"sans_identite_courante\":true}}}}\nMCP syncrust_ecrire_fichier {\"chemin\":\"g/a.txt\",\"contenu\":\"alpha\"}\nMCP syncrust_executer {\"profil\":\"p/r72.toml\",\"simulation\":false}\nMCP syncrust_lire_journal {\"chemin\":\"p/journaux\"}  (puis le dernier journal)\nPowerShell : Get-Content C:\\sr_test_partage\\r72\\a.txt ; net use",
+   "att": "Le secret est listé par son nom (aucune valeur renvoyée). L'exécution copie 1 fichier, code 0 ; C:\\sr_test_partage\\r72\\a.txt contient « alpha ». Le journal contient « Réseau : connecté à \\\\127.0.0.1\\sr_test (utilisateur sr_test) » et NI le mot de passe NI aucune autre trace de lui (recherche du mot de passe dans toutes les réponses MCP et dans le journal : introuvable). Après l'exécution, `net use` ne liste plus \\\\127.0.0.1\\sr_test."
+  },
+  {
+   "id": "R-73",
+   "s": "Réseau et secrets",
+   "t": "Mauvais mot de passe : message clair, aucune fuite (MCP)",
+   "steps": "MCP syncrust_secret_definir {\"nom\":\"partage-faux\",\"utilisateur\":\"sr_test\",\"mot_de_passe\":\"Mot-de-passe-Faux-Zk93\"}\nMCP syncrust_creer_profil {\"profil\":\"p/r73.toml\",\"gauche\":\"g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r73\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"partage-faux\",\"identifiant_d_abord\":true,\"sans_identite_courante\":true}}}}\nMCP syncrust_executer {\"profil\":\"p/r73.toml\",\"simulation\":false}\nMCP syncrust_lire_journal {\"chemin\":\"p/journaux\"}  (puis le dernier journal)\nPowerShell : Test-Path C:\\sr_test_partage\\r73 ; net use",
+   "att": "Erreur « connexion à \\\\127.0.0.1\\sr_test impossible, avec l'identifiant « sr_test » : identifiants refusés par le serveur (nom d'utilisateur ou mot de passe incorrect) [code 1326] ». Ni la réponse MCP ni le journal ne contiennent « Mot-de-passe-Faux-Zk93 ». Journal d'échec écrit. Test-Path donne False ; aucune connexion dans `net use`."
+  },
+  {
+   "id": "R-74",
+   "s": "Réseau et secrets",
+   "t": "Le coffre est portable (CLI, mode fichier-clé)",
+   "steps": "$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\n$P = \"$T\\portable\"; New-Item -ItemType Directory $P -Force | Out-Null\nCopy-Item .\\syncrust.exe $P\n'<MDP de R-69>' | & \"$P\\syncrust.exe\" secret ajouter partage-test --utilisateur sr_test\n& \"$P\\syncrust.exe\" secret lister\nGet-ChildItem \"$P\\data\\secrets\"\nSelect-String -Path \"$P\\data\\secrets\\*\" -Pattern '<MDP de R-69>' -SimpleMatch\n# Copie du dossier data\\ avec un autre exécutable :\n$Q = \"$T\\portable2\"; New-Item -ItemType Directory $Q -Force | Out-Null\nCopy-Item .\\syncrust.exe $Q; Copy-Item \"$P\\data\" $Q -Recurse\nProfil r74 sauvegarde \"[reseau.droite]`nidentifiant = 'partage-test'`nidentifiant_d_abord = true`nsans_identite_courante = true\" '\\\\127.0.0.1\\sr_test\\r74'\nF r74\\g\\a.txt \"alpha\"\n& \"$Q\\syncrust.exe\" run \"$T\\r74.toml\"\nGet-Content C:\\sr_test_partage\\r74\\a.txt",
+   "att": "« Secret « partage-test » enregistré. » puis la liste « partage-test ». data\\secrets contient coffre.cle (32 octets) et coffre.toml ; Select-String ne trouve pas le mot de passe. Le profil s'exécute avec l'exécutable copié ailleurs (Copies : 1, code=0) et C:\\sr_test_partage\\r74\\a.txt existe. Sans coffre.cle dans la copie : erreur « fichier-clé introuvable »."
+  },
+  {
+   "id": "R-75",
+   "s": "Réseau et secrets",
+   "t": "Secret introuvable : erreur avant toute action (MCP, avec --autoriser-programmes)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"p/r75.toml\",\"gauche\":\"g\",\"droite\":\"\\\\\\\\127.0.0.1\\\\sr_test\\\\r75\",\"mode\":\"sauvegarde\",\"options\":{\"reseau\":{\"droite\":{\"identifiant\":\"inexistant\"}},\"programme_avant\":{\"commande\":\"cmd\",\"arguments\":[\"/C\",\"echo x> temoin_r75.txt\"],\"attendre\":true}}}\nMCP syncrust_plan {\"profil\":\"p/r75.toml\"}\nMCP syncrust_executer {\"profil\":\"p/r75.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\".\"}\nPowerShell : Test-Path C:\\sr_test_partage\\r75 ; net use",
+   "att": "Le plan et l'exécution échouent avec « Secret : secret « inexistant » introuvable dans le coffre ». Le programme « avant » ne s'est PAS exécuté (aucun fichier temoin_r75.txt dans la racine de test), rien n'est copié, aucune connexion (`net use`)."
+  },
+  {
+   "id": "R-76",
+   "s": "Réseau et secrets",
+   "t": "Mot de passe maître (option par profil) : variable d'environnement, mauvais mot de passe (CLI)",
+   "steps": "$P = \"$T\\portable\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = 'maitre-recette-1'\n'<MDP de R-69>' | & \"$P\\syncrust.exe\" secret ajouter partage-maitre --utilisateur sr_test --protection mot-de-passe\n& \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\nProfil r76 sauvegarde \"[secrets]`nprotection = 'mot_de_passe'`n[reseau.droite]`nidentifiant = 'partage-maitre'`nidentifiant_d_abord = true`nsans_identite_courante = true\" '\\\\127.0.0.1\\sr_test\\r76'\nF r76\\g\\a.txt \"alpha\"\n& \"$P\\syncrust.exe\" run \"$T\\r76.toml\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = 'mauvais'\n& \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\n'' | & \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\nGet-ChildItem \"$P\\data\\secrets\"; Select-String -Path \"$P\\data\\secrets\\*\" -Pattern 'maitre-recette-1','<MDP de R-69>' -SimpleMatch",
+   "att": "Avec le bon mot de passe maître : le secret est enregistré, listé, et le profil s'exécute (code=0). Avec un mauvais : « mot de passe maître incorrect (ou coffre altéré) », code 2. Sans variable et sans console : message qui cite SYNCRUST_MOT_DE_PASSE_MAITRE. data\\secrets contient coffre-maitre.toml en plus de coffre.toml ; ni le mot de passe maître ni le mot de passe du compte n'y figurent."
+  }
+ ]
+}

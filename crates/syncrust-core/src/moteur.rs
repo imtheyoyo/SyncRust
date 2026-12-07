@@ -184,6 +184,8 @@ impl Nommage<'_> {
 /// instantanés autorisés, élévation du processus.
 fn verifier_profil(profil: &Profil, o: &OptionsLancement) -> Result<()> {
     profil.verifier_coherence()?;
+    // Sections réseau et secrets cités : refusés ici, avant le programme « avant ».
+    reseau::verifier_connexions(profil, o.coffre.as_deref(), o)?;
     if !o.autoriser_vss && profil.verrous.vss != ModeVss::Non {
         return Err(Erreur::Profil(
             "les instantanés VSS ne sont pas autorisés dans ce contexte \
