@@ -73,6 +73,23 @@ Le mot de passe du compte de test n'a servi qu'à un test préalable (le secret 
 5. **Fichiers `.toml` et `.log` sur disque** contiennent le chemin absolu (`\\?\…`) ; les réponses MCP sont relatives. Comportement attendu, signalé pour mémoire.
 6. **Restes de la passe** : `r03u/r03` (liens pendants), `r03u/r03b`, partage `\\127.0.0.1\sr_test\r21u` et `r22u` (absent) : à nettoyer avec le reste.
 
+## Mise à jour du 09/12/2026 : ce qu'il reste à tester
+
+La page `RECETTE_v0.3.0-utilisateur.html` a été refaite : elle ne contient plus que les 24 tests restants, **autonomes** (dossier `r03z\rNN` de la racine de test, ou `%TEMP%\recette03` pour la ligne de commande), avec pour chaque test les étapes numérotées ▶ « VOUS » (PowerShell, une étape à la fois) et « Claude » (phrase à dire à Claude, qui exécute les appels MCP).
+
+| Section | Tests | Qui |
+|---|---|---|
+| 1. Préparation | R-00 (session PowerShell, nouveaux exécutables, redémarrage de Claude) | Vous |
+| 2. Vérifications par Claude seul | R-45 champ de profil inconnu, R-46 plan avec dossier source absent (correctifs du 08/12) | Claude |
+| 3. Confirmer par PowerShell | R-09 `icacls`, R-12 `Get-Item` | Claude puis vous |
+| 4. Préparation par vous, puis MCP | R-05 jonction sortante, R-17 lecture de sauvegarde (élevé), R-32 vrai ZIP étranger, R-21 à R-23 partage (`Get-Content`, `Test-Path`, `net use`), R-47 partage déjà connecté sous un autre utilisateur | Vous et Claude |
+| 5. VSS (serveur élevé) | R-15, R-16 : nombre d'instantanés avant/après | Vous et Claude |
+| 6. Serveur NON élevé | R-15b message VSS et code 1, R-17b refus sans privilège, R-40 serveur sans options | Vous et Claude |
+| 7. Ligne de commande | R-18 UAC, R-24 coffre portable, R-25 mot de passe maître, R-26/R-27 volumes (diskpart, administrateur), R-34 7-Zip | Vous |
+| 8. Nettoyage | R-44 | Claude puis vous |
+
+Ordre conseillé : sections 1 à 5 avec le serveur actuel (élevé), puis 6 (Claude relancé sans droits administrateur), 7 à tout moment, 8 en dernier. Les commandes détaillées sont dans la page ; la section « Reste à faire par l'utilisateur » ci-dessous est conservée pour l'historique.
+
 ## Reste à faire par l'utilisateur
 
 Dans une session PowerShell (R-00) ; `<dossier de test>` = dossier racine du serveur MCP, `<partage>` = dossier local du partage `sr_test`.
