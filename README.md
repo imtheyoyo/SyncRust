@@ -79,6 +79,8 @@ sans_identite_courante = false
 ne_pas_deconnecter = false
 ```
 
+SyncRust ne ferme jamais une connexion qu'il n'a pas ouverte : si le partage est déjà connecté sous un autre utilisateur que celui du coffre, l'exécution s'arrête avec une erreur claire ; fermez la connexion (`net use \\hote\partage /delete`) ou utilisez l'adresse IP du serveur.
+
 **Secrets** (`[secrets]`) : protection du coffre, `fichier_cle` (défaut, sans saisie) ou `mot_de_passe` (mot de passe maître).
 
 ```toml

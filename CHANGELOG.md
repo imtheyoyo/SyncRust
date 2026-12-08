@@ -29,7 +29,7 @@ Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VS
 - MCP : outil `syncrust_verrouiller` (verrou de 300 s au plus, 16 simultanés).
 
 ### Réseau, coffre et volumes (lot C)
-- `[reseau.gauche]` / `[reseau.droite]` : connexion temporaire à un partage `\\hote\partage` avec les identifiants d'une entrée du coffre (`identifiant`, `identifiant_d_abord`, `sans_identite_courante`, `ne_pas_deconnecter`) ; on ne déconnecte que ce qu'on a créé ; un échec arrête l'exécution avant le scan, journal écrit.
+- `[reseau.gauche]` / `[reseau.droite]` : connexion temporaire à un partage `\\hote\partage` avec les identifiants d'une entrée du coffre (`identifiant`, `identifiant_d_abord`, `sans_identite_courante`, `ne_pas_deconnecter`) ; on ne déconnecte que ce qu'on a créé et jamais une connexion existante d'un autre utilisateur (erreur claire) ; un échec arrête l'exécution avant le scan, journal écrit.
 - Coffre de secrets chiffré (AES-256-GCM) dans `data\secrets\` : protection par fichier-clé (défaut, portable, sans saisie) ou par mot de passe maître (`[secrets] protection = "mot_de_passe"`, Argon2id, variable `SYNCRUST_MOT_DE_PASSE_MAITRE` ou saisie). Commande `syncrust secret ajouter | lister | supprimer`.
 - Variables de volume `%LABEL=…%`, `%SERIAL=…%`, `%LABELVOL=…%`, `%SERIALVOL=…%`, `%LABELOF=…%`, `%SERIALOF=…%`, `%DISKLABEL%`, `%DISKSERIAL%` et `%IGNORE_ERR%` ; plusieurs volumes de même étiquette sont une erreur sauf `%IGNORE_ERR%`.
 - MCP : options `--racine-reseau \\hote\partage` (répétable) et `--autoriser-vss`, désactivées par défaut ; outils `syncrust_secret_definir`, `syncrust_secret_lister`, `syncrust_secret_supprimer` (coffre dans `<racine>\data\secrets`, jamais de valeur renvoyée).
@@ -47,7 +47,7 @@ Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VS
 
 ### Sécurité
 - Les privilèges Windows (restauration, sécurité, sauvegarde) ne sont activés que le temps d'une opération : une garde RAII rétablit l'état précédent du jeton.
-- Aucune connexion réseau existante n'est fermée en simulation ni pour `plan` : une connexion sous un autre utilisateur donne une erreur claire.
+- Aucune connexion réseau existante n'est jamais fermée par SyncRust (ni en simulation, ni pour `plan`, ni en exécution réelle, avec ou sans `ne_pas_deconnecter`) : une connexion sous un autre utilisateur arrête l'exécution avec une erreur claire (utilisateur existant cité, jamais de mot de passe) qui propose `net use \\hote\partage /delete` ou l'adresse IP du serveur.
 - Les réponses de TOUS les outils MCP (v0.2 et v0.3) donnent des chemins relatifs à la racine (séparateur `/`, `.` pour la racine), sans SID ni nom d'utilisateur : `syncrust_ecrire_fichier`, `syncrust_supprimer` et `syncrust_creer_profil` renvoient un chemin relatif ; `syncrust_version` renvoie `"racine": "."` ; tout chemin absolu de la racine cité par une erreur du cœur, un rapport d'exécution ou un journal renvoyé est remplacé par son chemin relatif (les journaux écrits sur disque ne sont pas modifiés). Un partage `--racine-reseau` n'est pas un chemin personnel et reste tel quel.
 - Les mots de passe (coffre, archives, connexions) sont effacés de la mémoire à la libération, n'apparaissent dans aucun journal, rapport ni message, et sont retirés de l'environnement des programmes « avant » et « après ».
 

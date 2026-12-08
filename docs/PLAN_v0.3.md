@@ -275,7 +275,7 @@ vss = "toujours"
 
 **Réseau et secrets**
 - Connexion temporaire sans nom local (`CONNECT_TEMPORARY`). Jamais `CONNECT_UPDATE_PROFILE` : rien n'est écrit dans le profil Windows.
-- On ne déconnecte que ce qu'on a créé ; pas de déconnexion forcée.
+- On ne déconnecte que ce qu'on a créé ; pas de déconnexion forcée. **Cette règle prévaut sur la spec C §2.3** (qui prévoyait, avec `ne_pas_deconnecter`, de fermer puis rouvrir une connexion existante sous un autre utilisateur) : décision de l'utilisateur, une connexion existante sous un autre utilisateur n'est **jamais** fermée, ni en simulation, ni pour `plan`, ni en exécution réelle, avec ou sans `ne_pas_deconnecter` ; l'exécution s'arrête avec une erreur claire (utilisateur existant cité, commande `net use \\hote\partage /delete` ou adresse IP du serveur proposées).
 - Échec de connexion : arrêt avant le scan, journal écrit.
 - **Le mot de passe n'apparaît jamais** dans le journal, le rapport, les messages ni la sortie MCP (test de recherche automatique). Le nom d'utilisateur, lui, est journalisé (spec).
 - `Secret` : `Debug` masqué, `zeroize`, pas de `Serialize`.
@@ -538,7 +538,7 @@ Développeur, effort `high` pour `variables.rs`.
     - écriture atomique (temporaire puis renommage).
   - **CLI** : `syncrust secret definir <nom> --utilisateur <u>` (saisie sans écho via rpassword, ou entrée standard), `lister`, `supprimer`.
   - **Réseau** :
-    - algorithme de spec C §2.3 avec trait `Connecteur` (impl Windows WNet*, faux pour les tests) ;
+    - algorithme de spec C §2.3 (sauf la fermeture d'une connexion existante : voir §3.1, jamais fermée) avec trait `Connecteur` (impl Windows WNet*, faux pour les tests) ;
     - messages par code : 1326 refus d'identifiants ; 1219 « connexion existante avec un autre utilisateur ; utilisez \\\\IP\\partage » ; 53/67 chemin introuvable.
   - **Volumes** :
     - énumération FindFirstVolumeW/FindNextVolumeW + GetVolumePathNamesForVolumeNameW + GetVolumeInformationW ;
