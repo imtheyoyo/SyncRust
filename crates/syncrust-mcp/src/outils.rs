@@ -129,7 +129,10 @@ pub fn resoudre_sans_suivre(racine: &Path, p: &str) -> Result<PathBuf, String> {
     let parent = norm
         .parent()
         .ok_or_else(|| format!("Chemin invalide : {p}"))?;
-    let parent = resoudre(racine, &s(parent))?;
+    // Le message cite le chemin tel que fourni, jamais le parent résolu (qui
+    // serait un chemin absolu hors de la racine).
+    let parent = resoudre(racine, &s(parent))
+        .map_err(|_| format!("Chemin hors du dossier racine de test : {p}"))?;
     let final_ = parent.join(nom);
     if final_ == racine {
         return Err("Refus de supprimer la racine de test".into());

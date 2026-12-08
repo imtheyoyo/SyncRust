@@ -462,3 +462,35 @@ fn windows_jonction_lecture_et_definition_de_securite() {
     // Aucun SID ni nom d'utilisateur dans le rapport.
     assert!(!v.to_string().contains("S-1-5-21"), "{v}");
 }
+
+/// Un chemin qui sort de la racine est refusé par tous les outils v0.3 en
+/// citant le chemin fourni, jamais un chemin absolu.
+#[test]
+fn chemin_hors_racine_cite_le_chemin_fourni_pour_tous_les_outils() {
+    let (_t, r) = racine();
+    let mut s = Serveur::lancer(&r);
+    let absolu = r.parent().unwrap().to_string_lossy().into_owned();
+    let cas = [
+        (
+            "syncrust_creer_lien",
+            json!({"chemin":"../x","cible":"a","type":"physique"}),
+        ),
+        ("syncrust_lire_securite", json!({"chemin":"../x"})),
+        (
+            "syncrust_definir_securite",
+            json!({"chemin":"../x","aces":[]}),
+        ),
+        ("syncrust_definir_attributs", json!({"chemin":"../x"})),
+        (
+            "syncrust_verrouiller",
+            json!({"chemin":"../x","secondes":1}),
+        ),
+        ("syncrust_lister_zip", json!({"chemin":"../x"})),
+    ];
+    for (outil, args) in cas {
+        let e = s.outil(outil, args).unwrap_err();
+        assert!(e.contains("hors du dossier racine"), "{outil} : {e}");
+        assert!(e.contains("../x"), "{outil} : {e}");
+        assert!(!e.contains(&absolu), "{outil} cite un chemin absolu : {e}");
+    }
+}
