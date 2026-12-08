@@ -346,3 +346,33 @@ fn rapport_serialise_les_nouveaux_compteurs() {
         assert_eq!(v[k], 0, "{k}");
     }
 }
+
+// ------------------------------------------------ champs inconnus du profil
+
+#[test]
+fn champ_inconnu_du_profil_signale_au_journal_et_au_plan() {
+    let b = banc();
+    let chemin = b.tmp.path().join("p.toml");
+    fs::write(
+        &chemin,
+        format!(
+            "nom = \"essai\"\ngauche = {:?}\ndroite = {:?}\nmode = \"sauvegarde\"\n\
+             dossier_etat = {:?}\n[liens]\ntraitement = \"suivre\"\n",
+            b.g.to_string_lossy(),
+            b.d.to_string_lossy(),
+            b.tmp.path().join("etat").to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let p = Profil::charger(&chemin).unwrap();
+    let attendu = "profil : champ inconnu ignoré : liens.traitement";
+
+    let (_, avert) = calculer_plan(&p, &OptionsLancement::default()).unwrap();
+    assert!(avert.iter().any(|a| a == attendu), "{avert:?}");
+
+    let r = lancer_avec_options(&p, true, &b.journaux, &OptionsLancement::default()).unwrap();
+    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    assert!(journal.contains(attendu), "{journal}");
+    // Journal seulement : pas d'effet sur le code de retour.
+    assert_eq!(code_retour(&r), 0);
+}

@@ -271,3 +271,38 @@ fn plan_signale_les_nouvelles_options_sans_rien_ecrire() {
     assert_eq!(plan["actions"][0]["action"], "copier_g_vers_d");
     assert!(!t.path().join("d").exists());
 }
+
+#[test]
+fn creer_profil_et_plan_renvoient_les_champs_inconnus() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("g")).unwrap();
+    std::fs::create_dir_all(t.path().join("d")).unwrap();
+    let mut s = Serveur::lancer(t.path(), &[]);
+    let r = s
+        .profil("p.toml", "g", "d", json!({"liens":{"traitement":"suivre"}}))
+        .unwrap();
+    assert_eq!(
+        r["avertissements"],
+        json!(["profil : champ inconnu ignoré : liens.traitement"])
+    );
+    // Profil valide : aucun avertissement.
+    let r = s
+        .profil(
+            "q.toml",
+            "g",
+            "d",
+            json!({"liens":{"liens_physiques":false}}),
+        )
+        .unwrap();
+    assert_eq!(r["avertissements"], json!([]));
+    // Faute écrite directement dans le fichier : le plan la renvoie.
+    let texte = std::fs::read_to_string(t.path().join("q.toml")).unwrap();
+    std::fs::write(t.path().join("q.toml"), format!("bidule = 1\n{texte}")).unwrap();
+    let r = s
+        .outil("syncrust_plan", json!({"profil":"q.toml"}))
+        .unwrap();
+    assert_eq!(
+        r["avertissements"],
+        json!(["profil : champ inconnu ignoré : bidule"])
+    );
+}

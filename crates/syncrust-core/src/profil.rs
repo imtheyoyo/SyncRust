@@ -513,6 +513,74 @@ fn est_defaut<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
+/// Tables à clés libres : leur contenu n'est jamais signalé.
+const TABLES_LIBRES: &[&str] = &["variables"];
+
+/// Arbre de toutes les clés connues d'un profil (valeurs par défaut comprises,
+/// y compris les champs que la sérialisation omet quand ils sont par défaut).
+fn schema_profil() -> serde_json::Value {
+    use serde_json::to_value;
+    let mut p = Profil::nouveau("", "", "", Mode::Sauvegarde);
+    p.inclusions = vec![String::new()];
+    p.programme_avant = Some(Programme::default());
+    p.programme_apres = Some(Programme::default());
+    p.dossier_etat = Some(PathBuf::new());
+    p.reseau.gauche = Some(ConnexionReseau::default());
+    p.reseau.droite = Some(ConnexionReseau::default());
+    let mut v = to_value(&p).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("elevation".into(), to_value(Elevation::default()).unwrap());
+        o.insert("securite".into(), to_value(Securite::default()).unwrap());
+        o.insert("liens".into(), to_value(Liens::default()).unwrap());
+        o.insert("verrous".into(), to_value(Verrous::default()).unwrap());
+        o.insert("secrets".into(), to_value(Secrets::default()).unwrap());
+        o.insert(
+            "compression".into(),
+            to_value(Compression::default()).unwrap(),
+        );
+        o.insert("variables".into(), serde_json::json!({}));
+    }
+    v
+}
+
+/// Liste les chemins de clés présents dans `brut` (profil lu en TOML ou en JSON)
+/// mais inconnus du modèle, à tout niveau (ex. `liens.traitement`). Les tables à
+/// clés libres (`variables`) ne sont pas explorées. Ordre : celui du fichier.
+pub fn champs_inconnus(brut: &serde_json::Value) -> Vec<String> {
+    fn marcher(
+        brut: &serde_json::Value,
+        modele: &serde_json::Value,
+        chemin: &str,
+        out: &mut Vec<String>,
+    ) {
+        let (Some(b), Some(m)) = (brut.as_object(), modele.as_object()) else {
+            return;
+        };
+        for (cle, val) in b {
+            let complet = if chemin.is_empty() {
+                cle.clone()
+            } else {
+                format!("{chemin}.{cle}")
+            };
+            if TABLES_LIBRES.contains(&complet.as_str()) {
+                continue;
+            }
+            match m.get(cle) {
+                None => out.push(complet),
+                Some(sous) => marcher(val, sous, &complet, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    marcher(brut, &schema_profil(), "", &mut out);
+    out
+}
+
+/// Message de journal pour un champ inconnu.
+pub fn message_champ_inconnu(chemin: &str) -> String {
+    format!("profil : champ inconnu ignoré : {chemin}")
+}
+
 /// Profil de synchronisation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profil {
@@ -594,6 +662,10 @@ pub struct Profil {
     /// Chemin du fichier dont le profil a été chargé (non sérialisé).
     #[serde(skip)]
     pub chemin_fichier: Option<PathBuf>,
+    /// Chemins des clés du fichier TOML absentes du modèle (ex. `liens.traitement`),
+    /// ignorées à la lecture et signalées au journal (non sérialisé).
+    #[serde(skip)]
+    pub champs_inconnus: Vec<String>,
 }
 
 impl Profil {
@@ -635,6 +707,7 @@ impl Profil {
             programme_apres: None,
             dossier_etat: None,
             chemin_fichier: None,
+            champs_inconnus: Vec::new(),
         }
     }
 
@@ -642,6 +715,11 @@ impl Profil {
     pub fn charger(chemin: &Path) -> Result<Profil> {
         let texte = fs::read_to_string(chemin).map_err(|e| Erreur::io(chemin, e))?;
         let mut profil: Profil = toml::from_str(&texte)?;
+        // Le texte est déjà du TOML valide ici ; une conversion qui échouerait
+        // simplement ne signalerait rien.
+        if let Ok(brut) = toml::from_str::<serde_json::Value>(&texte) {
+            profil.champs_inconnus = champs_inconnus(&brut);
+        }
         if profil.tolerance_s < 0 {
             return Err(Erreur::Profil(
                 "tolerance_s ne peut pas être négative".into(),
@@ -1234,6 +1312,54 @@ vss = "toujours"
                 assert!(matches!(e, Erreur::Profil(_)), "{nom}");
             }
         }
+    }
+
+    fn inconnus(toml: &str) -> Vec<String> {
+        champs_inconnus(&toml::from_str::<serde_json::Value>(toml).unwrap())
+    }
+
+    const BASE: &str = "nom = \"t\"\ngauche = \"a\"\ndroite = \"b\"\nmode = \"sauvegarde\"\n";
+
+    #[test]
+    fn champ_inconnu_a_la_racine() {
+        let t = format!("{BASE}tolerence_s = 3\n");
+        assert_eq!(inconnus(&t), vec!["tolerence_s"]);
+    }
+
+    #[test]
+    fn champ_inconnu_en_section() {
+        let t = format!("{BASE}[liens]\ntraitement = \"suivre\"\n");
+        assert_eq!(inconnus(&t), vec!["liens.traitement"]);
+    }
+
+    #[test]
+    fn champ_inconnu_en_sous_section() {
+        let t = format!("{BASE}[reseau.gauche]\nidentifiant = \"x\"\nmot_de_passe = \"y\"\n");
+        assert_eq!(inconnus(&t), vec!["reseau.gauche.mot_de_passe"]);
+        let t = format!("{BASE}[programme_avant]\ncommande = \"x\"\nbidule = 1\n");
+        assert_eq!(inconnus(&t), vec!["programme_avant.bidule"]);
+    }
+
+    #[test]
+    fn variables_libres_et_champs_connus_sans_alerte() {
+        let t = format!(
+            "{BASE}elevation = \"jamais\"\ninclusions = [\"*.txt\"]\ndossier_etat = \"e\"\n\
+             [variables]\nlibre = \"v\"\n[securite]\ncopier = true\n[liens]\n[verrous]\n\
+             [secrets]\n[compression]\n[reseau.droite]\nidentifiant = \"x\"\n\
+             [programme_apres]\n[decisions]\n[garde]\nmax_erreurs = 2\n"
+        );
+        assert_eq!(inconnus(&t), Vec::<String>::new());
+    }
+
+    #[test]
+    fn charger_conserve_les_champs_inconnus() {
+        let d = std::env::temp_dir().join(format!("syncrust-inconnus-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("p.toml");
+        std::fs::write(&f, format!("{BASE}[liens]\ntraitement = \"suivre\"\n")).unwrap();
+        let p = Profil::charger(&f).unwrap();
+        assert_eq!(p.champs_inconnus, vec!["liens.traitement"]);
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

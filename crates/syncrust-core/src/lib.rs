@@ -46,10 +46,11 @@ pub use journal::Journal;
 pub use moteur::{calculer_plan, lancer, lancer_avec, lancer_avec_options};
 pub use plan::{planifier, planifier_a, Action, Conflit, Plan};
 pub use profil::{
-    Attributs, AutoInc, Chiffrement, Compression, ConnexionReseau, Copie, DecisionDeuxCotes,
-    DecisionUnCote, Decisions, Elevation, EmplacementVersions, Garde, Liens, Mode, ModeCompression,
-    ModeVss, Profil, Programme, ProtectionSecrets, QuandApres, QuandVersionner, Reseau,
-    ResolutionConflit, Secrets, Securite, TraitementLien, TypeFiltre, Verrous, Versions,
+    champs_inconnus, message_champ_inconnu, Attributs, AutoInc, Chiffrement, Compression,
+    ConnexionReseau, Copie, DecisionDeuxCotes, DecisionUnCote, Decisions, Elevation,
+    EmplacementVersions, Garde, Liens, Mode, ModeCompression, ModeVss, Profil, Programme,
+    ProtectionSecrets, QuandApres, QuandVersionner, Reseau, ResolutionConflit, Secrets, Securite,
+    TraitementLien, TypeFiltre, Verrous, Versions,
 };
 pub use programmes::{
     codes_acceptes, lancer_programme, lancer_programme_avec_env, ResultatProgramme,

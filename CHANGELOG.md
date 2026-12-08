@@ -11,6 +11,9 @@ Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VS
 - Rapport : champs `liens_copies`, `liens_physiques_crees`, `securites_copiees`, `lus_depuis_instantane`, `reessais` ; nouvelles actions de plan (copie de lien, copie de sécurité) ; la date posée sur une destination est celle du contenu réellement lu.
 - Dépendances : `zip`, `aes-gcm`, `argon2`, `getrandom`, `zeroize`, `rpassword`, `windows-sys`, `windows`, `windows-link`. Version minimale de Rust : 1.88 (résolveur 3, tâche d'intégration continue dédiée).
 
+### Champs inconnus du profil
+- Une clé absente du modèle (faute de frappe, ex. `[liens] traitement = "suivre"`) n'est plus ignorée sans bruit : elle est signalée par une ligne d'avertissement du journal (`profil : champ inconnu ignoré : liens.traitement`), sans changer le code de retour. Les clés de `[variables]` sont libres. `plan` (CLI et `syncrust_plan`) et `syncrust_creer_profil` (clés de `options`) renvoient ces avertissements dans `avertissements`.
+
 ### Liens (lot A)
 - `[liens]` : `fichiers` et `dossiers` valent `ignorer` (défaut, comportement v0.2), `suivre` (le contenu de la cible est copié en éléments réels ; refusé en synchro) ou `copier_lien` (le lien est recréé à l'identique) ; `corriger_cible` réécrit les cibles absolues situées sous la racine source ; `ignorer_jonctions_systeme` ; `liens_physiques` recrée à destination les liens physiques (sauvegarde et miroir).
 - `suivre` : un lien dont la cible est un ancêtre, chevauche un lien déjà suivi, est pendante ou sort du dossier de confinement est ignoré avec un avertissement ; profondeur limitée.

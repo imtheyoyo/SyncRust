@@ -10,7 +10,7 @@ use crate::filtre::{avertissements_barre_oblique, Filtre};
 use crate::garde;
 use crate::journal::{horodatage_compact_maintenant, Journal};
 use crate::plan::{planifier, Plan};
-use crate::profil::{Mode, ModeVss, Profil};
+use crate::profil::{message_champ_inconnu, Mode, ModeVss, Profil};
 use crate::programmes::{self, DecisionAvant};
 use crate::reseau;
 use crate::scan::{
@@ -73,6 +73,10 @@ pub fn lancer_avec_options(
         "Simulation : {}",
         if simulation { "oui" } else { "non" }
     ));
+
+    for c in &profil.champs_inconnus {
+        journal.avertissement(&message_champ_inconnu(c));
+    }
 
     // Nom du journal : horodatage du début, suffixe en cas de collision.
     let nom_journal = Nommage {
@@ -257,7 +261,14 @@ pub fn calculer_plan(p: &Profil, o: &OptionsLancement) -> Result<(Plan, Vec<Stri
     )?;
     let base = Etat::charger(&profil)?;
     let plan = planifier(&profil, &gauche, &droite, base.as_ref());
-    Ok((plan, avertissements))
+    // Champs inconnus du profil : en tête des avertissements.
+    let mut tous: Vec<String> = p
+        .champs_inconnus
+        .iter()
+        .map(|c| message_champ_inconnu(c))
+        .collect();
+    tous.extend(avertissements);
+    Ok((plan, tous))
 }
 
 /// `profil_brut` sert au compteur `%AUTOINC%` ; `profil` est le profil développé

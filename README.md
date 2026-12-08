@@ -31,6 +31,8 @@ Le format complet du profil est décrit dans [docs/ARCHITECTURE.md](docs/ARCHITE
 
 Les exemples ci-dessous s'ajoutent aux champs `nom`, `gauche`, `droite` et `mode` du profil ; une clé de premier niveau (`elevation`) se place avant la première section.
 
+Une clé inconnue (faute de frappe) est ignorée mais signalée par un avertissement du journal (`profil : champ inconnu ignoré : liens.traitement`) ; `plan` et `syncrust_creer_profil` la renvoient aussi.
+
 **Liens** (`[liens]`) : `fichiers` et `dossiers` valent `ignorer` (défaut), `suivre` (copie le contenu de la cible ; refusé en synchro) ou `copier_lien` (recrée le lien).
 
 ```toml
