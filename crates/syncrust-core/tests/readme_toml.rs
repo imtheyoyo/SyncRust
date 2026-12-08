@@ -6,9 +6,10 @@ use syncrust_core::Profil;
 
 #[test]
 fn les_exemples_toml_du_readme_sont_des_profils_valides() {
-    let readme = include_str!("../../../README.md");
+    // Fins de ligne normalisées : la copie Windows du dépôt peut être en CRLF.
+    let readme = include_str!("../../../README.md").replace("\r\n", "\n");
     let mut nb = 0;
-    let mut rest = readme;
+    let mut rest = readme.as_str();
     while let Some(debut) = rest.find("```toml\n") {
         let apres = &rest[debut + "```toml\n".len()..];
         let fin = apres.find("```").expect("bloc toml non fermé");
