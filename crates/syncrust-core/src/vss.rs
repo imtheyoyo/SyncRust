@@ -61,6 +61,9 @@ pub struct Instantanes {
     /// n'insiste pas.
     refus: RefCell<Vec<(String, String)>>,
     messages: RefCell<Vec<Message>>,
+    /// Raison pour laquelle le VSS demandé n'a pas pu être activé (non élevé,
+    /// non autorisé, fournisseur indisponible).
+    indisponible: Option<String>,
 }
 
 impl fmt::Debug for Instantanes {
@@ -121,6 +124,16 @@ impl Instantanes {
             crees: RefCell::new(Vec::new()),
             refus: RefCell::new(Vec::new()),
             messages: RefCell::new(Vec::new()),
+            indisponible: None,
+        }
+    }
+
+    /// Aucun instantané, alors que le VSS était demandé : `raison` explique
+    /// pourquoi, et sert de message à [`Instantanes::couvrir`].
+    pub fn indisponible(raison: impl Into<String>) -> Self {
+        Instantanes {
+            indisponible: Some(raison.into()),
+            ..Instantanes::aucun()
         }
     }
 
@@ -189,17 +202,17 @@ impl Instantanes {
         }
         if !o.autoriser_vss {
             j.avertissement("VSS non autorisé dans ce contexte : lecture directe des fichiers");
-            return Instantanes::aucun();
+            return Instantanes::indisponible("VSS non autorisé dans ce contexte");
         }
         if !privileges::est_eleve() {
             j.avertissement("VSS indisponible : élévation requise");
-            return Instantanes::aucun();
+            return Instantanes::indisponible("VSS indisponible : élévation requise");
         }
         match fournisseur_systeme() {
             Ok(f) => Instantanes::preparer_avec(p, f, j),
             Err(e) => {
                 j.avertissement(&format!("VSS indisponible : {e}"));
-                Instantanes::aucun()
+                Instantanes::indisponible(format!("VSS indisponible : {e}"))
             }
         }
     }
@@ -329,7 +342,10 @@ impl Instantanes {
     /// créés servent. Mode `non` : toujours une erreur.
     pub fn couvrir(&self, chemin_vivant: &Path) -> Result<PathBuf, String> {
         match self.mode {
-            ModeVss::Non => Err("les instantanés VSS ne sont pas activés".to_string()),
+            ModeVss::Non => Err(self
+                .indisponible
+                .clone()
+                .unwrap_or_else(|| "les instantanés VSS ne sont pas activés".to_string())),
             ModeVss::Toujours => self.traduire(chemin_vivant).ok_or_else(|| {
                 "le volume du fichier n'est couvert par aucun instantané".to_string()
             }),
@@ -1905,10 +1921,27 @@ mod tests {
                 j.contenu()
             );
         }
+        // La raison est mémorisée pour le message d'erreur final.
+        if !privileges::est_eleve() {
+            assert_eq!(
+                i.couvrir(Path::new("/g/f")).unwrap_err(),
+                "VSS indisponible : élévation requise"
+            );
+        }
+        let mut j = Journal::new();
+        let i = Instantanes::preparer(&p, false, &OptionsLancement::default(), &mut j);
+        assert_eq!(
+            i.couvrir(Path::new("/g/f")).unwrap_err(),
+            "VSS non autorisé dans ce contexte"
+        );
         // Mode non : rien, pas même un message.
         let p2 = profil(Mode::Sauvegarde, ModeVss::Non, "/g", "/d");
         let mut j = Journal::new();
-        let _ = Instantanes::preparer(&p2, false, &o, &mut j);
+        let i2 = Instantanes::preparer(&p2, false, &o, &mut j);
         assert!(j.lignes().is_empty());
+        assert!(i2
+            .couvrir(Path::new("/g/f"))
+            .unwrap_err()
+            .contains("pas activés"));
     }
 }
