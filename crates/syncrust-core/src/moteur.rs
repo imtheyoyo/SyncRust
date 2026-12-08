@@ -305,6 +305,15 @@ fn preparer_et_executer(
     // lue dans l'instantané. La droite n'est lue dans l'instantané qu'en
     // synchro ; en sauvegarde et miroir elle est la destination, lue en direct.
     session.instantanes = Instantanes::preparer(profil, simulation, o, journal);
+    // VSS « toujours » qui n'a pas pu être activé : avertissement du rapport
+    // (code de retour 1), en plus du journal. Pas en `si_verrouille`.
+    avertissements.extend(
+        session
+            .instantanes
+            .avertissements_demarrage()
+            .iter()
+            .cloned(),
+    );
     session.racine_lecture_gauche = session.instantanes.racine_lecture(&profil.gauche);
     session.racine_lecture_droite = if profil.mode == Mode::Synchro {
         session.instantanes.racine_lecture(&profil.droite)

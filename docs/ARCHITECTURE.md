@@ -114,6 +114,7 @@ Ils s'appliquent dès que l'option correspondante est activée ; aux valeurs par
 - Aucun instantané en simulation ni pour `plan`. On lit dans un instantané, on n'y écrit jamais. Libération avant le programme « après ».
 - Règle critique : la date posée sur la destination est celle du contenu réellement lu (instantané), lue AVANT la copie (`ContenuCopie.mtime`).
 - Chemin réseau ou volume non pris en charge : un avertissement, puis lecture directe.
+- Règle du code de retour : avec `verrous.vss = "toujours"`, si le VSS n'a pas pu être activé (non autorisé, non élevé, fournisseur en erreur, volume non couvert), en exécution réelle, l'avertissement est ajouté à `rapport.avertissements` (code de retour 1) en plus du journal (`Instantanes::avertissements_demarrage`). En `si_verrouille`, en simulation et pour `plan`, rien ne change : journal seulement, code 0 (comme les autres avertissements du plan, par ex. lecture seule protégée).
 - La lecture de sauvegarde (`SeBackupPrivilege`) ne contourne pas un verrou de partage ; elle ne règle que l'accès refusé.
 
 **Liens**

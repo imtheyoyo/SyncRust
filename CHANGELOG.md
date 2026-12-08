@@ -24,6 +24,7 @@ Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VS
 
 ### Verrous, VSS et élévation (lot B)
 - `[verrous]` : `essais` et `pause_s` (nouvelles tentatives sur un fichier verrouillé), `vss` (`non`, `si_verrouille`, `toujours`), `lecture_sauvegarde` (relecture avec le privilège de sauvegarde en cas d'accès refusé).
+- VSS `toujours` : si le VSS n'a pas pu être activé (non autorisé, non élevé, fournisseur en erreur, volume non pris en charge), l'avertissement est aussi dans `rapport.avertissements` (code de retour 1) en exécution réelle ; `si_verrouille`, simulation et plan : journal seulement, code 0.
 - VSS : instantané non persistant, sans writers, libéré automatiquement par Windows ; jamais d'instantané en simulation ni pour `plan` ; on lit dans l'instantané, on n'y écrit jamais ; la date posée est celle du contenu lu.
 - `elevation = "toujours"` ou `"jamais"` : la CLI interactive relance l'exécution avec l'invite UAC (`--sans-elevation` pour l'éviter) ; sans console interactive et dans le serveur MCP, l'échec est clair et le programme « avant » ne s'exécute pas.
 - MCP : outil `syncrust_verrouiller` (verrou de 300 s au plus, 16 simultanés).

@@ -64,6 +64,10 @@ pub struct Instantanes {
     /// Raison pour laquelle le VSS demandé n'a pas pu être activé (non élevé,
     /// non autorisé, fournisseur indisponible).
     indisponible: Option<String>,
+    /// Avertissements de démarrage du mode `toujours` (VSS non activé, volume
+    /// non couvert) : le moteur les ajoute au rapport (code de retour 1). Vide
+    /// en mode `si_verrouille` (journal seulement).
+    avertissements_demarrage: Vec<String>,
 }
 
 impl fmt::Debug for Instantanes {
@@ -125,6 +129,7 @@ impl Instantanes {
             refus: RefCell::new(Vec::new()),
             messages: RefCell::new(Vec::new()),
             indisponible: None,
+            avertissements_demarrage: Vec::new(),
         }
     }
 
@@ -185,13 +190,21 @@ impl Instantanes {
         self.crees.borrow().len()
     }
 
+    /// Avertissements de démarrage à reporter dans le rapport : non vide
+    /// seulement en mode `toujours` quand le VSS n'a pas pu être activé
+    /// (non autorisé, non élevé, fournisseur en erreur, volume non couvert).
+    pub fn avertissements_demarrage(&self) -> &[String] {
+        &self.avertissements_demarrage
+    }
+
     /// Crée les instantanés demandés par `p.verrous.vss`. Mode `toujours` :
     /// l'instantané du volume de la gauche (et de la droite en synchro) est créé
     /// tout de suite. Mode `si_verrouille` : seul le fournisseur est préparé, la
     /// création a lieu au premier fichier verrouillé. Jamais en simulation.
     ///
     /// Tout échec (non élevé, volume non pris en charge, service VSS) est un
-    /// avertissement du journal : on continue sans VSS.
+    /// avertissement du journal : on continue sans VSS. En mode `toujours`, il
+    /// figure aussi dans [`Instantanes::avertissements_demarrage`].
     pub fn preparer(p: &Profil, simulation: bool, o: &OptionsLancement, j: &mut Journal) -> Self {
         if p.verrous.vss == ModeVss::Non {
             return Instantanes::aucun();
@@ -200,19 +213,30 @@ impl Instantanes {
             j.info("Simulation : aucun instantané VSS n'est créé");
             return Instantanes::aucun();
         }
+        let indisponible = |j: &mut Journal, journal: &str, raison: String| {
+            j.avertissement(journal);
+            let mut inst = Instantanes::indisponible(raison);
+            if p.verrous.vss == ModeVss::Toujours {
+                inst.avertissements_demarrage.push(journal.to_string());
+            }
+            inst
+        };
         if !o.autoriser_vss {
-            j.avertissement("VSS non autorisé dans ce contexte : lecture directe des fichiers");
-            return Instantanes::indisponible("VSS non autorisé dans ce contexte");
+            return indisponible(
+                j,
+                "VSS non autorisé dans ce contexte : lecture directe des fichiers",
+                "VSS non autorisé dans ce contexte".to_string(),
+            );
         }
         if !privileges::est_eleve() {
-            j.avertissement("VSS indisponible : élévation requise");
-            return Instantanes::indisponible("VSS indisponible : élévation requise");
+            let m = "VSS indisponible : élévation requise";
+            return indisponible(j, m, m.to_string());
         }
         match fournisseur_systeme() {
             Ok(f) => Instantanes::preparer_avec(p, f, j),
             Err(e) => {
-                j.avertissement(&format!("VSS indisponible : {e}"));
-                Instantanes::indisponible(format!("VSS indisponible : {e}"))
+                let m = format!("VSS indisponible : {e}");
+                indisponible(j, &m, m.clone())
             }
         }
     }
@@ -220,7 +244,7 @@ impl Instantanes {
     /// Partie de [`Instantanes::preparer`] indépendante du système : `fournisseur`
     /// est déjà obtenu (le système, ou un faux).
     pub fn preparer_avec(p: &Profil, fournisseur: Box<dyn Fournisseur>, j: &mut Journal) -> Self {
-        let inst = Instantanes::avec_fournisseur(p.verrous.vss, fournisseur);
+        let mut inst = Instantanes::avec_fournisseur(p.verrous.vss, fournisseur);
         if p.verrous.vss == ModeVss::Toujours {
             let mut cibles = vec![&p.gauche];
             if p.mode == Mode::Synchro {
@@ -228,10 +252,12 @@ impl Instantanes {
             }
             for c in cibles {
                 if let Err(e) = inst.assurer(c) {
-                    j.avertissement(&format!(
+                    let m = format!(
                         "VSS : {} n'est pas couvert par un instantané ({e}), lecture directe",
                         c.display()
-                    ));
+                    );
+                    j.avertissement(&m);
+                    inst.avertissements_demarrage.push(m);
                 }
             }
         }

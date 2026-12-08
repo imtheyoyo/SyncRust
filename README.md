@@ -119,7 +119,7 @@ syncrust plan <profil.toml>
 syncrust init <profil.toml> --gauche <dossier> --droite <dossier> --mode sauvegarde|miroir|synchro
 ```
 
-Codes de retour : 0 succès, 1 avertissements ou conflits, 2 erreurs, 3 abandon (garde-fou, programme « avant », trop d'erreurs).
+Codes de retour : 0 succès, 1 avertissements ou conflits, 2 erreurs, 3 abandon (garde-fou, programme « avant », trop d'erreurs). Avec `verrous.vss = "toujours"`, un VSS qui n'a pas pu être activé (non élevé, non autorisé, volume non pris en charge) est un avertissement du rapport, donc code 1 ; en `si_verrouille` il reste dans le journal seulement.
 
 ## Serveur MCP (test et débogage)
 
