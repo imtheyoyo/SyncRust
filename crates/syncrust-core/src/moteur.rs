@@ -249,6 +249,13 @@ pub fn calculer_plan(p: &Profil, o: &OptionsLancement) -> Result<(Plan, Vec<Stri
     let profil = developper_profil_verifie(p, &Contexte::depuis_profil(p))?;
     profil.verifier_coherence()?;
     valider_exclusions_versions(&profil)?;
+    // Même refus que l'exécution : pas de plan vide trompeur.
+    if !profil.gauche.is_dir() {
+        return Err(Erreur::Profil(format!(
+            "le dossier de gauche n'existe pas : {}",
+            profil.gauche.display()
+        )));
+    }
     let mut journal = Journal::new();
     let _connexions = reseau::connecter_profil(&profil, o.coffre.as_deref(), o, &mut journal)?;
     let mut destination = compression::ouvrir_destination(&profil, o.coffre.as_deref())?;

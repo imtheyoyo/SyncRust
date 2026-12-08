@@ -376,3 +376,17 @@ fn champ_inconnu_du_profil_signale_au_journal_et_au_plan() {
     // Journal seulement : pas d'effet sur le code de retour.
     assert_eq!(code_retour(&r), 0);
 }
+
+// ----------------------------------------- plan avec dossier source absent
+
+#[test]
+fn plan_refuse_un_dossier_de_gauche_absent_comme_l_execution() {
+    let b = banc();
+    let mut p = b.profil(Mode::Sauvegarde);
+    p.gauche = b.tmp.path().join("absent");
+    let e = calculer_plan(&p, &OptionsLancement::default()).unwrap_err();
+    assert!(
+        e.to_string().contains("le dossier de gauche n'existe pas"),
+        "{e}"
+    );
+}

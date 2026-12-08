@@ -13,6 +13,7 @@ Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VS
 
 ### Champs inconnus du profil
 - Une clé absente du modèle (faute de frappe, ex. `[liens] traitement = "suivre"`) n'est plus ignorée sans bruit : elle est signalée par une ligne d'avertissement du journal (`profil : champ inconnu ignoré : liens.traitement`), sans changer le code de retour. Les clés de `[variables]` sont libres. `plan` (CLI et `syncrust_plan`) et `syncrust_creer_profil` (clés de `options`) renvoient ces avertissements dans `avertissements`.
+- `calculer_plan` / `syncrust_plan` : un dossier de gauche absent est refusé comme à l'exécution (au lieu d'un plan vide).
 
 ### Liens (lot A)
 - `[liens]` : `fichiers` et `dossiers` valent `ignorer` (défaut, comportement v0.2), `suivre` (le contenu de la cible est copié en éléments réels ; refusé en synchro) ou `copier_lien` (le lien est recréé à l'identique) ; `corriger_cible` réécrit les cibles absolues situées sous la racine source ; `ignorer_jonctions_systeme` ; `liens_physiques` recrée à destination les liens physiques (sauvegarde et miroir).
