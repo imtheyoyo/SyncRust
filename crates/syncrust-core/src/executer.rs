@@ -538,6 +538,8 @@ fn copier(
     let resultat = copier_fichier(ctx, &src, &dst, chemin, &meta, racine_versionnee, journal);
     // Nouvelles tentatives, instantané créé, lecture de sauvegarde : lignes du lecteur.
     vider_messages_lecteur(ctx, journal);
+    // Réessais des lectures échouées (ceux des réussies sont comptés plus bas).
+    r.reessais += ctx.lecteur.prendre_reessais_echoues() as usize;
     match resultat {
         Ok(succes) => {
             r.copies += 1;

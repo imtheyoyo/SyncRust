@@ -25,7 +25,7 @@ use crate::privileges::{GardePrivileges, Privilege};
 use crate::profil::{ModeVss, Verrous};
 use crate::vss::Instantanes;
 use serde::Serialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
@@ -189,6 +189,9 @@ pub struct LecteurSource<'a> {
     messages: RefCell<Vec<Message>>,
     /// Erreurs VSS déjà signalées (une seule fois par texte).
     vss_signales: RefCell<HashSet<String>>,
+    /// Nouvelles tentatives faites par des lectures finalement échouées, pas
+    /// encore reprises par [`LecteurSource::prendre_reessais_echoues`].
+    reessais_echoues: Cell<u32>,
 }
 
 /// Résultat d'une chaîne de lecture réussie.
@@ -206,7 +209,14 @@ impl<'a> LecteurSource<'a> {
             ouvreur: &SYSTEME,
             messages: RefCell::new(Vec::new()),
             vss_signales: RefCell::new(HashSet::new()),
+            reessais_echoues: Cell::new(0),
         }
+    }
+
+    /// Nouvelles tentatives des lectures échouées depuis le dernier appel : le
+    /// rapport les compte comme celles des lectures réussies.
+    pub fn prendre_reessais_echoues(&self) -> u32 {
+        self.reessais_echoues.replace(0)
     }
 
     /// Remplace l'accès au système (tests : verrous et accès refusés injectés).
@@ -252,12 +262,28 @@ impl<'a> LecteurSource<'a> {
     fn lire_avec<T>(
         &self,
         src: &Path,
+        operation: impl FnMut(&Path, bool) -> io::Result<T>,
+    ) -> io::Result<Acces<T>> {
+        let mut tentatives: u32 = 1;
+        let r = self.lire_chaine(src, operation, &mut tentatives);
+        if r.is_err() {
+            self.reessais_echoues
+                .set(self.reessais_echoues.get() + tentatives - 1);
+        }
+        r
+    }
+
+    /// Corps de [`Self::lire_avec`] ; `tentatives` reçoit le nombre total de
+    /// tentatives, succès ou non.
+    fn lire_chaine<T>(
+        &self,
+        src: &Path,
         mut operation: impl FnMut(&Path, bool) -> io::Result<T>,
+        tentatives: &mut u32,
     ) -> io::Result<Acces<T>> {
         let essais = self.cfg.essais;
         let pause = Duration::from_secs(u64::from(self.cfg.pause_s));
         let mut restants = essais;
-        let mut tentatives: u32 = 1;
         let mut sauvegarde = false;
         // Privilège de sauvegarde : tenu jusqu'à la fin de cette lecture, puis rétabli.
         let mut _garde_sauvegarde: Option<GardePrivileges> = None;
@@ -274,7 +300,7 @@ impl<'a> LecteurSource<'a> {
                     return Ok(Acces {
                         valeur,
                         origine,
-                        tentatives,
+                        tentatives: *tentatives,
                     });
                 }
                 Err(e) => match classer_echec(&e) {
@@ -302,7 +328,7 @@ impl<'a> LecteurSource<'a> {
                     NatureEchec::Verrou if restants > 0 => {
                         let numero = essais - restants + 1;
                         restants -= 1;
-                        tentatives += 1;
+                        *tentatives += 1;
                         self.noter(
                             Niveau::Avertissement,
                             format!(
@@ -329,7 +355,7 @@ impl<'a> LecteurSource<'a> {
                         return Ok(Acces {
                             valeur,
                             origine: OrigineLecture::Instantane,
-                            tentatives,
+                            tentatives: *tentatives,
                         });
                     }
                     Err(e2) => {
@@ -355,7 +381,10 @@ impl<'a> LecteurSource<'a> {
         }
         Err(io::Error::new(
             verrou.kind(),
-            format!("fichier verrouillé après {tentatives} tentative(s){complement} : {verrou}"),
+            format!(
+                "fichier verrouillé après {} tentative(s){complement} : {verrou}",
+                *tentatives
+            ),
         ))
     }
 
@@ -575,6 +604,29 @@ mod tests {
             b"ancien",
             "destination intacte"
         );
+    }
+
+    #[test]
+    fn les_reessais_d_une_lecture_echouee_sont_comptes() {
+        let d = tempfile::tempdir().unwrap();
+        let src = source(d.path());
+        let dst = d.path().join("d.txt");
+        let cfg = Verrous {
+            essais: 2,
+            pause_s: 0,
+            ..Verrous::default()
+        };
+        let inst = Instantanes::aucun();
+        let faux = Faux::nouveau(32, 99);
+        let l = LecteurSource::nouveau(&cfg, &inst).avec_ouvreur(&faux);
+        l.copier(&src, &dst).unwrap_err();
+        assert_eq!(l.prendre_reessais_echoues(), 2);
+        assert_eq!(l.prendre_reessais_echoues(), 0, "repris une seule fois");
+        // Une lecture réussie ne compte rien ici (son total est dans `tentatives`).
+        let ok = Faux::nouveau(32, 1);
+        let l = LecteurSource::nouveau(&cfg, &inst).avec_ouvreur(&ok);
+        assert_eq!(l.copier(&src, &dst).unwrap().tentatives, 2);
+        assert_eq!(l.prendre_reessais_echoues(), 0);
     }
 
     #[test]

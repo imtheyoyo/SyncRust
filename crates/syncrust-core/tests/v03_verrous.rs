@@ -185,6 +185,27 @@ mod windows {
         h.join().unwrap();
     }
 
+    /// R-14 : après des réessais infructueux, le rapport les compte quand même.
+    #[test]
+    fn le_rapport_compte_les_reessais_d_une_copie_echouee_sous_windows() {
+        let t = tempfile::tempdir().unwrap();
+        let g = t.path().join("gauche");
+        let d = t.path().join("droite");
+        poser(&g.join("v.txt"), "nouveau", 1_650_000_000);
+        fs::create_dir_all(&d).unwrap();
+        let h = verrouiller(&g.join("v.txt"), Duration::from_secs(4));
+        let mut p = Profil::nouveau("t", &g, &d, Mode::Sauvegarde);
+        p.verrous.essais = 1;
+        p.verrous.pause_s = 1;
+        let session = Session::locale(&p);
+        let sg = scanner(&g, &Filtre::aucun(), &Attributs::default()).unwrap();
+        let plan = planifier(&p, &sg, &Default::default(), None);
+        let r = executer_session(&p, &plan, false, &mut Journal::new(), &session);
+        assert_eq!(r.erreurs.len(), 1, "{:?}", r.erreurs);
+        assert_eq!(r.reessais, 1);
+        h.join().unwrap();
+    }
+
     /// Lecture de sauvegarde : un fichier interdit en lecture (ACE de refus) est
     /// copié quand le processus est élevé.
     #[test]
