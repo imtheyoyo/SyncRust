@@ -621,7 +621,15 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             if let Some(x) = a.get("tolerance_heure").and_then(Value::as_bool) {
                 p.tolerance_heure = x;
             }
+            let mut avertissements: Vec<String> = Vec::new();
             if let Some(opts) = a.get("options").filter(|o| o.is_object()) {
+                // Une clé mal nommée dans `options` serait perdue sans bruit :
+                // elle est renvoyée tout de suite.
+                avertissements.extend(
+                    syncrust_core::champs_inconnus(opts)
+                        .iter()
+                        .map(|c| syncrust_core::message_champ_inconnu(c)),
+                );
                 let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
                 fusionner(&mut v, opts);
                 let chemin_fichier = p.chemin_fichier.take();
@@ -638,7 +646,7 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             p.sauver(&c).map_err(|e| e.to_string())?;
-            Ok(json!({"profil":relatif(racine, &c)}))
+            Ok(json!({"profil":relatif(racine, &c),"avertissements":avertissements}))
         }
         "syncrust_plan" => {
             let (p, _) = charger(racine, a, cfg)?;

@@ -2,7 +2,7 @@
 //! ```` ```toml ```` est lu comme un profil (complété par les champs de base) et
 //! passe la vérification de cohérence.
 
-use syncrust_core::Profil;
+use syncrust_core::{champs_inconnus, Profil};
 
 #[test]
 fn les_exemples_toml_du_readme_sont_des_profils_valides() {
@@ -19,6 +19,12 @@ fn les_exemples_toml_du_readme_sont_des_profils_valides() {
         let p: Profil = toml::from_str(&texte).unwrap_or_else(|e| panic!("{e}\n{texte}"));
         p.verifier_coherence()
             .unwrap_or_else(|e| panic!("{e}\n{texte}"));
+        let brut: serde_json::Value = toml::from_str(&texte).unwrap();
+        assert_eq!(
+            champs_inconnus(&brut),
+            Vec::<String>::new(),
+            "champ inconnu dans l'exemple :\n{texte}"
+        );
         nb += 1;
         rest = &apres[fin..];
     }
