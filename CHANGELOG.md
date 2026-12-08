@@ -48,7 +48,7 @@ Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VS
 ### Sécurité
 - Les privilèges Windows (restauration, sécurité, sauvegarde) ne sont activés que le temps d'une opération : une garde RAII rétablit l'état précédent du jeton.
 - Aucune connexion réseau existante n'est fermée en simulation ni pour `plan` : une connexion sous un autre utilisateur donne une erreur claire.
-- Les réponses des outils MCP de la v0.3 donnent des chemins relatifs à la racine, sans SID ni nom d'utilisateur.
+- Les réponses de TOUS les outils MCP (v0.2 et v0.3) donnent des chemins relatifs à la racine (séparateur `/`, `.` pour la racine), sans SID ni nom d'utilisateur : `syncrust_ecrire_fichier`, `syncrust_supprimer` et `syncrust_creer_profil` renvoient un chemin relatif ; `syncrust_version` renvoie `"racine": "."` ; tout chemin absolu de la racine cité par une erreur du cœur, un rapport d'exécution ou un journal renvoyé est remplacé par son chemin relatif (les journaux écrits sur disque ne sont pas modifiés). Un partage `--racine-reseau` n'est pas un chemin personnel et reste tel quel.
 - Les mots de passe (coffre, archives, connexions) sont effacés de la mémoire à la libération, n'apparaissent dans aucun journal, rapport ni message, et sont retirés de l'environnement des programmes « avant » et « après ».
 
 Limites connues :

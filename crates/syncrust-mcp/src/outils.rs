@@ -156,7 +156,7 @@ fn s(r: &Path) -> String {
 pub fn liste() -> Value {
     let o = |n: &str, d: &str, props: Value, req: Value| json!({"name":n,"description":d,"inputSchema":{"type":"object","properties":props,"required":req}});
     let mut outils = json!([
-        o("syncrust_version", "Version du moteur et dossier racine de test.", json!({}), json!([])),
+        o("syncrust_version", "Version du moteur ; `racine` vaut toujours « . » (tous les chemins des réponses sont relatifs à la racine de test).", json!({}), json!([])),
         o("syncrust_ecrire_fichier",
           "Crée ou remplace un fichier de test (avec dossiers parents), date de modification optionnelle (secondes Unix).",
           json!({"chemin":{"type":"string"},"contenu":{"type":"string"},"mtime":{"type":"integer"}}),
@@ -469,9 +469,98 @@ fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), 
     Ok((p, chemin))
 }
 
+/// Formes sous lesquelles la racine peut apparaître dans un message du cœur :
+/// chemin canonique, forme sans préfixe `\\?\` (ou `\\?\UNC\`), et les
+/// mêmes avec des `/`. Les plus longues d'abord.
+fn formes_racine(racine: &Path) -> Vec<String> {
+    let brut = s(racine);
+    let mut formes = vec![brut.clone()];
+    if let Some(reste) = brut.strip_prefix("\\\\?\\UNC\\") {
+        formes.push(format!("\\\\{reste}"));
+    } else if let Some(reste) = brut.strip_prefix("\\\\?\\") {
+        formes.push(reste.to_string());
+    }
+    let avec_slash: Vec<String> = formes.iter().map(|f| f.replace('\\', "/")).collect();
+    formes.extend(avec_slash);
+    formes.retain(|f| f.len() > 1);
+    formes.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    formes.dedup();
+    formes
+}
+
+/// Remplace dans `texte` chaque chemin sous la racine par son chemin relatif
+/// (séparateur `/`, `.` pour la racine). La partie qui suit la racine est
+/// convertie jusqu'au prochain délimiteur (espace, guillemet, ponctuation).
+/// Sert aux messages du cœur (rapport, journal, erreurs) qui citent des
+/// chemins absolus ; les fichiers sur disque ne sont pas modifiés.
+pub fn assainir_texte(formes: &[String], texte: &str) -> String {
+    let minuscule = texte.to_ascii_lowercase();
+    let mut sortie = String::with_capacity(texte.len());
+    let minuscules: Vec<String> = formes.iter().map(|f| f.to_ascii_lowercase()).collect();
+    let mut i = 0;
+    'boucle: while i < texte.len() {
+        for fm in &minuscules {
+            if minuscule[i..].starts_with(fm.as_str()) {
+                let fin = i + fm.len();
+                let suite = &texte[fin..];
+                let delim = |c: char| c.is_whitespace() || "\"'«»<>|*?,;()[]{}".contains(c);
+                // La racine doit finir ici ou être suivie d'un séparateur ou
+                // d'un délimiteur (sinon c'est le préfixe d'un autre nom).
+                let sep = suite.starts_with(['\\', '/']);
+                if !(suite.is_empty()
+                    || sep
+                    || suite.starts_with(delim)
+                    || suite.starts_with(['.', ':']))
+                {
+                    continue;
+                }
+                let longueur = if sep {
+                    suite[1..].find(delim).map_or(suite.len(), |n| n + 1)
+                } else {
+                    0
+                };
+                let reste = suite[..longueur].replace('\\', "/");
+                let reste = reste.trim_start_matches('/');
+                sortie.push_str(if reste.is_empty() { "." } else { reste });
+                i = fin + longueur;
+                continue 'boucle;
+            }
+        }
+        let c = texte[i..].chars().next().unwrap_or(' ');
+        sortie.push(c);
+        i += c.len_utf8();
+    }
+    sortie
+}
+
+/// Applique [`assainir_texte`] à toutes les chaînes d'une valeur JSON.
+fn assainir_valeur(formes: &[String], v: &mut Value) {
+    match v {
+        Value::String(t) => *t = assainir_texte(formes, t),
+        Value::Array(a) => a.iter_mut().for_each(|x| assainir_valeur(formes, x)),
+        Value::Object(o) => o.values_mut().for_each(|x| assainir_valeur(formes, x)),
+        _ => {}
+    }
+}
+
+/// Point d'entrée des outils : la réponse (succès ou erreur) ne contient
+/// jamais le chemin absolu de la racine de test.
 pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
+    let formes = formes_racine(racine);
+    match appeler_brut(nom, a, racine, cfg) {
+        Ok(mut v) => {
+            assainir_valeur(&formes, &mut v);
+            Ok(v)
+        }
+        Err(e) => Err(assainir_texte(&formes, &e)),
+    }
+}
+
+fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     match nom {
-        "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":s(racine)})),
+        // `racine` : indicateur neutre `.` (le chemin réel révélerait le nom de
+        // l'utilisateur) ; tous les chemins des réponses sont relatifs à elle.
+        "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":"."})),
         "syncrust_ecrire_fichier" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
             if let Some(d) = c.parent() {
@@ -490,7 +579,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
                     .and_then(|f| f.set_modified(moment))
                     .map_err(|e| e.to_string())?;
             }
-            Ok(json!({"ecrit":s(&c)}))
+            Ok(json!({"ecrit":relatif(racine, &c)}))
         }
         "syncrust_supprimer" => {
             // Le dernier composant n'est pas suivi : un lien est supprimé seul,
@@ -505,7 +594,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
                 std::fs::remove_file(&c)
             }
             .map_err(|e| e.to_string())?;
-            Ok(json!({"supprime":s(&c)}))
+            Ok(json!({"supprime":relatif(racine, &c)}))
         }
         "syncrust_lister" => {
             let d = resoudre(racine, texte(a, "dossier")?)?;
@@ -549,7 +638,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             p.sauver(&c).map_err(|e| e.to_string())?;
-            Ok(json!({"profil":s(&c)}))
+            Ok(json!({"profil":relatif(racine, &c)}))
         }
         "syncrust_plan" => {
             let (p, _) = charger(racine, a, cfg)?;
@@ -715,5 +804,45 @@ mod tests_relatif {
         assert_eq!(relatif(r, r), ".");
         // Hors racine (ne doit pas arriver) : seul le dernier composant sort.
         assert_eq!(relatif(r, Path::new("/ailleurs/secret/f.txt")), "f.txt");
+    }
+}
+
+#[cfg(test)]
+mod tests_assainir {
+    use super::{assainir_texte, formes_racine};
+    use std::path::Path;
+
+    #[test]
+    fn remplace_la_racine_par_un_chemin_relatif() {
+        let f = formes_racine(Path::new("/home/x/racine"));
+        assert_eq!(
+            assainir_texte(&f, "Erreur : /home/x/racine/d/f.txt introuvable"),
+            "Erreur : d/f.txt introuvable"
+        );
+        assert_eq!(assainir_texte(&f, "dans « /home/x/racine »"), "dans « . »");
+        assert_eq!(assainir_texte(&f, "/home/x/racine"), ".");
+        // Autre dossier au même préfixe : intact.
+        assert_eq!(assainir_texte(&f, "/home/x/racine2/f"), "/home/x/racine2/f");
+        assert_eq!(assainir_texte(&f, "rien à changer"), "rien à changer");
+    }
+
+    #[test]
+    fn formes_windows_avec_prefixe_verbatim_et_casse() {
+        let f = formes_racine(Path::new("\\\\?\\C:\\Users\\Yoyo\\racine"));
+        assert_eq!(
+            assainir_texte(
+                &f,
+                "ouverture de C:\\users\\yoyo\\Racine\\g\\a b.txt: refus"
+            ),
+            "ouverture de g/a b.txt: refus"
+        );
+        assert_eq!(
+            assainir_texte(&f, "\\\\?\\C:\\Users\\Yoyo\\racine\\g\\a.txt"),
+            "g/a.txt"
+        );
+        assert_eq!(
+            assainir_texte(&f, "C:/Users/Yoyo/racine/g/a.txt"),
+            "g/a.txt"
+        );
     }
 }
