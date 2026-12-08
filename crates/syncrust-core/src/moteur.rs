@@ -299,11 +299,14 @@ fn preparer_et_executer(
     }
     // Avant toute création de dossier, même si la droite n'existe pas encore.
     verifier_dossiers_distincts(profil)?;
+    // Destination qui n'est pas un dossier ordinaire (archive ZIP) : ouverte
+    // (secrets, mot de passe) et filtre validé avant de créer le dossier droit,
+    // pour qu'un échec ne laisse aucun dossier derrière lui.
+    let mut destination = compression::ouvrir_destination(profil, o.coffre.as_deref())?;
+    Filtre::depuis_profil(profil)?;
     if !profil.droite.exists() && !simulation {
         fs::create_dir_all(&profil.droite).map_err(|e| Erreur::io(&profil.droite, e))?;
     }
-    // Destination qui n'est pas un dossier ordinaire (archive ZIP).
-    let mut destination = compression::ouvrir_destination(profil, o.coffre.as_deref())?;
     if let Some(d) = &destination {
         journal.info(&format!("Destination : {}", d.description()));
     }

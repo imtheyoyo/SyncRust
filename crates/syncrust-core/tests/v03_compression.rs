@@ -650,6 +650,18 @@ fn secret_introuvable_message_clair_sans_fuite() {
 }
 
 #[test]
+fn secret_introuvable_ne_cree_pas_le_dossier_destination() {
+    let b = banc();
+    ecrire(&b.g, "a.txt", "a", T0);
+    fs::remove_dir(&b.d).unwrap();
+    let mut p = b.chiffre(b.profil(Mode::Sauvegarde, ModeCompression::Unique));
+    p.compression.mot_de_passe = "inexistant".into();
+    let e = lancer_avec_options(&p, false, &b.journaux, &b.options).unwrap_err();
+    assert!(matches!(e, Erreur::Secret(_)), "{e}");
+    assert!(!b.d.exists(), "le dossier destination ne doit pas exister");
+}
+
+#[test]
 fn nom_d_archive_personnalise_et_variables() {
     let b = banc();
     ecrire(&b.g, "a.txt", "a", T0);
