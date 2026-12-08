@@ -312,3 +312,23 @@ fn attribut_lecture_seule_lu_et_modifie() {
         0
     );
 }
+
+// ------------------------------------------------------ liens symboliques
+
+/// Une cible relative écrite avec `/` (`../externe`) doit être résolue :
+/// Windows n'accepte que `\` dans la cible stockée.
+#[test]
+fn lien_symbolique_relatif_avec_barre_oblique_est_resolu() {
+    if !admin_ci() {
+        return;
+    }
+    let b = banc();
+    ecrire(&b.ext, "x.txt", "x");
+    let ld = b.g.join("ld");
+    creer_lien("../externe", &ld, NatureLien::SymboliqueDossier).unwrap();
+    assert_eq!(fs::read_to_string(ld.join("x.txt")).unwrap(), "x");
+    ecrire(&b.g, "a.txt", "a");
+    let lf = b.g.join("lf");
+    creer_lien("./a.txt", &lf, NatureLien::SymboliqueFichier).unwrap();
+    assert_eq!(fs::read_to_string(&lf).unwrap(), "a");
+}

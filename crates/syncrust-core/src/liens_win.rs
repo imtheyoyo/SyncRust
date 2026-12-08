@@ -224,10 +224,13 @@ pub(super) fn creer_lien(cible: &str, chemin: &Path, nature: NatureLien) -> io::
             // mode développeur suffit aussi).
             let mut garde = crate::privileges::GardePrivileges::nouvelle();
             let _ = garde.activer(crate::privileges::Privilege::LienSymbolique);
+            // Windows ne résout pas une cible relative écrite avec `/`
+            // (ex. `../ext`) : séparateurs normalisés en `\`.
+            let cible = cible.replace('/', "\\");
             let r = if nature == NatureLien::SymboliqueDossier {
-                symlink_dir(cible, chemin)
+                symlink_dir(&cible, chemin)
             } else {
-                symlink_file(cible, chemin)
+                symlink_file(&cible, chemin)
             };
             r.map_err(|e| {
                 if e.raw_os_error() == Some(1314) {

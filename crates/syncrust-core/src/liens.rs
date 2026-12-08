@@ -451,7 +451,8 @@ pub fn lire_identite(chemin: &Path, suivre: bool) -> io::Result<(IdentiteFichier
 // ---------------------------------------------------------------------------
 
 /// Crée à `chemin` un lien de la nature donnée vers `cible` (texte stocké tel
-/// quel). Le dossier parent doit exister. Une jonction exige une cible absolue
+/// quel, sauf sous Windows où les `/` deviennent `\`). Le dossier parent doit
+/// exister. Une jonction exige une cible absolue
 /// locale (jamais un chemin réseau).
 pub fn creer_lien(cible: &str, chemin: &Path, nature: NatureLien) -> io::Result<()> {
     #[cfg(windows)]
