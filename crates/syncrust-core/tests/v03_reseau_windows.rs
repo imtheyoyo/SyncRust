@@ -8,7 +8,9 @@
 //! - `SYNCRUST_TEST_UNC` : le partage, par ADRESSE IP pour éviter l'erreur 1219
 //!   face à `localhost` (ex. `\\127.0.0.1\sr_test`) ;
 //! - `SYNCRUST_TEST_UTILISATEUR` : le compte de test ;
-//! - `SYNCRUST_TEST_MOT_DE_PASSE` : son mot de passe.
+//! - `SYNCRUST_TEST_MOT_DE_PASSE` : son mot de passe ;
+//! - `SYNCRUST_TEST_UTILISATEUR2` et `SYNCRUST_TEST_MOT_DE_PASSE2` : un second
+//!   compte ayant accès au même partage (tests de connexion existante, R-47).
 //!
 //! Ils partagent un même serveur SMB : lancez-les en série
 //! (`-- --include-ignored --test-threads=1`).
@@ -18,8 +20,11 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
-use syncrust_core::reseau::{connecter_profil, racine_unc, Connecteur, ConnecteurWindows};
+use syncrust_core::reseau::{
+    connecter_profil, memes_utilisateurs, racine_unc, Connecteur, ConnecteurWindows,
+};
 use syncrust_core::{
     lancer_avec_options, Coffre, ConnexionReseau, Erreur, Journal, Mode, OptionsLancement, Profil,
     Secret,
@@ -100,10 +105,10 @@ fn connexion_avec_identifiants_puis_deconnexion() {
     assert!(!journal.contains(&c.mot_de_passe));
     fs::remove_dir_all(&dossier).unwrap();
 
-    assert!(ConnecteurWindows.utilisateur_connecte(&r).is_some());
+    assert!(ConnecteurWindows.connexion_existante(&r).is_some());
     drop(connexions);
     assert!(
-        ConnecteurWindows.utilisateur_connecte(&r).is_none(),
+        ConnecteurWindows.connexion_existante(&r).is_none(),
         "la connexion doit être fermée avec la Session"
     );
 }
@@ -125,7 +130,7 @@ fn mauvais_mot_de_passe_message_sans_fuite() {
         "{m}"
     );
     assert!(!m.contains(faux) && !j.contenu().contains(faux));
-    assert!(ConnecteurWindows.utilisateur_connecte(&r).is_none());
+    assert!(ConnecteurWindows.connexion_existante(&r).is_none());
 }
 
 #[test]
@@ -152,7 +157,7 @@ fn execution_complete_vers_le_partage_puis_plus_aucune_connexion() {
     assert_eq!(rapport.copies, 1);
     assert!(rapport.erreurs.is_empty(), "{:?}", rapport.erreurs);
     assert!(
-        ConnecteurWindows.utilisateur_connecte(&r).is_none(),
+        ConnecteurWindows.connexion_existante(&r).is_none(),
         "aucune connexion ne doit rester après l'exécution"
     );
     // Aucun mot de passe dans les journaux.
@@ -168,4 +173,130 @@ fn execution_complete_vers_le_partage_puis_plus_aucune_connexion() {
     let connexions = connecter_profil(&q, o.coffre.as_deref(), &o, &mut j).unwrap();
     let _ = fs::remove_dir_all(&dossier);
     drop(connexions);
+}
+
+// --- Connexion ouverte AVANT SyncRust (recette R-47) ---
+
+/// Second compte de test (`SYNCRUST_TEST_UTILISATEUR2`, `SYNCRUST_TEST_MOT_DE_PASSE2`).
+fn compte2() -> (String, String) {
+    let lire = |n: &str| {
+        std::env::var(n).unwrap_or_else(|_| panic!("variable d'environnement {n} absente"))
+    };
+    (
+        lire("SYNCRUST_TEST_UTILISATEUR2"),
+        lire("SYNCRUST_TEST_MOT_DE_PASSE2"),
+    )
+}
+
+/// `net use` (sans lettre de lecteur, comme l'utilisateur de la recette) ;
+/// renvoie (réussite, sortie). Le mot de passe n'est jamais affiché.
+fn net_use(args: &[&str]) -> (bool, String) {
+    let sortie = Command::new("net")
+        .arg("use")
+        .args(args)
+        .output()
+        .expect("lancement de net use");
+    let texte = format!(
+        "{}{}",
+        String::from_utf8_lossy(&sortie.stdout),
+        String::from_utf8_lossy(&sortie.stderr)
+    );
+    (sortie.status.success(), texte)
+}
+
+/// La connexion `racine` figure-t-elle dans la liste de `net use` ?
+fn listee_par_net_use(racine: &str) -> bool {
+    let (_, texte) = net_use(&[]);
+    texte.to_lowercase().contains(&racine.to_lowercase())
+}
+
+/// Ferme la connexion ouverte par le test, même en cas d'échec d'assertion.
+struct Fermeture(String);
+
+impl Drop for Fermeture {
+    fn drop(&mut self) {
+        let _ = net_use(&[&self.0, "/delete", "/y"]);
+    }
+}
+
+/// Ouvre `racine` sans lettre de lecteur avec un compte, comme
+/// `net use \\hote\partage /user:compte`.
+fn ouvrir_avec_net_use(racine: &str, utilisateur: &str, mot_de_passe: &str) -> Fermeture {
+    let user = format!("/user:{utilisateur}");
+    let (ok, texte) = net_use(&[racine, mot_de_passe, &user, "/persistent:no"]);
+    let texte = texte.replace(mot_de_passe, "***");
+    assert!(ok, "net use {racine} {user} a échoué : {texte}");
+    assert!(listee_par_net_use(racine), "connexion absente de net use");
+    Fermeture(racine.to_string())
+}
+
+#[test]
+#[ignore = "exige un partage SMB et deux comptes de test (SYNCRUST_TEST_UNC…, SYNCRUST_TEST_UTILISATEUR2…)"]
+fn connexion_existante_d_un_autre_compte_jamais_fermee() {
+    let c = config();
+    let r = racine(&c);
+    let (u2, m2) = compte2();
+    let fermeture = ouvrir_avec_net_use(&r, &u2, &m2);
+
+    // Détectée, avec son utilisateur s'il est connu (jamais le compte 1).
+    let existante = ConnecteurWindows
+        .connexion_existante(&r)
+        .expect("connexion sans lettre ouverte par net use non détectée");
+    if let Some(u) = &existante.utilisateur {
+        assert!(memes_utilisateurs(u, &u2), "utilisateur détecté : {u}");
+    }
+
+    // SyncRust avec le compte 1 : erreur claire, rien fermé.
+    let p = profil(&c.partage, false);
+    let o = options(&c, &c.mot_de_passe);
+    let mut j = Journal::new();
+    let e = connecter_profil(&p, o.coffre.as_deref(), &o, &mut j).unwrap_err();
+    assert!(matches!(e, Erreur::Reseau(_)), "{e:?}");
+    let m = e.to_string();
+    assert!(
+        m.contains("est déjà connecté")
+            && m.contains("ne ferme pas une connexion qu'il n'a pas ouverte"),
+        "{m}"
+    );
+    assert!(!m.contains(&c.mot_de_passe) && !m.contains(&m2));
+    assert!(
+        ConnecteurWindows.connexion_existante(&r).is_some() && listee_par_net_use(&r),
+        "la connexion du compte 2 doit rester ouverte"
+    );
+
+    // Exécution complète (comme la recette) : échec, connexion toujours là.
+    let t = tempfile::tempdir().unwrap();
+    let g = t.path().join("g");
+    fs::create_dir_all(&g).unwrap();
+    fs::write(g.join("a.txt"), "alpha").unwrap();
+    let mut p = profil(&c.partage, false);
+    p.gauche = g;
+    p.dossier_etat = Some(t.path().join("etat"));
+    assert!(lancer_avec_options(&p, false, &t.path().join("journaux"), &o).is_err());
+    assert!(
+        listee_par_net_use(&r),
+        "la connexion du compte 2 doit survivre à l'exécution"
+    );
+    drop(fermeture);
+}
+
+#[test]
+#[ignore = "exige un partage SMB et un compte de test (SYNCRUST_TEST_UNC…)"]
+fn connexion_existante_du_meme_compte_reutilisee_et_conservee() {
+    let c = config();
+    let r = racine(&c);
+    let fermeture = ouvrir_avec_net_use(&r, &c.utilisateur, &c.mot_de_passe);
+
+    let p = profil(&c.partage, true);
+    let o = options(&c, &c.mot_de_passe);
+    let mut j = Journal::new();
+    let connexions = connecter_profil(&p, o.coffre.as_deref(), &o, &mut j).unwrap();
+    assert!(connexions.is_empty(), "{}", j.contenu());
+    assert!(j.contenu().contains("réutilisée"), "{}", j.contenu());
+    drop(connexions);
+    assert!(
+        listee_par_net_use(&r),
+        "une connexion réutilisée n'est jamais fermée"
+    );
+    drop(fermeture);
 }
