@@ -73,6 +73,36 @@ Le mot de passe du compte de test n'a servi qu'à un test préalable (le secret 
 5. **Fichiers `.toml` et `.log` sur disque** contiennent le chemin absolu (`\\?\…`) ; les réponses MCP sont relatives. Comportement attendu, signalé pour mémoire.
 6. **Restes de la passe** : `r03u/r03` (liens pendants), `r03u/r03b`, partage `\\127.0.0.1\sr_test\r21u` et `r22u` (absent) : à nettoyer avec le reste.
 
+## Résultats du 10/12/2026 (page « reste à tester », 24 tests)
+
+Exécutables de la CI du commit `0ff249d`. Serveur MCP élevé sauf mention.
+
+| ID | Statut | Note |
+|---|---|---|
+| R-00 | OK | Session PowerShell, versions 0.3.0 |
+| R-45 | OK | `syncrust_creer_profil` signale `liens.traitement` (la clé n'est pas écrite dans le profil normalisé) ; profil écrit à la main avec `exclusion` et `liens.traitement` : avertissements au plan et au journal, code 0 |
+| R-46 | OK | Plan et exécution : « le dossier de gauche n'existe pas : r03z/r46/absent », aucun dossier créé |
+| R-09 | OK | `icacls` : utilisateur courant (F), Utilisateurs (R), sans héritage |
+| R-12 | OK | `ReadOnly, Hidden, Archive, Temporary` |
+| R-05 | OK | Jonction sortante : « lien ignoré : sortie (la cible sort du dossier de confinement) », seul `a.txt` copié |
+| R-17 | OK | Élevé : copié avec le privilège de sauvegarde (flux alternatifs non copiés) |
+| R-17b | OK | Non élevé : « privilège de sauvegarde absent (processus non élevé) », accès refusé, code 2 |
+| R-32 | OK | `faux.zip` jamais remplacé (code 2), étrangers ignorés ; `unique` vers `p2.zip` refusé (« marqueur ») ; empreintes identiques avant et après |
+| R-21, R-22, R-23 | OK | Contenu « alpha » sur le partage ; erreur 1326 sans mot de passe ; secret introuvable avant toute action ; aucune connexion restante |
+| R-15, R-16 | OK | Instantané VSS créé, lu depuis l'instantané (1 puis 2 fichiers), aucun en simulation ; `vssadmin` : 0 avant et après (`Win32_ShadowCopy` indisponible sur ce poste) |
+| R-15b | OK | Non élevé : `si_verrouille` et verrou → « (VSS : VSS indisponible : élévation requise) » ; `toujours` → avertissement au rapport, code 1 ; `si_verrouille` sans verrou → code 0 |
+| R-40 | OK | Serveur sans options : réseau, VSS et programmes refusés avec l'option à activer ; `vss = non` et essais acceptés ; `--racine-reseau` invalide ou sans valeur : code 2 |
+| R-47 | OK après correctif | **Défaut trouvé** : une connexion sans lettre ouverte par `net use` n'était pas détectée et a été refermée lors d'un premier essai. Corrigé (énumération WNet et `NetUseGetInfo`, jamais de fermeture d'une connexion préexistante), test CI réel avec deux comptes. Revérifié en ligne de commande : « déjà connecté sous un autre utilisateur (« <poste>\<utilisateur> ») », code 2, connexion conservée. Non vérifiable par MCP : le serveur lancé par l'application tourne dans une autre session Windows et ne voit aucune connexion de l'utilisateur |
+| R-18 | OK | Invite UAC acceptée, refusée, puis `--sans-elevation` |
+| R-24 | OK | Coffre portable : exécutable et `data\` copiés ailleurs → code 0 ; sans `coffre.cle` → erreur claire |
+| R-25 | OK | Mot de passe maître : exécution code 0 ; mauvais mot de passe et absence de variable → code 2 ; `coffre-maitre.toml` sans valeur en clair |
+| R-26 | OK | `%LABEL=SR_TEST_A%` et `%SERIAL=…%` (minuscules, sans tiret) → bon volume |
+| R-27 | OK | Deux volumes de même étiquette → refus code 2 ; `%IGNORE_ERR%` → un seul volume |
+| R-34 | OK | 7-Zip : dates d'origine des fichiers, AES « Everything is Ok », mauvais mot de passe « Wrong password » (le dossier `sous` porte la date de création de l'archive) |
+| R-44 | À faire | Nettoyage |
+
+Écarts mineurs : message VSS répété au journal en R-15b a) ; conseil « utilisez l'adresse IP » alors que le chemin en est déjà une (corrigé : on propose alors le nom de la machine).
+
 ## Mise à jour du 09/12/2026 : ce qu'il reste à tester
 
 La page `RECETTE_v0.3.0-utilisateur.html` a été refaite : elle ne contient plus que les 24 tests restants, **autonomes** (dossier `r03z\rNN` de la racine de test, ou `%TEMP%\recette03` pour la ligne de commande), avec pour chaque test les étapes numérotées ▶ « VOUS » (PowerShell, une étape à la fois) et « Claude » (phrase à dire à Claude, qui exécute les appels MCP).

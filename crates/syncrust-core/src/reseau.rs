@@ -231,6 +231,27 @@ fn erreur_connexion(racine: &str, tentatives: &[(Option<String>, CodeWin32)]) ->
     ))
 }
 
+/// Conseil de fin des messages de conflit : passer par l'adresse IP (Windows
+/// voit un autre serveur), sauf si le chemin en est déjà une ; on propose
+/// alors le nom de la machine.
+fn conseil_autre_nom(racine: &str) -> &'static str {
+    let hote = racine
+        .trim_start_matches(['\\', '/'])
+        .split(['\\', '/'])
+        .next()
+        .unwrap_or("");
+    let ip = hote.parse::<std::net::Ipv4Addr>().is_ok()
+        || hote
+            .trim_matches(['[', ']'])
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok();
+    if ip {
+        "ou utilisez le nom de la machine au lieu de son adresse IP"
+    } else {
+        "ou utilisez l'adresse IP du serveur"
+    }
+}
+
 /// Connecte UN partage selon les options du profil (algorithme de la
 /// spécification, voir le haut du module). Renvoie la [`Connexion`] à fermer en
 /// fin d'exécution, ou `None` si la connexion existait déjà (réutilisée) ou doit
@@ -277,7 +298,8 @@ pub fn connecter_racine(
                 return Err(Erreur::Reseau(format!(
                     "{racine} est déjà connecté sous un autre utilisateur (« {u} ») ; \
                      SyncRust ne ferme pas une connexion qu'il n'a pas ouverte : fermez-la \
-                     (net use {racine} /delete) ou utilisez l'adresse IP du serveur"
+                     (net use {racine} /delete) {}",
+                    conseil_autre_nom(racine)
                 )));
             }
             (Some(_), None) => {
@@ -285,7 +307,8 @@ pub fn connecter_racine(
                     "{racine} est déjà connecté (utilisateur non identifiable, peut-être un \
                      autre utilisateur que celui de l'identifiant configuré) ; SyncRust ne \
                      ferme pas une connexion qu'il n'a pas ouverte : fermez-la \
-                     (net use {racine} /delete) ou utilisez l'adresse IP du serveur"
+                     (net use {racine} /delete) {}",
+                    conseil_autre_nom(racine)
                 )));
             }
         }
@@ -816,6 +839,14 @@ impl Connecteur for ConnecteurWindows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conseil_selon_nom_ou_adresse_ip() {
+        assert!(conseil_autre_nom(r"\\127.0.0.1\sr_test").contains("nom de la machine"));
+        assert!(conseil_autre_nom(r"\\[::1]\p").contains("nom de la machine"));
+        assert!(conseil_autre_nom(r"\\nas\save").contains("adresse IP"));
+        assert!(conseil_autre_nom("//nas/save").contains("adresse IP"));
+    }
     use crate::profil::Mode;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
