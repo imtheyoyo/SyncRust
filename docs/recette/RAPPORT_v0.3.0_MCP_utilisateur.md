@@ -99,7 +99,7 @@ Exécutables de la CI du commit `0ff249d`. Serveur MCP élevé sauf mention.
 | R-26 | OK | `%LABEL=SR_TEST_A%` et `%SERIAL=…%` (minuscules, sans tiret) → bon volume |
 | R-27 | OK | Deux volumes de même étiquette → refus code 2 ; `%IGNORE_ERR%` → un seul volume |
 | R-34 | OK | 7-Zip : dates d'origine des fichiers, AES « Everything is Ok », mauvais mot de passe « Wrong password » (le dossier `sous` porte la date de création de l'archive) |
-| R-44 | À faire | Nettoyage |
+| R-44 | OK | Partage, compte, disques virtuels et fichiers temporaires supprimés ; dossiers r03, r03u, r03z et secrets de test supprimés ; seul instantané restant : point de restauration Windows (ClientAccessibleWriters) |
 
 Écarts mineurs : message VSS répété au journal en R-15b a) ; conseil « utilisez l'adresse IP » alors que le chemin en est déjà une (corrigé : on propose alors le nom de la machine).
 
