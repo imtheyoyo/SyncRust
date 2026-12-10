@@ -30,12 +30,18 @@ jobs:
         run: |
           $mdp = ([guid]::NewGuid().ToString('N')) + 'aA1!'
           New-LocalUser -Name sr_test -Password (ConvertTo-SecureString $mdp -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+          # Second compte : connexion ouverte avant SyncRust par un autre utilisateur (R-47).
+          $mdp2 = ([guid]::NewGuid().ToString('N')) + 'bB2!'
+          New-LocalUser -Name sr_test2 -Password (ConvertTo-SecureString $mdp2 -AsPlainText -Force) -PasswordNeverExpires | Out-Null
           New-Item -ItemType Directory 'C:\sr_test_partage' -Force | Out-Null
           icacls 'C:\sr_test_partage' /grant 'sr_test:(OI)(CI)M' | Out-Null
-          New-SmbShare -Name sr_test -Path 'C:\sr_test_partage' -FullAccess sr_test,$env:USERNAME | Out-Null
+          icacls 'C:\sr_test_partage' /grant 'sr_test2:(OI)(CI)M' | Out-Null
+          New-SmbShare -Name sr_test -Path 'C:\sr_test_partage' -FullAccess sr_test,sr_test2,$env:USERNAME | Out-Null
           $env:SYNCRUST_TEST_UNC = '\\127.0.0.1\sr_test'
           $env:SYNCRUST_TEST_UTILISATEUR = 'sr_test'
           $env:SYNCRUST_TEST_MOT_DE_PASSE = $mdp
+          $env:SYNCRUST_TEST_UTILISATEUR2 = 'sr_test2'
+          $env:SYNCRUST_TEST_MOT_DE_PASSE2 = $mdp2
           cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored --test-threads=1
       - name: MSRV 1.88
         run: |

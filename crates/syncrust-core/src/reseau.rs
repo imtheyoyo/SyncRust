@@ -26,6 +26,20 @@
 //! 3. sinon : identité courante d'abord, puis identifiant configuré.
 //!
 //! Une connexion réutilisée n'est jamais fermée par SyncRust.
+//!
+//! Détection d'une connexion existante ([`Connecteur::connexion_existante`]) :
+//! sous Windows, par énumération des connexions de la session de connexion
+//! (`WNetOpenEnumW(RESOURCE_CONNECTED)`, y compris celles SANS lettre de lecteur
+//! faites par `net use \\hote\partage`) et par la table des connexions SMB
+//! (`NetUseGetInfo`, celle qu'affiche `net use`), et non plus par le seul
+//! `WNetGetUserW` sur le nom distant, qui ne signale pas toujours une connexion
+//! sans lettre. Seul le partage exact est comparé (sans casse) : une connexion
+//! vers un autre partage du même serveur (ou `IPC$`) n'est jamais fermée par
+//! SyncRust (il ne ferme que la racine qu'il a ouverte) et un conflit
+//! d'identifiants avec elle est signalé par Windows (code 1219, message dédié).
+//! Une connexion existante dont l'utilisateur ne peut être déterminé est
+//! réutilisée sans identifiant configuré, et refusée avec un identifiant
+//! configuré (on ne peut pas vérifier qu'elle l'utilise).
 
 use crate::erreur::{Erreur, Result};
 use crate::journal::Journal;
@@ -57,9 +71,9 @@ pub const ERREUR_IDENTIFIANTS_REFUSES: CodeWin32 = 1326;
 /// faux dans les tests. Toutes les méthodes prennent `&self` : l'objet est
 /// partagé (`Arc`) avec les [`Connexion`] qui s'en servent pour se fermer.
 pub trait Connecteur: Send + Sync {
-    /// Utilisateur de la connexion existante vers ce partage (`WNetGetUserW`),
-    /// `None` s'il n'y en a pas.
-    fn utilisateur_connecte(&self, racine: &str) -> Option<String>;
+    /// Connexion déjà ouverte vers ce partage exact (comparé sans casse), avant
+    /// toute connexion de SyncRust ; `None` s'il n'y en a pas.
+    fn connexion_existante(&self, racine: &str) -> Option<ConnexionExistante>;
     /// Ouvre une connexion temporaire (sans lettre de lecteur). `identifiants` :
     /// `(utilisateur, mot de passe)`, ou `None` pour l'identité courante.
     fn connecter(
@@ -69,6 +83,29 @@ pub trait Connecteur: Send + Sync {
     ) -> std::result::Result<(), CodeWin32>;
     /// Ferme la connexion SANS la forcer (échoue si des fichiers sont ouverts).
     fn deconnecter(&self, racine: &str) -> std::result::Result<(), CodeWin32>;
+}
+
+/// Connexion vers un partage trouvée AVANT toute connexion de SyncRust : elle
+/// n'est jamais fermée par SyncRust.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnexionExistante {
+    /// Utilisateur de la connexion (`DOMAINE\nom` ou `nom`), `None` s'il n'a pas
+    /// pu être déterminé.
+    pub utilisateur: Option<String>,
+}
+
+/// Deux racines UNC désignent-elles le même partage ? Insensible à la casse,
+/// aux `/` et à une barre finale (`\\SRV\Partage\` = `//srv/partage`). Des
+/// noms différents du même serveur (`\\localhost\x` et `\\127.0.0.1\x`) sont
+/// des connexions distinctes pour Windows, donc distinctes ici.
+pub fn memes_racines(a: &str, b: &str) -> bool {
+    let norm = |t: &str| {
+        t.trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
 }
 
 /// Connexion réseau créée par cette exécution ; elle est fermée à la
@@ -199,9 +236,11 @@ fn erreur_connexion(racine: &str, tentatives: &[(Option<String>, CodeWin32)]) ->
 /// fin d'exécution, ou `None` si la connexion existait déjà (réutilisée) ou doit
 /// rester ouverte (`ne_pas_deconnecter`).
 ///
-/// Une connexion existante sous un autre utilisateur que celui configuré
-/// n'est jamais fermée : l'appelant reçoit une erreur claire (nom de
-/// l'utilisateur existant, jamais de mot de passe).
+/// Une connexion existante n'est jamais fermée : sous un autre utilisateur que
+/// celui configuré, ou sous un utilisateur non identifiable alors qu'un
+/// identifiant est configuré, l'appelant reçoit une erreur claire (nom de
+/// l'utilisateur existant, jamais de mot de passe) et aucune connexion n'est
+/// tentée.
 pub fn connecter_racine(
     c: &Arc<dyn Connecteur>,
     racine: &str,
@@ -211,30 +250,44 @@ pub fn connecter_racine(
 ) -> Result<Option<Connexion>> {
     let utilisateur_configure = secret.map(Secret::utilisateur);
     let identifiants = secret.map(|s| (s.utilisateur(), s.mot_de_passe()));
-    let existant = c.utilisateur_connecte(racine);
+    // Vérifiée AVANT tout `connecter` : c'est elle qui décide qu'on ne fermera rien.
+    let existante = c.connexion_existante(racine);
 
-    if let Some(u_existant) = &existant {
-        // 1.a : réutiliser la connexion existante.
-        if !options.sans_identite_courante && secret.is_none() {
-            j.info(&format!(
-                "Réseau : connexion existante vers {racine} réutilisée (utilisateur {u_existant})"
-            ));
-            return Ok(None);
-        }
-        // 1.b : avec un identifiant configuré, comparer l'utilisateur.
-        if let Some(configure) = utilisateur_configure {
-            if memes_utilisateurs(u_existant, configure) {
+    if let Some(ex) = &existante {
+        let qui = ex.utilisateur.as_deref().unwrap_or("non identifiable");
+        match (utilisateur_configure, ex.utilisateur.as_deref()) {
+            // 1.a : sans identifiant configuré, réutiliser la connexion existante
+            // (avec ou sans `sans_identite_courante` : l'identité courante est
+            // alors la seule possible), sans nouvel appel au réseau.
+            (None, _) => {
                 j.info(&format!(
-                    "Réseau : connexion existante vers {racine} réutilisée (utilisateur {u_existant})"
+                    "Réseau : connexion existante vers {racine} réutilisée (utilisateur {qui})"
+                ));
+                return Ok(None);
+            }
+            // 1.b : même utilisateur que celui configuré : réutilisée.
+            (Some(configure), Some(u)) if memes_utilisateurs(u, configure) => {
+                j.info(&format!(
+                    "Réseau : connexion existante vers {racine} réutilisée (utilisateur {u})"
                 ));
                 return Ok(None);
             }
             // Jamais de fermeture d'une connexion qu'on n'a pas ouverte.
-            return Err(Erreur::Reseau(format!(
-                "{racine} est déjà connecté sous un autre utilisateur (« {u_existant} ») ; \
-                 SyncRust ne ferme pas une connexion qu'il n'a pas ouverte : fermez-la \
-                 (net use {racine} /delete) ou utilisez l'adresse IP du serveur"
-            )));
+            (Some(_), Some(u)) => {
+                return Err(Erreur::Reseau(format!(
+                    "{racine} est déjà connecté sous un autre utilisateur (« {u} ») ; \
+                     SyncRust ne ferme pas une connexion qu'il n'a pas ouverte : fermez-la \
+                     (net use {racine} /delete) ou utilisez l'adresse IP du serveur"
+                )));
+            }
+            (Some(_), None) => {
+                return Err(Erreur::Reseau(format!(
+                    "{racine} est déjà connecté (utilisateur non identifiable, peut-être un \
+                     autre utilisateur que celui de l'identifiant configuré) ; SyncRust ne \
+                     ferme pas une connexion qu'il n'a pas ouverte : fermez-la \
+                     (net use {racine} /delete) ou utilisez l'adresse IP du serveur"
+                )));
+            }
         }
     }
 
@@ -290,8 +343,9 @@ pub fn connecter_racine(
             "Réseau : connecté à {racine} (identité Windows courante)"
         )),
     }
-    // Une connexion qui existait avant nous n'est jamais fermée par nous.
-    if existant.is_some() {
+    // Garde-fou : une connexion présente avant notre `connecter` n'est jamais
+    // fermée par nous (les cas ci-dessus reviennent déjà plus tôt).
+    if existante.is_some() {
         return Ok(None);
     }
     if options.ne_pas_deconnecter {
@@ -333,7 +387,7 @@ struct ConnecteurAbsent;
 
 #[cfg(not(windows))]
 impl Connecteur for ConnecteurAbsent {
-    fn utilisateur_connecte(&self, _racine: &str) -> Option<String> {
+    fn connexion_existante(&self, _racine: &str) -> Option<ConnexionExistante> {
         None
     }
     fn connecter(
@@ -468,7 +522,9 @@ pub fn connecter_profil_avec(
 // ---------------------------------------------------------------------------
 
 /// Connecteur Windows : `WNetAddConnection2W` (connexion temporaire sans nom
-/// local), `WNetCancelConnection2W` (sans force), `WNetGetUserW`.
+/// local), `WNetCancelConnection2W` (sans force) ; connexions existantes par
+/// `WNetOpenEnumW`/`WNetEnumResourceW` et `NetUseGetInfo`, utilisateur par
+/// `WNetGetUserW` et `NetUseGetInfo`.
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConnecteurWindows;
@@ -484,31 +540,219 @@ fn vers_utf16(texte: &str) -> zeroize::Zeroizing<Vec<u16>> {
     zeroize::Zeroizing::new(v)
 }
 
+/// Fonctions WNet / NetUse de détection des connexions existantes.
 #[cfg(windows)]
-impl Connecteur for ConnecteurWindows {
-    fn utilisateur_connecte(&self, racine: &str) -> Option<String> {
-        use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, NO_ERROR};
-        use windows_sys::Win32::NetworkManagement::WNet::WNetGetUserW;
+mod wnet {
+    use super::vers_utf16;
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetApiBufferFree, NetUseGetInfo, USE_INFO_2,
+    };
+    use windows_sys::Win32::NetworkManagement::WNet::{
+        WNetCloseEnum, WNetEnumResourceW, WNetGetUserW, WNetOpenEnumW, NETRESOURCEW,
+        RESOURCETYPE_DISK, RESOURCE_CONNECTED,
+    };
 
-        let nom = vers_utf16(racine);
+    /// Lit une chaîne UTF-16 terminée par un NUL ; `None` si le pointeur est nul
+    /// ou la chaîne vide.
+    ///
+    /// # Safety
+    /// `p` est nul ou pointe une chaîne UTF-16 terminée par un NUL, lisible
+    /// jusqu'à ce NUL compris.
+    unsafe fn lire_utf16(p: *const u16) -> Option<String> {
+        if p.is_null() {
+            return None;
+        }
+        let mut n = 0usize;
+        // SAFETY: d'après le contrat de la fonction, chaque u16 jusqu'au NUL
+        // compris est lisible ; on s'arrête au premier NUL.
+        while unsafe { *p.add(n) } != 0 {
+            n += 1;
+        }
+        // SAFETY: les `n` u16 précédant le NUL viennent d'être lus un à un.
+        let texte = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+        (!texte.is_empty()).then_some(texte)
+    }
+
+    /// Ferme une énumération WNet à la destruction.
+    struct Enumeration(HANDLE);
+
+    impl Drop for Enumeration {
+        fn drop(&mut self) {
+            // SAFETY: la poignée vient d'un `WNetOpenEnumW` réussi et n'est
+            // fermée qu'ici, une seule fois.
+            unsafe { WNetCloseEnum(self.0) };
+        }
+    }
+
+    /// Connexions disque de la session de connexion, AVEC ou SANS lettre de
+    /// lecteur : `(nom local, nom distant)`. Vide si l'énumération échoue.
+    pub(super) fn connexions_enumerees() -> Vec<(Option<String>, String)> {
+        let mut poignee: HANDLE = std::ptr::null_mut();
+        // SAFETY: avec RESOURCE_CONNECTED, `lpnetresource` doit être nul et
+        // `dwusage` est ignoré ; `poignee` est valide en écriture.
+        let code = unsafe {
+            WNetOpenEnumW(
+                RESOURCE_CONNECTED,
+                RESOURCETYPE_DISK,
+                0,
+                std::ptr::null(),
+                &mut poignee,
+            )
+        };
+        if code != NO_ERROR {
+            return Vec::new();
+        }
+        let enumeration = Enumeration(poignee);
+        let mut resultat = Vec::new();
+        // Tampon de u64 : alignement suffisant pour des NETRESOURCEW.
+        let mut tampon: Vec<u64> = vec![0; 2048];
+        loop {
+            let mut nombre: u32 = u32::MAX; // « autant que possible »
+            let mut taille = u32::try_from(tampon.len() * 8).unwrap_or(u32::MAX);
+            // SAFETY: `enumeration.0` est une poignée d'énumération ouverte ;
+            // `tampon` est valide en écriture pour `taille` octets et aligné
+            // pour NETRESOURCEW ; `nombre` et `taille` sont valides en écriture.
+            let code = unsafe {
+                WNetEnumResourceW(
+                    enumeration.0,
+                    &mut nombre,
+                    tampon.as_mut_ptr().cast(),
+                    &mut taille,
+                )
+            };
+            if code == ERROR_MORE_DATA {
+                let octets = taille as usize;
+                if octets <= tampon.len() * 8 || octets > 16 * 1024 * 1024 {
+                    break;
+                }
+                tampon = vec![0; octets.div_ceil(8)];
+                continue;
+            }
+            // ERROR_NO_MORE_ITEMS (fin) ou erreur : on garde ce qui a été lu.
+            if code != NO_ERROR {
+                break;
+            }
+            let n = nombre as usize;
+            if n == 0 || n * std::mem::size_of::<NETRESOURCEW>() > tampon.len() * 8 {
+                break;
+            }
+            // SAFETY: WNetEnumResourceW a écrit `n` NETRESOURCEW au début du
+            // tampon (taille vérifiée ci-dessus, alignement de u64), et les
+            // chaînes qu'ils citent sont dans ce même tampon, vivant ici.
+            let entrees =
+                unsafe { std::slice::from_raw_parts(tampon.as_ptr().cast::<NETRESOURCEW>(), n) };
+            for e in entrees {
+                // SAFETY: pointeurs nuls ou chaînes terminées par un NUL écrites
+                // par WNetEnumResourceW dans `tampon`.
+                let (local, distant) =
+                    unsafe { (lire_utf16(e.lpLocalName), lire_utf16(e.lpRemoteName)) };
+                if let Some(distant) = distant {
+                    resultat.push((local, distant));
+                }
+            }
+        }
+        resultat
+    }
+
+    /// Utilisateur d'une connexion (`WNetGetUserW`) par nom local (`Z:`) ou nom
+    /// distant ; `None` en cas d'échec (ERROR_NOT_CONNECTED…).
+    pub(super) fn utilisateur_wnet(nom: &str) -> Option<String> {
+        let nom = vers_utf16(nom);
         let mut tampon = vec![0u16; 256];
         for _ in 0..2 {
-            let mut taille = tampon.len() as u32;
+            let mut taille = u32::try_from(tampon.len()).unwrap_or(u32::MAX);
             // SAFETY: `nom` est terminé par un NUL ; `tampon` est valide pour
             // `taille` u16 ; `taille` est un u32 valide en lecture/écriture.
             let code = unsafe { WNetGetUserW(nom.as_ptr(), tampon.as_mut_ptr(), &mut taille) };
             if code == NO_ERROR {
                 let fin = tampon.iter().position(|&c| c == 0).unwrap_or(tampon.len());
-                return Some(String::from_utf16_lossy(&tampon[..fin]));
+                let u = String::from_utf16_lossy(&tampon[..fin]);
+                return (!u.trim().is_empty()).then_some(u);
             }
             if code == ERROR_MORE_DATA && taille as usize > tampon.len() {
                 tampon = vec![0u16; taille as usize];
                 continue;
             }
-            // ERROR_NOT_CONNECTED (2250) ou autre : pas de connexion connue.
             return None;
         }
         None
+    }
+
+    /// Tampon renvoyé par une fonction NetApi, libéré à la destruction.
+    struct TamponNetApi(*mut u8);
+
+    impl Drop for TamponNetApi {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: tampon alloué par NetUseGetInfo, libéré une seule fois.
+                unsafe { NetApiBufferFree(self.0.cast_const().cast()) };
+            }
+        }
+    }
+
+    /// Entrée de la table des connexions SMB (`NetUseGetInfo`, niveau 2 : ce
+    /// qu'affiche `net use`) pour ce nom : `None` si elle n'existe pas, sinon
+    /// `Some(utilisateur)` (`DOMAINE\nom` ou `nom`, `None` si non renseigné).
+    pub(super) fn connexion_smb(nom: &str) -> Option<Option<String>> {
+        let nom = vers_utf16(nom);
+        let mut brut: *mut u8 = std::ptr::null_mut();
+        // SAFETY: serveur nul = machine locale ; `nom` est terminé par un NUL ;
+        // `brut` est valide en écriture et reçoit un tampon NetApi (libéré par
+        // `TamponNetApi`).
+        let code = unsafe { NetUseGetInfo(std::ptr::null(), nom.as_ptr(), 2, &mut brut) };
+        let tampon = TamponNetApi(brut);
+        if code != NO_ERROR || tampon.0.is_null() {
+            return None;
+        }
+        // SAFETY: au niveau 2, le tampon commence par un USE_INFO_2 dont les
+        // chaînes, terminées par un NUL, sont dans le même tampon, vivant
+        // jusqu'à la fin de la fonction (copiées avant sa libération).
+        let (utilisateur, domaine) = unsafe {
+            let info = &*tampon.0.cast::<USE_INFO_2>();
+            (
+                lire_utf16(info.ui2_username),
+                lire_utf16(info.ui2_domainname),
+            )
+        };
+        Some(match (domaine, utilisateur) {
+            (Some(d), Some(u)) if !u.contains('\\') && !u.contains('@') => {
+                Some(format!("{d}\\{u}"))
+            }
+            (_, u) => u,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Connecteur for ConnecteurWindows {
+    /// Énumère les connexions (`WNetOpenEnumW`) et interroge la table SMB
+    /// (`NetUseGetInfo`) : une connexion trouvée par l'une OU l'autre existe.
+    /// Utilisateur : `WNetGetUserW` sur le nom local s'il y en a un, sinon
+    /// l'utilisateur de la table SMB, sinon `WNetGetUserW` sur le nom distant.
+    fn connexion_existante(&self, racine: &str) -> Option<ConnexionExistante> {
+        let enumerees: Vec<(Option<String>, String)> = wnet::connexions_enumerees()
+            .into_iter()
+            .filter(|(_, distant)| memes_racines(distant, racine))
+            .collect();
+        // Noms distants à interroger : la racine et l'orthographe enregistrée.
+        let mut noms: Vec<&str> = vec![racine];
+        for (_, distant) in &enumerees {
+            if !noms.iter().any(|n| n == distant) {
+                noms.push(distant);
+            }
+        }
+        let smb: Vec<Option<String>> = noms.iter().filter_map(|n| wnet::connexion_smb(n)).collect();
+        if enumerees.is_empty() && smb.is_empty() {
+            return None;
+        }
+        let utilisateur = enumerees
+            .iter()
+            .filter_map(|(local, _)| local.as_deref())
+            .find_map(wnet::utilisateur_wnet)
+            .or_else(|| smb.iter().flatten().next().cloned())
+            .or_else(|| noms.iter().find_map(|n| wnet::utilisateur_wnet(n)));
+        Some(ConnexionExistante { utilisateur })
     }
 
     fn connecter(
@@ -579,8 +823,9 @@ mod tests {
     /// Faux réseau : partages joignables avec leurs comptes, journal des appels.
     #[derive(Default)]
     struct Faux {
-        /// partage (minuscules) -> utilisateur de la connexion ouverte.
-        ouvertes: Mutex<BTreeMap<String, String>>,
+        /// partage (minuscules) -> utilisateur de la connexion ouverte (`None` :
+        /// connexion dont l'utilisateur n'est pas identifiable).
+        ouvertes: Mutex<BTreeMap<String, Option<String>>>,
         /// partage (minuscules) -> comptes acceptés (utilisateur, mot de passe).
         /// `*` = l'identité courante.
         comptes: Mutex<BTreeMap<String, Vec<(String, String)>>>,
@@ -607,7 +852,21 @@ mod tests {
             self.ouvertes
                 .lock()
                 .unwrap()
-                .insert(partage.to_lowercase(), utilisateur.to_string());
+                .insert(partage.to_lowercase(), Some(utilisateur.to_string()));
+        }
+        /// Connexion existante dont l'utilisateur n'est pas identifiable (cas
+        /// de la recette R-47 : `net use \\hote\partage` sans lettre).
+        fn ouvrir_deja_inconnu(&self, partage: &str) {
+            self.ouvertes
+                .lock()
+                .unwrap()
+                .insert(partage.to_lowercase(), None);
+        }
+        fn existe(&self, partage: &str) -> bool {
+            self.ouvertes
+                .lock()
+                .unwrap()
+                .contains_key(&partage.to_lowercase())
         }
         fn appels(&self) -> Vec<String> {
             self.appels.lock().unwrap().clone()
@@ -621,17 +880,20 @@ mod tests {
                 .unwrap()
                 .get(&partage.to_lowercase())
                 .cloned()
+                .flatten()
         }
     }
 
     impl Connecteur for Faux {
-        fn utilisateur_connecte(&self, racine: &str) -> Option<String> {
+        fn connexion_existante(&self, racine: &str) -> Option<ConnexionExistante> {
             self.appels.lock().unwrap().push(format!("existe {racine}"));
             self.ouvertes
                 .lock()
                 .unwrap()
                 .get(&racine.to_lowercase())
-                .cloned()
+                .map(|u| ConnexionExistante {
+                    utilisateur: u.clone(),
+                })
         }
         fn connecter(
             &self,
@@ -651,13 +913,17 @@ mod tests {
             let (u, m) = identifiants.unwrap_or((COURANTE, ""));
             let mut ouvertes = self.ouvertes.lock().unwrap();
             if let Some(existant) = ouvertes.get(&cle) {
-                if !existant.eq_ignore_ascii_case(u) && u != COURANTE {
-                    return Err(ERREUR_CONFLIT_IDENTIFIANTS);
+                // Utilisateur inconnu : comme observé sous Windows (R-47),
+                // l'ajout réussit en partageant l'entrée existante.
+                if let Some(existant) = existant {
+                    if !existant.eq_ignore_ascii_case(u) && u != COURANTE {
+                        return Err(ERREUR_CONFLIT_IDENTIFIANTS);
+                    }
                 }
                 return Ok(());
             }
             if acceptes.iter().any(|(au, am)| au == u && am == m) {
-                ouvertes.insert(cle, u.to_string());
+                ouvertes.insert(cle, Some(u.to_string()));
                 Ok(())
             } else {
                 Err(ERREUR_IDENTIFIANTS_REFUSES)
@@ -878,6 +1144,123 @@ mod tests {
         };
         let (r, _) = lancer(&f, o, Some(&secret()));
         verifier_refus(&f, &r.unwrap_err().to_string());
+    }
+
+    /// R-47 : connexion existante (sans lettre) dont l'utilisateur n'est pas
+    /// identifiable, identifiant configuré : refus clair, aucun `connecter`, aucun
+    /// `deconnecter`, la connexion existante reste en place.
+    #[test]
+    fn existante_utilisateur_inconnu_avec_identifiant_refusee_sans_rien_fermer() {
+        for (identifiant_d_abord, sans_identite_courante, ne_pas_deconnecter) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, false, true),
+        ] {
+            let f = Faux::avec(R, &[("alice", "mdp-tres-secret"), (COURANTE, "")]);
+            f.ouvrir_deja_inconnu(R);
+            let o = ConnexionReseau {
+                identifiant_d_abord,
+                sans_identite_courante,
+                ne_pas_deconnecter,
+                ..Default::default()
+            };
+            let (r, journal) = lancer(&f, o, Some(&secret()));
+            let e = r.unwrap_err().to_string();
+            assert!(
+                e.contains(&format!(
+                    "{R} est déjà connecté (utilisateur non identifiable"
+                )) && e.contains("ne ferme pas une connexion qu'il n'a pas ouverte")
+                    && e.contains(&format!("net use {R} /delete")),
+                "{e}"
+            );
+            assert!(!e.contains("mdp-tres-secret") && !journal.contains("mdp-tres-secret"));
+            assert_eq!(f.appels(), vec![format!("existe {R}")]);
+            assert!(f.existe(R), "la connexion existante est intacte");
+        }
+    }
+
+    #[test]
+    fn existante_utilisateur_inconnu_sans_identifiant_reutilisee_sans_fermer() {
+        for sans_identite_courante in [false, true] {
+            let f = Faux::avec(R, &[(COURANTE, "")]);
+            f.ouvrir_deja_inconnu(R);
+            let o = ConnexionReseau {
+                sans_identite_courante,
+                ..Default::default()
+            };
+            let (r, journal) = lancer(&f, o, None);
+            assert!(r.unwrap().is_none(), "rien à fermer : on ne l'a pas créée");
+            assert_eq!(f.appels(), vec![format!("existe {R}")]);
+            assert!(
+                journal.contains("réutilisée (utilisateur non identifiable)"),
+                "{journal}"
+            );
+            assert!(f.existe(R));
+        }
+    }
+
+    /// Profil complet (comme la recette R-47) : erreur, connexion intacte et
+    /// aucun `deconnecter`, même après destruction du résultat.
+    #[test]
+    fn profil_existante_utilisateur_inconnu_rien_ferme() {
+        let mut p = profil_reseau("g", "\\\\SRV\\Partage\\d");
+        p.reseau.droite = Some(ConnexionReseau {
+            identifiant: "nas".into(),
+            identifiant_d_abord: true,
+            ..Default::default()
+        });
+        let c = coffre();
+        let f = Faux::avec(R, &[("alice", "mdp-tres-secret")]);
+        f.ouvrir_deja_inconnu(R);
+        let r = connecter_profil_avec(
+            &p,
+            Some(&c),
+            &OptionsLancement::default(),
+            &mut Journal::new(),
+            &dyn_(&f),
+        );
+        let e = r.unwrap_err();
+        assert!(matches!(e, Erreur::Reseau(_)), "{e:?}");
+        assert!(f.existe(R));
+        assert!(!f.appels().iter().any(|a| a.starts_with("deconnecter")));
+        assert!(!f.appels().iter().any(|a| a.starts_with("connecter")));
+    }
+
+    /// Même utilisateur, connexion existante : réutilisée et jamais fermée, même
+    /// si le résultat est détruit.
+    #[test]
+    fn existante_meme_utilisateur_jamais_fermee_a_la_destruction() {
+        let mut p = profil_reseau("g", "\\\\srv\\partage\\d");
+        p.reseau.droite = section("nas");
+        let c = coffre();
+        let f = Faux::avec(R, &[("alice", "mdp-tres-secret")]);
+        f.ouvrir_deja(R, "PC\\alice");
+        let v = connecter_profil_avec(
+            &p,
+            Some(&c),
+            &OptionsLancement::default(),
+            &mut Journal::new(),
+            &dyn_(&f),
+        )
+        .unwrap();
+        assert!(v.is_empty());
+        drop(v);
+        assert_eq!(f.utilisateur_ouvert(R).as_deref(), Some("PC\\alice"));
+        assert_eq!(f.appels(), vec![format!("existe {R}")]);
+    }
+
+    #[test]
+    fn comparaison_des_racines() {
+        assert!(memes_racines("\\\\SRV\\Partage", "\\\\srv\\partage"));
+        assert!(memes_racines("\\\\srv\\partage\\", "//srv/partage"));
+        assert!(memes_racines(
+            " \\\\127.0.0.1\\sr_test ",
+            "\\\\127.0.0.1\\SR_TEST"
+        ));
+        assert!(!memes_racines("\\\\srv\\partage", "\\\\srv\\partage2"));
+        assert!(!memes_racines("\\\\localhost\\x", "\\\\127.0.0.1\\x"));
+        assert!(!memes_racines("\\\\srv\\IPC$", "\\\\srv\\partage"));
     }
 
     #[test]
