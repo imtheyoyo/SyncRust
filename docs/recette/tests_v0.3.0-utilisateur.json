@@ -83,7 +83,7 @@
    "s": "4. Préparation par vous, puis MCP",
    "t": "Partage déjà connecté sous un autre utilisateur : arrêt, connexion conservée — VOUS, Claude, VOUS",
    "steps": "# Décision du 08/12 : SyncRust ne ferme jamais une connexion qu'il n'a pas ouverte.\n# ▶ 1. VOUS : connectez le partage avec VOTRE compte Windows (pas sr_test) ; saisissez votre mot de passe si demandé\nnet use \\\\127.0.0.1\\sr_test /user:$env:USERNAME\nnet use\n# ▶ 2. Dites « R-47 prêt ». Claude exécute le profil de R-21 (identifiant sr_test).\n# ▶ 3. VOUS :\nnet use\nnet use \\\\127.0.0.1\\sr_test /delete",
-   "att": "Claude : erreur claire « \\\\127.0.0.1\\sr_test est déjà connecté sous un autre utilisateur (« … ») ; SyncRust ne ferme pas une connexion qu'il n'a pas ouverte… », rien copié. Étape 3 : la connexion de votre compte est TOUJOURS listée avant le /delete."
+   "att": "Claude : erreur claire « \\\\127.0.0.1\\sr_test est déjà connecté sous un autre utilisateur (« … ») ; SyncRust ne ferme pas une connexion qu'il n'a pas ouverte… », rien copié, pas de ligne « Réseau : connecté à … » dans le journal. Si Windows ne permet pas d'identifier l'utilisateur, le message dit « est déjà connecté (utilisateur non identifiable…) ; SyncRust ne ferme pas une connexion qu'il n'a pas ouverte… » : c'est aussi un succès. Étape 3 : la connexion de votre compte est TOUJOURS listée avant le /delete."
   },
   {
    "id": "R-15",
