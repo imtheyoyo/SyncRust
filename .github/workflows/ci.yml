@@ -6,6 +6,11 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Les exécuteurs GitHub tournent en administrateur (UAC désactivé) : les
+      # tests réservés à l'administrateur exigent l'élévation quand cette
+      # variable est présente, et passent sinon.
+      SYNCRUST_CI_ADMIN: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -14,12 +19,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo build --release --workspace
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: MSRV 1.85
+      - name: Tests VSS réels (instantané temporaire)
+        continue-on-error: true
+        run: cargo test -p syncrust-core --test v03_vss_windows -- --include-ignored --test-threads=1
+      - name: Tests réseau réels (partage local et compte de test)
+        continue-on-error: true
+        shell: pwsh
         run: |
-          rustup toolchain install 1.85 --profile minimal
-          cargo +1.85 check --workspace --all-targets
+          $mdp = ([guid]::NewGuid().ToString('N')) + 'aA1!'
+          New-LocalUser -Name sr_test -Password (ConvertTo-SecureString $mdp -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+          # Second compte : connexion ouverte avant SyncRust par un autre utilisateur (R-47).
+          $mdp2 = ([guid]::NewGuid().ToString('N')) + 'bB2!'
+          New-LocalUser -Name sr_test2 -Password (ConvertTo-SecureString $mdp2 -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+          New-Item -ItemType Directory 'C:\sr_test_partage' -Force | Out-Null
+          icacls 'C:\sr_test_partage' /grant 'sr_test:(OI)(CI)M' | Out-Null
+          icacls 'C:\sr_test_partage' /grant 'sr_test2:(OI)(CI)M' | Out-Null
+          New-SmbShare -Name sr_test -Path 'C:\sr_test_partage' -FullAccess sr_test,sr_test2,$env:USERNAME | Out-Null
+          $env:SYNCRUST_TEST_UNC = '\\127.0.0.1\sr_test'
+          $env:SYNCRUST_TEST_UTILISATEUR = 'sr_test'
+          $env:SYNCRUST_TEST_MOT_DE_PASSE = $mdp
+          $env:SYNCRUST_TEST_UTILISATEUR2 = 'sr_test2'
+          $env:SYNCRUST_TEST_MOT_DE_PASSE2 = $mdp2
+          cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored --test-threads=1
+      - name: MSRV 1.88
+        run: |
+          rustup toolchain install 1.88 --profile minimal
+          cargo +1.88 check --workspace --all-targets
       - uses: actions/upload-artifact@v4
         with:
           name: syncrust-windows-x64

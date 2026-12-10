@@ -2,8 +2,9 @@
 
 use crate::comparaison::{comparer, contenus_identiques, EtatComparaison, Tolerance};
 use crate::etat::{Etat, FichierVu};
+use crate::liens::{cible_attendue, empreinte_lien, liens_equivalents};
 use crate::profil::{DecisionDeuxCotes, DecisionUnCote, Mode, Profil, ResolutionConflit};
-use crate::scan::{joindre, Entree};
+use crate::scan::{cle as cle_de, joindre, Entree, IdentiteFichier, Lien};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +20,15 @@ pub enum Action {
     CreerDossierDroite(String),
     /// Conflit non résolu : chemin et raison.
     Conflit(String, String),
+    /// Recrée à droite le lien (symbolique ou jonction) de la gauche (`copier_lien`).
+    CopierLienGaucheVersDroite(String),
+    /// Recrée à gauche le lien de la droite (`copier_lien`).
+    CopierLienDroiteVersGauche(String),
+    /// Copie la seule sécurité NTFS de la gauche vers la droite
+    /// (`securite.comparer` : le contenu est identique).
+    CopierSecuriteGaucheVersDroite(String),
+    /// Copie la seule sécurité NTFS de la droite vers la gauche.
+    CopierSecuriteDroiteVersGauche(String),
 }
 
 /// Conflit signalé (également présent dans les actions).
@@ -41,6 +51,12 @@ pub struct Plan {
     /// les modifications des deux côtés restent détectées au passage suivant.
     #[serde(skip)]
     pub base_conservee: Vec<String>,
+    /// Groupes de liens physiques à recréer à droite après les copies
+    /// (`liens.liens_physiques`, lot A) : chaque groupe liste les chemins
+    /// relatifs (casse d'origine, séparateur `/`) d'au moins deux fichiers de
+    /// la gauche partageant la même identité ; le premier est la référence.
+    #[serde(skip)]
+    pub groupes_liens_physiques: Vec<Vec<String>>,
 }
 
 impl Plan {
@@ -97,6 +113,9 @@ struct Contexte<'a> {
     avertissements: Vec<String>,
     /// Clés dont l'action a été sautée (voir [`Plan::base_conservee`]).
     base_conservee: BTreeSet<String>,
+    /// Préfixes (clé + `/`) des éléments en conflit « lien d'un côté, élément
+    /// réel de l'autre » : rien n'est copié ni supprimé en dessous.
+    sous_conflit_lien: Vec<String>,
 }
 
 impl Contexte<'_> {
@@ -109,16 +128,55 @@ impl Contexte<'_> {
         });
     }
 
+    /// L'élément est-il SOUS un élément en conflit lien/élément réel ? Dans ce
+    /// cas, ni copie ni suppression (aucune suppression automatique).
+    fn sous_un_conflit_de_lien(&self, cle: &str) -> bool {
+        self.sous_conflit_lien.iter().any(|p| cle.starts_with(p))
+    }
+
     fn vu(&self, cle: &str) -> Option<&FichierVu> {
         self.base.and_then(|b| b.fichiers_vus.get(cle))
     }
 
-    /// L'élément est-il inchangé par rapport à l'état de base ?
-    fn inchange(&self, e: &Entree, vu: &FichierVu) -> bool {
+    /// L'élément du côté `cote` est-il inchangé par rapport à l'état de base ?
+    ///
+    /// Un lien est enregistré dans l'état sous la forme
+    /// `{ taille: empreinte du lien vu de la gauche, mtime: 0 }` : le format de
+    /// l'état de base reste celui de la v0.2.
+    fn inchange(&self, cote: Cote, e: &Entree, vu: &FichierVu) -> bool {
+        if let Some(l) = &e.lien {
+            if vu.est_dossier || vu.mtime != 0 {
+                return false;
+            }
+            let vu_de_gauche = match cote {
+                Cote::Gauche => l.clone(),
+                Cote::Droite => Lien {
+                    nature: l.nature,
+                    cible: cible_attendue(
+                        l,
+                        &self.profil.droite.to_string_lossy(),
+                        &self.profil.gauche.to_string_lossy(),
+                        self.profil.liens.corriger_cible,
+                    ),
+                },
+            };
+            return empreinte_lien(&vu_de_gauche) == vu.taille;
+        }
         if e.est_dossier || vu.est_dossier {
             return e.est_dossier == vu.est_dossier;
         }
         e.taille == vu.taille && self.tol.dates_egales(e.mtime, vu.mtime)
+    }
+
+    /// Le lien de droite est-il ce que donnerait la recopie du lien de gauche ?
+    fn liens_equivalents(&self, g: &Lien, d: &Lien) -> bool {
+        liens_equivalents(
+            g,
+            d,
+            &self.profil.gauche.to_string_lossy(),
+            &self.profil.droite.to_string_lossy(),
+            self.profil.liens.corriger_cible,
+        )
     }
 
     /// Compare deux fichiers ; avec `methode_lente`, hache le contenu quand
@@ -285,6 +343,7 @@ pub fn planifier_a(
         conflits: Vec::new(),
         avertissements: Vec::new(),
         base_conservee: BTreeSet::new(),
+        sous_conflit_lien: Vec::new(),
     };
     let cles: BTreeSet<&String> = gauche.keys().chain(droite.keys()).collect();
     for cle in cles {
@@ -318,7 +377,14 @@ pub fn planifier_a(
             ctx.differees, profil.decisions.delai_suppression_jours
         ));
     }
+    if profil.liens.liens_physiques && ctx.mode == Mode::Synchro {
+        avertissements.push(
+            "liens physiques : ignorés en mode synchro (sauvegarde et miroir seulement)"
+                .to_string(),
+        );
+    }
     avertissements.append(&mut ctx.avertissements);
+    let groupes_liens_physiques = groupes_liens_physiques(&ctx, gauche, droite);
     ctx.suppressions.sort_by(|a, b| a.0.cmp(&b.0));
     ctx.suppressions.reverse();
     let mut actions = ctx.ecritures;
@@ -328,7 +394,64 @@ pub fn planifier_a(
         conflits: ctx.conflits,
         avertissements,
         base_conservee: ctx.base_conservee.into_iter().collect(),
+        groupes_liens_physiques,
     }
+}
+
+/// Groupes de liens physiques à recréer à droite (`liens.liens_physiques`,
+/// sauvegarde et miroir). Un groupe réunit au moins deux fichiers de la gauche de
+/// même identité ; le premier (ordre des chemins) est la référence. Sont exclus
+/// les fichiers en conflit ou dont l'action a été évitée, et les groupes déjà
+/// conformes à droite (tous les membres présents et liés entre eux) : un
+/// deuxième passage ne donne donc plus rien.
+fn groupes_liens_physiques(
+    ctx: &Contexte,
+    gauche: &BTreeMap<String, Entree>,
+    droite: &BTreeMap<String, Entree>,
+) -> Vec<Vec<String>> {
+    if !ctx.profil.liens.liens_physiques || ctx.mode == Mode::Synchro {
+        return Vec::new();
+    }
+    let mut exclus: BTreeSet<String> = ctx.base_conservee.clone();
+    exclus.extend(ctx.conflits.iter().map(|c| cle_de(&c.chemin)));
+    let mut par_identite: BTreeMap<IdentiteFichier, Vec<&Entree>> = BTreeMap::new();
+    for (k, e) in gauche {
+        if e.est_dossier || e.lien.is_some() || exclus.contains(k) {
+            continue;
+        }
+        if let Some(id) = e.identite {
+            par_identite.entry(id).or_default().push(e);
+        }
+    }
+    let mut groupes = Vec::new();
+    for membres in par_identite.into_values() {
+        // Un membre dont l'élément de droite n'est pas un fichier ordinaire est écarté.
+        let membres: Vec<&Entree> = membres
+            .into_iter()
+            .filter(|e| {
+                droite
+                    .get(&cle_de(&e.chemin_relatif))
+                    .is_none_or(|d| !d.est_dossier && d.lien.is_none())
+            })
+            .collect();
+        if membres.len() < 2 {
+            continue;
+        }
+        let identites_droite: Vec<Option<IdentiteFichier>> = membres
+            .iter()
+            .map(|e| {
+                droite
+                    .get(&cle_de(&e.chemin_relatif))
+                    .and_then(|d| d.identite)
+            })
+            .collect();
+        let conforme = identites_droite[0].is_some()
+            && identites_droite.iter().all(|i| *i == identites_droite[0]);
+        if !conforme {
+            groupes.push(membres.iter().map(|e| e.chemin_relatif.clone()).collect());
+        }
+    }
+    groupes
 }
 
 /// Un dossier à supprimer ne l'est que si tout son contenu l'est aussi.
@@ -354,6 +477,13 @@ fn resoudre_dossiers(
             continue;
         }
         let Some(e) = carte.get(&cle) else { continue };
+        // Un dossier dont une partie du contenu a été écartée (filtre,
+        // attributs, nom réservé, lien ignoré) n'est jamais « vide » : ni
+        // action, ni avertissement « seront supprimé(s) » pour un dossier
+        // que l'exécution conserverait de toute façon.
+        if e.contient_ecartes {
+            continue;
+        }
         supprimes.insert(cle.clone());
         let action = match cote {
             Cote::Gauche => Action::SupprimerGauche(e.chemin_relatif.clone()),
@@ -364,7 +494,9 @@ fn resoudre_dossiers(
 }
 
 fn copier_g(g: &Entree) -> Action {
-    if g.est_dossier {
+    if g.lien.is_some() {
+        Action::CopierLienGaucheVersDroite(g.chemin_relatif.clone())
+    } else if g.est_dossier {
         Action::CreerDossierDroite(g.chemin_relatif.clone())
     } else {
         Action::CopierGaucheVersDroite(g.chemin_relatif.clone())
@@ -372,7 +504,9 @@ fn copier_g(g: &Entree) -> Action {
 }
 
 fn copier_d(d: &Entree) -> Action {
-    if d.est_dossier {
+    if d.lien.is_some() {
+        Action::CopierLienDroiteVersGauche(d.chemin_relatif.clone())
+    } else if d.est_dossier {
         Action::CreerDossierGauche(d.chemin_relatif.clone())
     } else {
         Action::CopierDroiteVersGauche(d.chemin_relatif.clone())
@@ -413,8 +547,135 @@ fn gagnant_deux_cotes(
     }
 }
 
+/// Sécurité NTFS seule différente (`securite.comparer`, sauvegarde et miroir) :
+/// le contenu est identique, seule l'ACL est recopiée. La gauche écrase par
+/// défaut ; `deux_cotes = droite_ecrase` inverse le sens, `rien` ne fait rien.
+fn securite_seule(ctx: &mut Contexte, g: &Entree, d: &Entree) {
+    if !ctx.profil.securite.comparer || ctx.mode == Mode::Synchro {
+        return;
+    }
+    let (Some(sg), Some(sd)) = (g.securite, d.securite) else {
+        return;
+    };
+    if sg == sd {
+        return;
+    }
+    match ctx
+        .profil
+        .decisions
+        .deux_cotes
+        .unwrap_or(DecisionDeuxCotes::GaucheEcrase)
+    {
+        DecisionDeuxCotes::Rien => {}
+        DecisionDeuxCotes::DroiteEcrase => ctx.ecritures.push(
+            Action::CopierSecuriteDroiteVersGauche(d.chemin_relatif.clone()),
+        ),
+        _ => ctx.ecritures.push(Action::CopierSecuriteGaucheVersDroite(
+            g.chemin_relatif.clone(),
+        )),
+    }
+}
+
+/// Deux éléments présents des deux côtés dont l'un au moins est un lien. Un lien
+/// face à un élément réel (fichier ou dossier) est TOUJOURS un conflit : rien
+/// n'est supprimé ni remplacé automatiquement.
+fn deux_cotes_liens(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
+    let (Some(lg), Some(ld)) = (&g.lien, &d.lien) else {
+        ctx.conflit(
+            &g.chemin_relatif,
+            "Un côté est un lien, l'autre un élément réel",
+        );
+        ctx.sous_conflit_lien.push(format!("{cle}/"));
+        return;
+    };
+    if ctx.liens_equivalents(lg, ld) {
+        return;
+    }
+    if ctx.mode != Mode::Synchro {
+        let ecrase = match ctx
+            .profil
+            .decisions
+            .deux_cotes
+            .unwrap_or(DecisionDeuxCotes::GaucheEcrase)
+        {
+            DecisionDeuxCotes::GaucheEcrase => Some(Cote::Gauche),
+            DecisionDeuxCotes::DroiteEcrase => Some(Cote::Droite),
+            DecisionDeuxCotes::PlusRecent => plus_recent_lien(ctx, g, d),
+            DecisionDeuxCotes::PlusAncien => plus_recent_lien(ctx, g, d).map(|c| {
+                if c == Cote::Gauche {
+                    Cote::Droite
+                } else {
+                    Cote::Gauche
+                }
+            }),
+            // Un lien n'a pas de taille : ces décisions ne le concernent pas.
+            DecisionDeuxCotes::PlusGrand
+            | DecisionDeuxCotes::PlusPetit
+            | DecisionDeuxCotes::Rien => None,
+        };
+        if let Some(c) = ecrase {
+            ctx.ecritures.push(match c {
+                Cote::Gauche => copier_g(g),
+                Cote::Droite => copier_d(d),
+            });
+        }
+        return;
+    }
+    let (g_modifie, d_modifie) = match ctx.vu(cle) {
+        Some(vu) => (
+            !ctx.inchange(Cote::Gauche, g, vu),
+            !ctx.inchange(Cote::Droite, d, vu),
+        ),
+        // Première exécution : le plus récent l'emporte, sinon conflit.
+        None => {
+            match plus_recent_lien(ctx, g, d) {
+                Some(c) => ctx.ecritures.push(match c {
+                    Cote::Gauche => copier_g(g),
+                    Cote::Droite => copier_d(d),
+                }),
+                None => ctx.conflit(&g.chemin_relatif, "Liens différents de même date"),
+            }
+            return;
+        }
+    };
+    let cote = match (g_modifie, d_modifie) {
+        (true, false) => Some(Cote::Gauche),
+        (false, true) => Some(Cote::Droite),
+        (false, false) => plus_recent_lien(ctx, g, d),
+        (true, true) => match ctx.profil.decisions.conflit {
+            ResolutionConflit::Signaler => None,
+            ResolutionConflit::Gauche => Some(Cote::Gauche),
+            ResolutionConflit::Droite => Some(Cote::Droite),
+            ResolutionConflit::PlusRecent => plus_recent_lien(ctx, g, d),
+        },
+    };
+    match cote {
+        Some(Cote::Gauche) => ctx.ecritures.push(copier_g(g)),
+        Some(Cote::Droite) => ctx.ecritures.push(copier_d(d)),
+        None => ctx.conflit(
+            &g.chemin_relatif,
+            "Lien modifié des deux côtés depuis la dernière synchronisation",
+        ),
+    }
+}
+
+/// Côté dont le lien est le plus récent (selon la tolérance), `None` si égaux.
+fn plus_recent_lien(ctx: &Contexte, g: &Entree, d: &Entree) -> Option<Cote> {
+    if ctx.tol.dates_egales(g.mtime, d.mtime) {
+        None
+    } else if g.mtime > d.mtime {
+        Some(Cote::Gauche)
+    } else {
+        Some(Cote::Droite)
+    }
+}
+
 fn deux_cotes(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
+    if g.lien.is_some() || d.lien.is_some() {
+        return deux_cotes_liens(ctx, cle, g, d);
+    }
     if g.est_dossier && d.est_dossier {
+        securite_seule(ctx, g, d);
         return;
     }
     if g.est_dossier != d.est_dossier {
@@ -426,6 +687,7 @@ fn deux_cotes(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
     }
     let diff = ctx.difference(g, d);
     if diff == Difference::Aucune {
+        securite_seule(ctx, g, d);
         return;
     }
     if ctx.mode != Mode::Synchro {
@@ -460,8 +722,8 @@ fn deux_cotes(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
         ctx.ecraser(plus_recent, g, d);
         return;
     };
-    let g_modifie = !ctx.inchange(g, vu);
-    let d_modifie = !ctx.inchange(d, vu);
+    let g_modifie = !ctx.inchange(Cote::Gauche, g, vu);
+    let d_modifie = !ctx.inchange(Cote::Droite, d, vu);
     match (g_modifie, d_modifie) {
         (true, true) => conflit_fichier(
             ctx,
@@ -498,9 +760,12 @@ fn conflit_fichier(ctx: &mut Contexte, g: &Entree, d: &Entree, raison: &str) {
 }
 
 fn seul_gauche(ctx: &mut Contexte, cle: &str, g: &Entree) {
+    if ctx.sous_un_conflit_de_lien(cle) {
+        return;
+    }
     if ctx.mode == Mode::Synchro {
         if let Some(vu) = ctx.vu(cle) {
-            if ctx.inchange(g, vu) {
+            if ctx.inchange(Cote::Gauche, g, vu) {
                 ctx.propager_suppression(Cote::Gauche, g, cle);
             } else {
                 ctx.conflit(&g.chemin_relatif, "Supprimé à droite mais modifié à gauche");
@@ -523,9 +788,12 @@ fn seul_gauche(ctx: &mut Contexte, cle: &str, g: &Entree) {
 }
 
 fn seul_droite(ctx: &mut Contexte, cle: &str, d: &Entree) {
+    if ctx.sous_un_conflit_de_lien(cle) {
+        return;
+    }
     if ctx.mode == Mode::Synchro {
         if let Some(vu) = ctx.vu(cle) {
-            if ctx.inchange(d, vu) {
+            if ctx.inchange(Cote::Droite, d, vu) {
                 ctx.propager_suppression(Cote::Droite, d, cle);
             } else {
                 ctx.conflit(&d.chemin_relatif, "Supprimé à gauche mais modifié à droite");
@@ -562,6 +830,7 @@ mod tests {
                 mtime,
                 attributs: 0,
                 lecture_seule: false,
+                ..Default::default()
             },
         )
     }
@@ -575,6 +844,7 @@ mod tests {
                 mtime: 0,
                 attributs: 0,
                 lecture_seule: false,
+                ..Default::default()
             },
         )
     }

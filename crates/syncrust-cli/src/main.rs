@@ -1,11 +1,14 @@
 //! Ligne de commande de SyncRust.
 
+mod elevation;
+mod secret;
+
 use clap::{Parser, Subcommand, ValueEnum};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use syncrust_core::{
-    code_retour, developper_profil_verifie, lancer, planifier, scanner_profil, Action, Contexte,
-    Etat, Mode, Profil,
+    calculer_plan, code_retour, lancer_avec_options, Action, Erreur, Mode, OptionsLancement, Profil,
 };
 
 #[derive(Parser)]
@@ -37,6 +40,14 @@ enum Commande {
         /// Dossier des journaux (défaut : `journaux` à côté du profil).
         #[arg(long)]
         journaux: Option<PathBuf>,
+        /// Ne jamais relancer l'exécution en administrateur (profil avec `elevation = "toujours"`).
+        #[arg(long)]
+        sans_elevation: bool,
+    },
+    /// Gère le coffre de secrets (identifiants réseau, mots de passe d'archive).
+    Secret {
+        #[command(subcommand)]
+        action: secret::CommandeSecret,
     },
     /// Affiche le plan d'actions sans rien exécuter.
     Plan { profil: PathBuf },
@@ -86,13 +97,15 @@ fn executer() -> Result<i32, String> {
             println!("Profil créé : {}", profil.display());
             Ok(0)
         }
+        Commande::Secret { action } => secret::executer(action),
         Commande::Plan { profil } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
-            let p = developper_profil_verifie(&p, &Contexte::depuis_profil(&p))
-                .map_err(|e| e.to_string())?;
-            let (g, d) = scanner_profil(&p).map_err(|e| e.to_string())?;
-            let base = Etat::charger(&p).map_err(|e| e.to_string())?;
-            let plan = planifier(&p, &g, &d, base.as_ref());
+            let options = OptionsLancement {
+                coffre: secret::coffre_pour_profil(&p)?,
+                autoriser_vss: true,
+                ..OptionsLancement::default()
+            };
+            let (plan, avert_scan) = calculer_plan(&p, &options).map_err(|e| e.to_string())?;
             for a in &plan.actions {
                 match a {
                     Action::CopierGaucheVersDroite(c) => println!("G->D  {c}"),
@@ -102,9 +115,13 @@ fn executer() -> Result<i32, String> {
                     Action::CreerDossierGauche(c) => println!("DOSSIER G  {c}"),
                     Action::CreerDossierDroite(c) => println!("DOSSIER D  {c}"),
                     Action::Conflit(c, r) => println!("CONFLIT  {c} ({r})"),
+                    Action::CopierLienGaucheVersDroite(c) => println!("LIEN G->D  {c}"),
+                    Action::CopierLienDroiteVersGauche(c) => println!("LIEN D->G  {c}"),
+                    Action::CopierSecuriteGaucheVersDroite(c) => println!("SECURITE G->D  {c}"),
+                    Action::CopierSecuriteDroiteVersGauche(c) => println!("SECURITE D->G  {c}"),
                 }
             }
-            for a in &plan.avertissements {
+            for a in avert_scan.iter().chain(&plan.avertissements) {
                 println!("Avertissement : {a}");
             }
             Ok(0)
@@ -113,6 +130,7 @@ fn executer() -> Result<i32, String> {
             profil,
             simulation,
             journaux,
+            sans_elevation,
         } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
             let dossier = journaux.unwrap_or_else(|| {
@@ -122,7 +140,25 @@ fn executer() -> Result<i32, String> {
                     .unwrap_or_else(|| PathBuf::from("journaux"))
             });
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
-            let r = lancer(&p, simulation, &dossier).map_err(|e| e.to_string())?;
+            let interactif = !sans_elevation
+                && std::io::stdin().is_terminal()
+                && std::io::stdout().is_terminal();
+            let options = OptionsLancement {
+                interactif,
+                coffre: secret::coffre_pour_profil(&p)?,
+                autoriser_vss: true,
+                ..OptionsLancement::default()
+            };
+            let r = match lancer_avec_options(&p, simulation, &dossier, &options) {
+                Ok(r) => r,
+                // Élévation requise : relance élevée seulement dans une console
+                // interactive (jamais en tâche planifiée ni via le serveur MCP).
+                Err(Erreur::ElevationRequise(m)) if interactif => {
+                    eprintln!("{m}");
+                    return elevation::relancer_elevee();
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             println!(
                 "Copies : {}  Suppressions : {}  Dossiers créés : {}  Versions : {}  Erreurs : {}  Conflits : {}{}",
                 r.copies, r.suppressions, r.dossiers_crees, r.versions_creees, r.erreurs.len(), r.conflits.len(),

@@ -28,6 +28,23 @@ pub enum Erreur {
     /// Motif de filtre invalide (expression régulière incorrecte).
     #[error("Motif de filtre invalide : {0}")]
     Motif(String),
+    /// Le profil exige un processus élevé (administrateur) et il ne l'est pas.
+    /// La CLI peut relancer l'exécution élevée ; le serveur MCP échoue.
+    #[error("Élévation requise : {0}")]
+    ElevationRequise(String),
+    /// Connexion ou chemin réseau impossible.
+    #[error("Erreur réseau : {0}")]
+    Reseau(String),
+    /// Résolution d'un volume (étiquette, numéro de série) impossible.
+    #[error("Volume : {0}")]
+    Volume(String),
+    /// Secret (identifiant, mot de passe) introuvable ou coffre inutilisable.
+    /// Le message ne contient jamais de mot de passe.
+    #[error("Secret : {0}")]
+    Secret(String),
+    /// Archive (ZIP) illisible, non reconnue ou impossible à écrire.
+    #[error("Archive : {0}")]
+    Archive(String),
 }
 
 impl Erreur {

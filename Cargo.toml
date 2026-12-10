@@ -1,13 +1,14 @@
 [workspace]
-resolver = "2"
+# Résolveur 3 : la résolution respecte `rust-version` (aucune dépendance exigeant plus que la MSRV).
+resolver = "3"
 members = ["crates/syncrust-core", "crates/syncrust-cli", "crates/syncrust-mcp"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/imtheyoyo/syncrust"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +20,20 @@ thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 blake3 = "1"
+# v0.3 : compression et chiffrement des archives (lot D). `deflate` complet est
+# écarté : il tire `zopfli`, dont la MSRV dépasse celle du projet. Pas de `time`
+# ni de `zstd` (bibliothèque C).
+zip = { version = "~9.7.3", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
+# v0.3 : coffre de secrets (lot C).
+aes-gcm = "0.11"
+argon2 = "0.6"
+getrandom = { version = "0.4", features = ["std"] }
+zeroize = "1"
+rpassword = "7.5"
+# v0.3 : API Windows (cible windows uniquement, voir les crates concernés).
+windows-sys = "0.61"
+windows = "0.62"
+windows-link = "0.2"
 
 [profile.release]
 lto = true

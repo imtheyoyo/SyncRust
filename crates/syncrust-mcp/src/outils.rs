@@ -2,19 +2,35 @@
 
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
+use syncrust_core::reseau::racine_unc;
 use syncrust_core::{
-    code_retour, developper, developper_profil_verifie, developper_verifie, lancer_avec, planifier,
-    scanner, scanner_profil, Action, Attributs, Contexte, Etat, Filtre, Mode, Profil, TypeFiltre,
+    calculer_plan, code_retour, developper, developper_verifie, lancer_avec_options, scanner_avec,
+    Action, Attributs, Contexte, Etat, Filtre, Liens, Mode, ModeVss, NatureLien, OptionsLancement,
+    OptionsScan, Profil, TraitementLien, TypeFiltre,
 };
 
+use crate::{outils_ntfs, outils_secrets, outils_verrous, outils_zip};
+
 /// Réglages du serveur (options de la ligne de commande).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Config {
     /// `--autoriser-programmes` : accepte les profils qui définissent
     /// `programme_avant` ou `programme_apres` (exécution de commandes sur la
     /// machine). Refusé par défaut.
     pub autoriser_programmes: bool,
+    /// `--autoriser-vss` : accepte les profils qui demandent des instantanés VSS
+    /// (`verrous.vss` autre que `non`). Refusé par défaut ; exige en plus un
+    /// serveur lancé en administrateur.
+    pub autoriser_vss: bool,
+    /// `--racine-reseau \\hote\partage` (répétable) : préfixes UNC autorisés
+    /// pour `gauche`, `droite` et les sections `reseau`. Vide par défaut :
+    /// tout chemin réseau est refusé.
+    pub racines_reseau: Vec<String>,
 }
+
+/// Message de refus d'un profil qui demande des instantanés VSS.
+const REFUS_VSS: &str = "Profil refusé : verrous.vss demande des instantanés VSS. Relancez le \
+     serveur avec l'option --autoriser-vss (et en administrateur) pour l'accepter.";
 
 /// Message de refus d'un profil qui lance des programmes.
 const REFUS_PROGRAMMES: &str = "Profil refusé : il définit programme_avant ou programme_apres, \
@@ -62,10 +78,66 @@ pub fn resoudre(racine: &Path, p: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn texte<'a>(a: &'a Value, cle: &str) -> Result<&'a str, String> {
+/// Chemin `p` relatif à la racine, avec `/` (comme `syncrust_lister`) : un
+/// rapport ne contient jamais le chemin absolu de la racine (il révélerait le
+/// nom de l'utilisateur). La racine elle-même s'écrit `.` ; un chemin hors de
+/// la racine (cas exclu par `resoudre`) ne renvoie que son dernier composant.
+pub fn relatif(racine: &Path, p: &Path) -> String {
+    match p.strip_prefix(racine) {
+        Ok(r) if r.as_os_str().is_empty() => ".".to_string(),
+        Ok(r) => r
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => p
+            .file_name()
+            .map_or_else(|| ".".to_string(), |n| n.to_string_lossy().into_owned()),
+    }
+}
+
+pub fn texte<'a>(a: &'a Value, cle: &str) -> Result<&'a str, String> {
     a.get(cle)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("paramètre « {cle} » manquant"))
+}
+
+/// Comme [`resoudre`], mais le DERNIER composant n'est pas suivi : le parent est
+/// résolu (liens compris) et confiné, le dernier nom est ajouté tel quel. Un
+/// lien se désigne donc lui-même, jamais sa cible. Refuse la racine.
+pub fn resoudre_sans_suivre(racine: &Path, p: &str) -> Result<PathBuf, String> {
+    let brut = Path::new(p);
+    let base = if brut.is_absolute() {
+        brut.to_path_buf()
+    } else {
+        racine.join(brut)
+    };
+    let mut norm = PathBuf::new();
+    for c in base.components() {
+        match c {
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::CurDir => {}
+            autre => norm.push(autre.as_os_str()),
+        }
+    }
+    let nom = norm
+        .file_name()
+        .ok_or_else(|| format!("Chemin invalide : {p}"))?
+        .to_os_string();
+    let parent = norm
+        .parent()
+        .ok_or_else(|| format!("Chemin invalide : {p}"))?;
+    // Le message cite le chemin tel que fourni, jamais le parent résolu (qui
+    // serait un chemin absolu hors de la racine).
+    let parent = resoudre(racine, &s(parent))
+        .map_err(|_| format!("Chemin hors du dossier racine de test : {p}"))?;
+    let final_ = parent.join(nom);
+    if final_ == racine {
+        return Err("Refus de supprimer la racine de test".into());
+    }
+    Ok(final_)
 }
 
 fn mode_depuis(s: &str) -> Result<Mode, String> {
@@ -83,15 +155,15 @@ fn s(r: &Path) -> String {
 
 pub fn liste() -> Value {
     let o = |n: &str, d: &str, props: Value, req: Value| json!({"name":n,"description":d,"inputSchema":{"type":"object","properties":props,"required":req}});
-    json!([
-        o("syncrust_version", "Version du moteur et dossier racine de test.", json!({}), json!([])),
+    let mut outils = json!([
+        o("syncrust_version", "Version du moteur ; `racine` vaut toujours « . » (tous les chemins des réponses sont relatifs à la racine de test).", json!({}), json!([])),
         o("syncrust_ecrire_fichier",
           "Crée ou remplace un fichier de test (avec dossiers parents), date de modification optionnelle (secondes Unix).",
           json!({"chemin":{"type":"string"},"contenu":{"type":"string"},"mtime":{"type":"integer"}}),
           json!(["chemin","contenu"])),
-        o("syncrust_supprimer", "Supprime un fichier ou dossier (récursif) dans la racine de test.",
+        o("syncrust_supprimer", "Supprime un fichier ou dossier (récursif) dans la racine de test. Un lien (symbolique ou jonction) est supprimé seul : sa cible n'est jamais touchée.",
           json!({"chemin":{"type":"string"}}), json!(["chemin"])),
-        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime).",
+        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis.",
           json!({"dossier":{"type":"string"}}), json!(["dossier"])),
         o("syncrust_creer_profil", "Crée un profil TOML.",
           json!({"profil":{"type":"string"},"gauche":{"type":"string"},"droite":{"type":"string"},
@@ -120,18 +192,61 @@ pub fn liste() -> Value {
           json!({"profil":{"type":"string"}}), json!(["profil"])),
         o("syncrust_lire_journal", "Lit un journal texte (ou liste ceux du dossier si `chemin` est un dossier).",
           json!({"chemin":{"type":"string"}}), json!(["chemin"]))
-    ])
+    ]);
+    if let Some(liste) = outils.as_array_mut() {
+        for ajout in [
+            outils_ntfs::liste(),
+            outils_verrous::liste(),
+            outils_secrets::liste(),
+            outils_zip::liste(),
+        ] {
+            liste.extend(ajout);
+        }
+    }
+    outils
 }
 
 fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
-    // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé.
+    // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé. Les
+    // liens sont listés comme éléments non parcourus (jamais suivis).
     let regles = Attributs {
         ignorer_temporaires: false,
         ..Attributs::default()
     };
-    let m = scanner(dossier, &Filtre::aucun(), &regles).map_err(|e| e.to_string())?;
+    let liens = Liens {
+        fichiers: TraitementLien::CopierLien,
+        dossiers: TraitementLien::CopierLien,
+        ..Liens::default()
+    };
+    let filtre = Filtre::aucun();
+    let m = scanner_avec(
+        dossier,
+        &OptionsScan {
+            filtre: &filtre,
+            attributs: &regles,
+            liens: &liens,
+            securite: None,
+            versionne: false,
+            confinement: None,
+            cote_destination: false,
+        },
+    )
+    .map_err(|e| e.to_string())?
+    .entrees;
     Ok(m.values()
-        .map(|e| json!({"chemin":e.chemin_relatif,"dossier":e.est_dossier,"taille":e.taille,"mtime":e.mtime}))
+        .map(|e| {
+            let lien = e.lien.as_ref().map(|l| {
+                let nature = match l.nature {
+                    NatureLien::SymboliqueFichier => "symbolique_fichier",
+                    NatureLien::SymboliqueDossier => "symbolique_dossier",
+                    NatureLien::Jonction => "jonction",
+                };
+                json!({"nature":nature,"cible":l.cible})
+            });
+            json!({"chemin":e.chemin_relatif,"dossier":e.est_dossier,"taille":e.taille,"mtime":e.mtime,
+                   "lien":lien,"attributs":e.attributs,
+                   "attributs_noms":crate::outils_ntfs::noms_attributs(e.attributs | u32::from(e.lecture_seule))})
+        })
         .collect())
 }
 
@@ -181,6 +296,9 @@ fn developper_sans_fuite(texte: &str, avec: &Contexte, sans: &Contexte) -> Resul
 fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     if !cfg.autoriser_programmes && (p.programme_avant.is_some() || p.programme_apres.is_some()) {
         return Err(REFUS_PROGRAMMES.to_string());
+    }
+    if !cfg.autoriser_vss && p.verrous.vss != ModeVss::Non {
+        return Err(REFUS_VSS.to_string());
     }
     // `%PROFILENAME%` vaut le nom : un `%` dans le nom reconstruirait des références.
     if p.nom.contains('%') {
@@ -236,12 +354,112 @@ fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     let inclusions = figer(&p.inclusions)?;
     let exclusions = figer(&p.exclusions)?;
     let exclusions_versions = figer(&p.versions.exclusions)?;
-    p.gauche = resoudre_champ(racine, "gauche", Path::new(&gauche))?;
-    p.droite = resoudre_champ(racine, "droite", Path::new(&droite))?;
+    // `compression.nom_archive` : développé puis figé comme les filtres, et
+    // réduit à un nom de fichier simple (jamais un chemin, jamais « .. »).
+    let nom_archive = developper_sans_fuite(&p.compression.nom_archive, &ctx, &ctx_sans)?;
+    if nom_archive.contains('%') {
+        return Err("compression.nom_archive contient une variable non développée (%)".to_string());
+    }
+    if nom_archive == "." || nom_archive == ".." || nom_archive.contains(['\\', '/', ':']) {
+        return Err("compression.nom_archive doit être un nom de fichier simple".to_string());
+    }
+    p.compression.nom_archive = nom_archive;
+    p.gauche = resoudre_champ_ou_reseau(racine, "gauche", &gauche, cfg)?;
+    p.droite = resoudre_champ_ou_reseau(racine, "droite", &droite, cfg)?;
+    // Sections `reseau` : seulement sur un côté dont le chemin est un partage autorisé.
+    for (champ, section, chemin) in [
+        ("gauche", &p.reseau.gauche, &p.gauche),
+        ("droite", &p.reseau.droite, &p.droite),
+    ] {
+        if section.is_some() && racine_unc(&s(chemin)).is_none() {
+            return Err(format!(
+                "reseau.{champ} refusé : « {champ} » n'est pas un partage réseau autorisé \
+                 (option --racine-reseau)"
+            ));
+        }
+    }
     p.inclusions = inclusions;
     p.exclusions = exclusions;
     p.versions.exclusions = exclusions_versions;
     Ok(())
+}
+
+/// Normalise un chemin UNC pour la comparaison : séparateurs `\`, forme
+/// `\\?\UNC\` ramenée à `\\`, minuscules, composants non vides.
+fn composants_unc(texte: &str) -> Vec<String> {
+    let t = texte.replace('/', "\\");
+    let t = match t.get(..8) {
+        Some(tete) if tete.eq_ignore_ascii_case("\\\\?\\UNC\\") => format!("\\\\{}", &t[8..]),
+        _ => t,
+    };
+    t.split('\\')
+        .filter(|c| !c.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Un chemin UNC est-il sous l'un des préfixes déclarés par `--racine-reseau` ?
+/// Contrôle purement lexical, sans casse ; `.` et `..` sont refusés.
+fn unc_autorise(valeur: &str, cfg: &Config) -> bool {
+    let comp = composants_unc(valeur);
+    if comp.iter().any(|c| c == "." || c == "..") {
+        return false;
+    }
+    cfg.racines_reseau.iter().any(|r| {
+        let prefixe = composants_unc(r);
+        !prefixe.is_empty() && comp.len() >= prefixe.len() && comp[..prefixe.len()] == prefixe[..]
+    })
+}
+
+/// Comme [`resoudre_champ`], mais accepte un chemin UNC situé sous un préfixe
+/// déclaré par `--racine-reseau`. Tout autre chemin réseau est refusé ; le
+/// message ne cite pas le chemin (il peut venir d'une variable).
+fn resoudre_champ_ou_reseau(
+    racine: &Path,
+    champ: &str,
+    valeur_developpee: &str,
+    cfg: &Config,
+) -> Result<PathBuf, String> {
+    if racine_unc(valeur_developpee).is_some() {
+        if unc_autorise(valeur_developpee, cfg) {
+            return Ok(PathBuf::from(valeur_developpee));
+        }
+        return Err(format!(
+            "« {champ} » du profil est un chemin réseau non autorisé \
+             (option --racine-reseau)"
+        ));
+    }
+    resoudre_champ(racine, champ, Path::new(valeur_developpee))
+}
+
+/// Comme [`resoudre`], mais accepte un chemin UNC sous un préfixe déclaré par
+/// `--racine-reseau` (paramètres `gauche` et `droite` de `syncrust_creer_profil`).
+fn resoudre_ou_reseau(racine: &Path, p: &str, cfg: &Config) -> Result<PathBuf, String> {
+    if racine_unc(p).is_some() {
+        return if unc_autorise(p, cfg) {
+            Ok(PathBuf::from(p))
+        } else {
+            Err("chemin réseau non autorisé (option --racine-reseau)".to_string())
+        };
+    }
+    resoudre(racine, p)
+}
+
+/// Options de lancement du serveur : jamais interactif, tout lien reste dans la
+/// racine, coffre confiné (lot C), VSS et réseau selon `cfg`.
+fn options_lancement(
+    racine: &Path,
+    cfg: &Config,
+    verbeux: bool,
+) -> Result<OptionsLancement, String> {
+    Ok(OptionsLancement {
+        verbeux,
+        interactif: false,
+        coffre: Some(outils_secrets::coffre_mcp(racine)?),
+        confinement: Some(racine.to_path_buf()),
+        racines_reseau: cfg.racines_reseau.clone(),
+        autoriser_vss: cfg.autoriser_vss,
+    })
 }
 
 fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
@@ -251,9 +469,98 @@ fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), 
     Ok((p, chemin))
 }
 
+/// Formes sous lesquelles la racine peut apparaître dans un message du cœur :
+/// chemin canonique, forme sans préfixe `\\?\` (ou `\\?\UNC\`), et les
+/// mêmes avec des `/`. Les plus longues d'abord.
+fn formes_racine(racine: &Path) -> Vec<String> {
+    let brut = s(racine);
+    let mut formes = vec![brut.clone()];
+    if let Some(reste) = brut.strip_prefix("\\\\?\\UNC\\") {
+        formes.push(format!("\\\\{reste}"));
+    } else if let Some(reste) = brut.strip_prefix("\\\\?\\") {
+        formes.push(reste.to_string());
+    }
+    let avec_slash: Vec<String> = formes.iter().map(|f| f.replace('\\', "/")).collect();
+    formes.extend(avec_slash);
+    formes.retain(|f| f.len() > 1);
+    formes.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    formes.dedup();
+    formes
+}
+
+/// Remplace dans `texte` chaque chemin sous la racine par son chemin relatif
+/// (séparateur `/`, `.` pour la racine). La partie qui suit la racine est
+/// convertie jusqu'au prochain délimiteur (espace, guillemet, ponctuation).
+/// Sert aux messages du cœur (rapport, journal, erreurs) qui citent des
+/// chemins absolus ; les fichiers sur disque ne sont pas modifiés.
+pub fn assainir_texte(formes: &[String], texte: &str) -> String {
+    let minuscule = texte.to_ascii_lowercase();
+    let mut sortie = String::with_capacity(texte.len());
+    let minuscules: Vec<String> = formes.iter().map(|f| f.to_ascii_lowercase()).collect();
+    let mut i = 0;
+    'boucle: while i < texte.len() {
+        for fm in &minuscules {
+            if minuscule[i..].starts_with(fm.as_str()) {
+                let fin = i + fm.len();
+                let suite = &texte[fin..];
+                let delim = |c: char| c.is_whitespace() || "\"'«»<>|*?,;()[]{}".contains(c);
+                // La racine doit finir ici ou être suivie d'un séparateur ou
+                // d'un délimiteur (sinon c'est le préfixe d'un autre nom).
+                let sep = suite.starts_with(['\\', '/']);
+                if !(suite.is_empty()
+                    || sep
+                    || suite.starts_with(delim)
+                    || suite.starts_with(['.', ':']))
+                {
+                    continue;
+                }
+                let longueur = if sep {
+                    suite[1..].find(delim).map_or(suite.len(), |n| n + 1)
+                } else {
+                    0
+                };
+                let reste = suite[..longueur].replace('\\', "/");
+                let reste = reste.trim_start_matches('/');
+                sortie.push_str(if reste.is_empty() { "." } else { reste });
+                i = fin + longueur;
+                continue 'boucle;
+            }
+        }
+        let c = texte[i..].chars().next().unwrap_or(' ');
+        sortie.push(c);
+        i += c.len_utf8();
+    }
+    sortie
+}
+
+/// Applique [`assainir_texte`] à toutes les chaînes d'une valeur JSON.
+fn assainir_valeur(formes: &[String], v: &mut Value) {
+    match v {
+        Value::String(t) => *t = assainir_texte(formes, t),
+        Value::Array(a) => a.iter_mut().for_each(|x| assainir_valeur(formes, x)),
+        Value::Object(o) => o.values_mut().for_each(|x| assainir_valeur(formes, x)),
+        _ => {}
+    }
+}
+
+/// Point d'entrée des outils : la réponse (succès ou erreur) ne contient
+/// jamais le chemin absolu de la racine de test.
 pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
+    let formes = formes_racine(racine);
+    match appeler_brut(nom, a, racine, cfg) {
+        Ok(mut v) => {
+            assainir_valeur(&formes, &mut v);
+            Ok(v)
+        }
+        Err(e) => Err(assainir_texte(&formes, &e)),
+    }
+}
+
+fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     match nom {
-        "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":s(racine)})),
+        // `racine` : indicateur neutre `.` (le chemin réel révélerait le nom de
+        // l'utilisateur) ; tous les chemins des réponses sont relatifs à elle.
+        "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":"."})),
         "syncrust_ecrire_fichier" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
             if let Some(d) = c.parent() {
@@ -272,20 +579,22 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
                     .and_then(|f| f.set_modified(moment))
                     .map_err(|e| e.to_string())?;
             }
-            Ok(json!({"ecrit":s(&c)}))
+            Ok(json!({"ecrit":relatif(racine, &c)}))
         }
         "syncrust_supprimer" => {
-            let c = resoudre(racine, texte(a, "chemin")?)?;
-            if c == racine {
-                return Err("Refus de supprimer la racine de test".into());
-            }
-            if c.is_dir() {
+            // Le dernier composant n'est pas suivi : un lien est supprimé seul,
+            // jamais sa cible (et jamais `remove_dir_all` à travers un lien).
+            let c = resoudre_sans_suivre(racine, texte(a, "chemin")?)?;
+            let meta = std::fs::symlink_metadata(&c).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                syncrust_core::liens::supprimer_lien(&c)
+            } else if meta.is_dir() {
                 std::fs::remove_dir_all(&c)
             } else {
                 std::fs::remove_file(&c)
             }
             .map_err(|e| e.to_string())?;
-            Ok(json!({"supprime":s(&c)}))
+            Ok(json!({"supprime":relatif(racine, &c)}))
         }
         "syncrust_lister" => {
             let d = resoudre(racine, texte(a, "dossier")?)?;
@@ -293,8 +602,8 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
         }
         "syncrust_creer_profil" => {
             let c = resoudre(racine, texte(a, "profil")?)?;
-            let g = resoudre(racine, texte(a, "gauche")?)?;
-            let d = resoudre(racine, texte(a, "droite")?)?;
+            let g = resoudre_ou_reseau(racine, texte(a, "gauche")?, cfg)?;
+            let d = resoudre_ou_reseau(racine, texte(a, "droite")?, cfg)?;
             let nom = c.file_stem().and_then(|x| x.to_str()).unwrap_or("profil");
             let mut p = Profil::nouveau(nom, g, d, mode_depuis(texte(a, "mode")?)?);
             if let Some(x) = a.get("exclusions").and_then(Value::as_array) {
@@ -312,7 +621,15 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
             if let Some(x) = a.get("tolerance_heure").and_then(Value::as_bool) {
                 p.tolerance_heure = x;
             }
+            let mut avertissements: Vec<String> = Vec::new();
             if let Some(opts) = a.get("options").filter(|o| o.is_object()) {
+                // Une clé mal nommée dans `options` serait perdue sans bruit :
+                // elle est renvoyée tout de suite.
+                avertissements.extend(
+                    syncrust_core::champs_inconnus(opts)
+                        .iter()
+                        .map(|c| syncrust_core::message_champ_inconnu(c)),
+                );
                 let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
                 fusionner(&mut v, opts);
                 let chemin_fichier = p.chemin_fichier.take();
@@ -322,20 +639,21 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
             // Les options ne doivent ni lancer de programmes ni sortir de la racine
             // (`gauche`, `droite` et `dossier_etat` peuvent y être redéfinis).
             // Seule la vérification compte ici : le profil garde ses variables.
-            confiner(racine, &mut p.clone(), cfg)?;
+            let mut verifie = p.clone();
+            confiner(racine, &mut verifie, cfg)?;
+            verifie.verifier_coherence().map_err(|e| e.to_string())?;
             if let Some(dir) = c.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             p.sauver(&c).map_err(|e| e.to_string())?;
-            Ok(json!({"profil":s(&c)}))
+            Ok(json!({"profil":relatif(racine, &c),"avertissements":avertissements}))
         }
         "syncrust_plan" => {
             let (p, _) = charger(racine, a, cfg)?;
-            let p = developper_profil_verifie(&p, &Contexte::depuis_profil(&p))
-                .map_err(|e| e.to_string())?;
-            let (g, d) = scanner_profil(&p).map_err(|e| e.to_string())?;
-            let base = Etat::charger(&p).map_err(|e| e.to_string())?;
-            let plan = planifier(&p, &g, &d, base.as_ref());
+            let options = options_lancement(racine, cfg, false)?;
+            let (plan, avert_scan) = calculer_plan(&p, &options).map_err(|e| e.to_string())?;
+            // Chemins déjà figés par `confiner` : l'état se lit tel quel.
+            let base_presente = Etat::charger(&p).map_err(|e| e.to_string())?.is_some();
             let actions: Vec<Value> = plan
                 .actions
                 .iter()
@@ -351,10 +669,25 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
                     Action::CreerDossierGauche(c) => json!({"action":"creer_dossier_g","chemin":c}),
                     Action::CreerDossierDroite(c) => json!({"action":"creer_dossier_d","chemin":c}),
                     Action::Conflit(c, r) => json!({"action":"conflit","chemin":c,"raison":r}),
+                    Action::CopierLienGaucheVersDroite(c) => {
+                        json!({"action":"copier_lien_g_vers_d","chemin":c})
+                    }
+                    Action::CopierLienDroiteVersGauche(c) => {
+                        json!({"action":"copier_lien_d_vers_g","chemin":c})
+                    }
+                    Action::CopierSecuriteGaucheVersDroite(c) => {
+                        json!({"action":"copier_securite_g_vers_d","chemin":c})
+                    }
+                    Action::CopierSecuriteDroiteVersGauche(c) => {
+                        json!({"action":"copier_securite_d_vers_g","chemin":c})
+                    }
                 })
                 .collect();
+            let avertissements: Vec<&String> =
+                avert_scan.iter().chain(&plan.avertissements).collect();
             Ok(
-                json!({"mode":p.mode.nom(),"base_presente":base.is_some(),"actions":actions,"avertissements":plan.avertissements}),
+                json!({"mode":p.mode.nom(),"base_presente":base_presente,"actions":actions,"avertissements":avertissements,
+                       "liens_physiques":plan.groupes_liens_physiques}),
             )
         }
         "syncrust_executer" => {
@@ -363,7 +696,8 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
             let verbeux = a.get("verbeux").and_then(Value::as_bool).unwrap_or(false);
             let dossier = chemin.parent().unwrap_or(racine).join("journaux");
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
-            let r = lancer_avec(&p, sim, &dossier, verbeux).map_err(|e| e.to_string())?;
+            let options = options_lancement(racine, cfg, verbeux)?;
+            let r = lancer_avec_options(&p, sim, &dossier, &options).map_err(|e| e.to_string())?;
             let journal = r
                 .journal
                 .as_ref()
@@ -446,7 +780,11 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Valu
                 ))
             }
         }
-        autre => Err(format!("outil inconnu : {autre}")),
+        autre => outils_ntfs::appeler(autre, a, racine, cfg)
+            .or_else(|| outils_verrous::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_secrets::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_zip::appeler(autre, a, racine, cfg))
+            .unwrap_or_else(|| Err(format!("outil inconnu : {autre}"))),
     }
 }
 
@@ -459,5 +797,60 @@ fn fusionner(base: &mut Value, ajout: &Value) {
             }
         }
         (b, a) => *b = a.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests_relatif {
+    use super::relatif;
+    use std::path::Path;
+
+    #[test]
+    fn chemin_relatif_a_la_racine() {
+        let r = Path::new("/home/x/racine");
+        assert_eq!(relatif(r, &r.join("d").join("f.txt")), "d/f.txt");
+        assert_eq!(relatif(r, r), ".");
+        // Hors racine (ne doit pas arriver) : seul le dernier composant sort.
+        assert_eq!(relatif(r, Path::new("/ailleurs/secret/f.txt")), "f.txt");
+    }
+}
+
+#[cfg(test)]
+mod tests_assainir {
+    use super::{assainir_texte, formes_racine};
+    use std::path::Path;
+
+    #[test]
+    fn remplace_la_racine_par_un_chemin_relatif() {
+        let f = formes_racine(Path::new("/home/x/racine"));
+        assert_eq!(
+            assainir_texte(&f, "Erreur : /home/x/racine/d/f.txt introuvable"),
+            "Erreur : d/f.txt introuvable"
+        );
+        assert_eq!(assainir_texte(&f, "dans « /home/x/racine »"), "dans « . »");
+        assert_eq!(assainir_texte(&f, "/home/x/racine"), ".");
+        // Autre dossier au même préfixe : intact.
+        assert_eq!(assainir_texte(&f, "/home/x/racine2/f"), "/home/x/racine2/f");
+        assert_eq!(assainir_texte(&f, "rien à changer"), "rien à changer");
+    }
+
+    #[test]
+    fn formes_windows_avec_prefixe_verbatim_et_casse() {
+        let f = formes_racine(Path::new("\\\\?\\C:\\Users\\Yoyo\\racine"));
+        assert_eq!(
+            assainir_texte(
+                &f,
+                "ouverture de C:\\users\\yoyo\\Racine\\g\\a b.txt: refus"
+            ),
+            "ouverture de g/a b.txt: refus"
+        );
+        assert_eq!(
+            assainir_texte(&f, "\\\\?\\C:\\Users\\Yoyo\\racine\\g\\a.txt"),
+            "g/a.txt"
+        );
+        assert_eq!(
+            assainir_texte(&f, "C:/Users/Yoyo/racine/g/a.txt"),
+            "g/a.txt"
+        );
     }
 }

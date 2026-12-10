@@ -3,6 +3,7 @@
 
 use crate::erreur::{Erreur, Result};
 use crate::profil::{Profil, Programme};
+use crate::volumes::{self, InfoVolume};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use std::collections::BTreeMap;
 use std::fs;
@@ -160,6 +161,15 @@ fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut Budget) -
         depenser(budget, v.chars().count());
         Some(v)
     };
+    // Variables de volume : traitées comme l'environnement (jamais développées
+    // quand `sans_environnement`, d'où le refus générique des outils MCP).
+    if volumes::est_variable_a_valeur(nom) || nom.eq_ignore_ascii_case("IGNORE_ERR") {
+        if ctx.sans_environnement {
+            return None;
+        }
+        let v = resoudre_volume(nom, budget)?;
+        return feuille(v, budget);
+    }
     if !ctx.sans_environnement {
         if let Some(v) = environnement(nom) {
             return feuille(v, budget);
@@ -183,6 +193,79 @@ fn resoudre(nom: &str, ctx: &Contexte, profondeur: usize, budget: &mut Budget) -
     feuille(v, budget)
 }
 
+/// Résout une variable de volume (`LABEL=x`, `SERIAL=x`, `IGNORE_ERR`…). Sur
+/// erreur, la variable reste telle quelle et l'erreur est notée dans le budget
+/// (elle devient une [`Erreur::Volume`] dans les fonctions `*_verifie`).
+fn resoudre_volume(nom: &str, budget: &mut Budget) -> Option<String> {
+    // Une seule valeur de recherche par chaîne (réutilisable plusieurs fois).
+    if let Some(valeur) = volumes::valeur_de_recherche(nom) {
+        match &budget.valeur_recherche {
+            Some(deja) if !deja.eq_ignore_ascii_case(valeur) => {
+                let message = format!(
+                    "une chaîne ne peut contenir qu'une seule valeur de recherche de volume \
+                     (« {deja} » et « {valeur} » trouvées)"
+                );
+                budget.echec_volume(message);
+                return None;
+            }
+            Some(_) => {}
+            None => budget.valeur_recherche = Some(valeur.to_string()),
+        }
+    }
+    let ignorer = budget.ignorer_err;
+    let resultat = volumes::resoudre(nom, budget.liste_volumes(), ignorer)?;
+    match resultat {
+        Ok(v) => Some(v),
+        Err(e) => {
+            budget.echec_volume(e);
+            None
+        }
+    }
+}
+
+/// Seconde passe : `%DISKLABEL%` et `%DISKSERIAL%` désignent le volume du
+/// lecteur placé en tête de la chaîne déjà développée.
+fn passe_disque(texte: String, budget: &mut Budget) -> String {
+    let mut sortie = texte.clone();
+    for jeton in ["DISKLABEL", "DISKSERIAL"] {
+        let motif = format!("%{jeton}%");
+        // Minuscules ASCII : les positions en octets sont celles du texte d'origine.
+        if !sortie
+            .to_ascii_lowercase()
+            .contains(&motif.to_ascii_lowercase())
+        {
+            continue;
+        }
+        let resultat = volumes::resoudre_disque(jeton, &texte, budget.liste_volumes());
+        let valeur = match resultat {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => {
+                budget.echec_volume(e);
+                continue;
+            }
+            None => continue,
+        };
+        let mut remplace = String::with_capacity(sortie.len());
+        let mut reste = sortie.as_str();
+        loop {
+            let bas = reste.to_ascii_lowercase();
+            match bas.find(&motif.to_ascii_lowercase()) {
+                Some(i) => {
+                    remplace.push_str(&reste[..i]);
+                    remplace.push_str(&valeur);
+                    reste = &reste[i + motif.len()..];
+                }
+                None => {
+                    remplace.push_str(reste);
+                    break;
+                }
+            }
+        }
+        sortie = remplace;
+    }
+    sortie
+}
+
 /// Retire `n` caractères du budget de développement.
 fn depenser(budget: &mut Budget, n: usize) {
     budget.reste = budget.reste.saturating_sub(n);
@@ -191,9 +274,41 @@ fn depenser(budget: &mut Budget, n: usize) {
 /// Budget de développement et indicateur de troncature : dès qu'une limite
 /// (profondeur ou taille) est atteinte, le texte concerné est supprimé (jamais
 /// laissé avec une référence `%X%` encore développable) et `tronque` est levé.
+///
+/// Porte aussi l'état des variables de volume d'UNE chaîne : liste des volumes
+/// (énumérée une seule fois, à la première variable de volume rencontrée, sauf si
+/// elle est fournie), valeur de recherche unique, tolérance `%IGNORE_ERR%` et
+/// première erreur de volume.
 struct Budget {
     reste: usize,
     tronque: bool,
+    volumes: Option<Vec<InfoVolume>>,
+    valeur_recherche: Option<String>,
+    ignorer_err: bool,
+    erreur_volume: Option<String>,
+}
+
+impl Budget {
+    fn nouveau(texte: &str, fournis: Option<&[InfoVolume]>) -> Budget {
+        Budget {
+            reste: TAILLE_MAX_DEVELOPPEE,
+            tronque: false,
+            volumes: fournis.map(<[InfoVolume]>::to_vec),
+            valeur_recherche: None,
+            ignorer_err: volumes::contient_ignore_err(texte),
+            erreur_volume: None,
+        }
+    }
+
+    /// Liste des volumes : fournie, sinon énumérée (une fois).
+    fn liste_volumes(&mut self) -> &[InfoVolume] {
+        self.volumes.get_or_insert_with(volumes::enumerer)
+    }
+
+    /// Mémorise la première erreur de volume (les suivantes sont moins utiles).
+    fn echec_volume(&mut self, message: String) {
+        self.erreur_volume.get_or_insert(message);
+    }
 }
 
 /// Vrai si le texte contient au moins deux `%` (donc une référence possible).
@@ -220,14 +335,25 @@ fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize, budget: &mut B
             return sortie;
         };
         let nom = &apres[..fin];
-        let valide = !nom.is_empty() && !nom.chars().any(char::is_whitespace);
+        // Les espaces ne sont permis qu'après un préfixe de volume
+        // (`%LABEL=Mon disque%`) : `50% de 100%` reste inchangé.
+        let valide = !nom.is_empty()
+            && (!nom.chars().any(char::is_whitespace) || volumes::est_variable_a_valeur(nom));
         match valide
             .then(|| resoudre(nom, ctx, profondeur, budget))
             .flatten()
         {
             Some(v) => {
+                let mut suite = &apres[fin + 1..];
+                // `%LABEL=x%\Dossier` : la valeur finit déjà par un séparateur.
+                if v.ends_with('\\')
+                    && volumes::est_variable_a_valeur(nom)
+                    && suite.starts_with(['\\', '/'])
+                {
+                    suite = &suite[1..];
+                }
                 sortie.push_str(&v);
-                reste = &apres[fin + 1..];
+                reste = suite;
             }
             None => {
                 // `%%` ou variable inconnue : laissé tel quel ; le second `%`
@@ -241,13 +367,24 @@ fn developper_rec(texte: &str, ctx: &Contexte, profondeur: usize, budget: &mut B
     sortie
 }
 
-fn developper_signale(texte: &str, ctx: &Contexte) -> (String, bool) {
-    let mut budget = Budget {
-        reste: TAILLE_MAX_DEVELOPPEE,
-        tronque: false,
-    };
-    let t = developper_rec(texte, ctx, 0, &mut budget);
-    (t, budget.tronque)
+/// Résultat d'un développement : texte, troncature, première erreur de volume.
+struct Developpe {
+    texte: String,
+    tronque: bool,
+    erreur_volume: Option<String>,
+}
+
+fn developper_signale(texte: &str, ctx: &Contexte, fournis: Option<&[InfoVolume]>) -> Developpe {
+    let mut budget = Budget::nouveau(texte, fournis);
+    let mut t = developper_rec(texte, ctx, 0, &mut budget);
+    if !ctx.sans_environnement && !budget.tronque && t.contains('%') {
+        t = passe_disque(t, &mut budget);
+    }
+    Developpe {
+        texte: t,
+        tronque: budget.tronque,
+        erreur_volume: budget.erreur_volume,
+    }
 }
 
 /// Développe les `%NOM%` de `texte`. Une variable inconnue et `%%` sont laissés tels quels.
@@ -255,60 +392,116 @@ fn developper_signale(texte: &str, ctx: &Contexte) -> (String, bool) {
 /// au-delà, le texte concerné est supprimé, jamais laissé développable.
 /// Utiliser [`developper_verifie`] quand la troncature doit être une erreur.
 pub fn developper(texte: &str, ctx: &Contexte) -> String {
-    developper_signale(texte, ctx).0
+    developper_signale(texte, ctx, None).texte
 }
 
 /// Message d'erreur commun aux développements refusés par les bornes.
 const MSG_TROP_PROFOND: &str = "développement des variables trop profond ou trop long";
 
 /// Comme [`developper`], mais échoue si une limite de profondeur ou de taille
-/// a été atteinte.
+/// a été atteinte, ou si une variable de volume (`%LABEL=…%`, `%SERIAL=…%`,
+/// `%DISKLABEL%`…) ne peut pas être résolue (volume introuvable, plusieurs
+/// volumes correspondants sans `%IGNORE_ERR%`, plusieurs valeurs de recherche
+/// dans la chaîne) : [`Erreur::Volume`].
 pub fn developper_verifie(texte: &str, ctx: &Contexte) -> Result<String> {
-    match developper_signale(texte, ctx) {
-        (t, false) => Ok(t),
-        (_, true) => Err(Erreur::Profil(format!("{MSG_TROP_PROFOND} : {texte}"))),
+    developper_verifie_interne(texte, ctx, None)
+}
+
+/// Comme [`developper_verifie`], avec une liste de volumes imposée au lieu de
+/// l'énumération du système (tests, outils).
+pub fn developper_verifie_avec_volumes(
+    texte: &str,
+    ctx: &Contexte,
+    volumes: &[InfoVolume],
+) -> Result<String> {
+    developper_verifie_interne(texte, ctx, Some(volumes))
+}
+
+fn developper_verifie_interne(
+    texte: &str,
+    ctx: &Contexte,
+    fournis: Option<&[InfoVolume]>,
+) -> Result<String> {
+    let d = developper_signale(texte, ctx, fournis);
+    if d.tronque {
+        return Err(Erreur::Profil(format!("{MSG_TROP_PROFOND} : {texte}")));
+    }
+    match d.erreur_volume {
+        Some(e) => Err(Erreur::Volume(e)),
+        None => Ok(d.texte),
     }
 }
 
-fn developper_chemin(chemin: &Path, ctx: &Contexte) -> Result<PathBuf> {
-    developper_verifie(&chemin.to_string_lossy(), ctx).map(PathBuf::from)
+fn developper_chemin(chemin: &Path, ctx: &Contexte, v: Option<&[InfoVolume]>) -> Result<PathBuf> {
+    developper_verifie_interne(&chemin.to_string_lossy(), ctx, v).map(PathBuf::from)
 }
 
-fn developper_liste(liste: &[String], ctx: &Contexte) -> Result<Vec<String>> {
-    liste.iter().map(|t| developper_verifie(t, ctx)).collect()
+fn developper_liste(
+    liste: &[String],
+    ctx: &Contexte,
+    v: Option<&[InfoVolume]>,
+) -> Result<Vec<String>> {
+    liste
+        .iter()
+        .map(|t| developper_verifie_interne(t, ctx, v))
+        .collect()
 }
 
-fn developper_programme(p: &Programme, ctx: &Contexte) -> Result<Programme> {
+fn developper_programme(
+    p: &Programme,
+    ctx: &Contexte,
+    v: Option<&[InfoVolume]>,
+) -> Result<Programme> {
     Ok(Programme {
-        commande: developper_verifie(&p.commande, ctx)?,
-        arguments: developper_liste(&p.arguments, ctx)?,
+        commande: developper_verifie_interne(&p.commande, ctx, v)?,
+        arguments: developper_liste(&p.arguments, ctx, v)?,
         ..p.clone()
     })
 }
 
 /// Copie du profil avec les variables développées dans `gauche`, `droite`,
-/// `dossier_etat`, les filtres (inclusions, exclusions, exclusions de versions)
-/// et les programmes. Échoue si une limite de développement est atteinte : le
+/// `dossier_etat`, `compression.nom_archive`, les filtres (inclusions,
+/// exclusions, exclusions de versions) et les programmes. Échoue si une limite de développement est atteinte : le
 /// moteur et le serveur MCP n'utilisent que cette version.
 pub fn developper_profil_verifie(profil: &Profil, ctx: &Contexte) -> Result<Profil> {
+    developper_profil_interne(profil, ctx, None)
+}
+
+/// Comme [`developper_profil_verifie`], avec une liste de volumes imposée au
+/// lieu de l'énumération du système (tests, outils).
+pub fn developper_profil_verifie_avec_volumes(
+    profil: &Profil,
+    ctx: &Contexte,
+    volumes: &[InfoVolume],
+) -> Result<Profil> {
+    developper_profil_interne(profil, ctx, Some(volumes))
+}
+
+fn developper_profil_interne(
+    profil: &Profil,
+    ctx: &Contexte,
+    v: Option<&[InfoVolume]>,
+) -> Result<Profil> {
     let mut p = profil.clone();
-    p.gauche = developper_chemin(&profil.gauche, ctx)?;
-    p.droite = developper_chemin(&profil.droite, ctx)?;
+    p.gauche = developper_chemin(&profil.gauche, ctx, v)?;
+    p.droite = developper_chemin(&profil.droite, ctx, v)?;
     if let Some(d) = &profil.dossier_etat {
-        p.dossier_etat = Some(developper_chemin(d, ctx)?);
+        p.dossier_etat = Some(developper_chemin(d, ctx, v)?);
     }
-    p.inclusions = developper_liste(&profil.inclusions, ctx)?;
-    p.exclusions = developper_liste(&profil.exclusions, ctx)?;
-    p.versions.exclusions = developper_liste(&profil.versions.exclusions, ctx)?;
+    p.inclusions = developper_liste(&profil.inclusions, ctx, v)?;
+    p.exclusions = developper_liste(&profil.exclusions, ctx, v)?;
+    p.versions.exclusions = developper_liste(&profil.versions.exclusions, ctx, v)?;
+    p.compression.nom_archive =
+        developper_verifie_interne(&profil.compression.nom_archive, ctx, v)?;
     p.programme_avant = profil
         .programme_avant
         .as_ref()
-        .map(|x| developper_programme(x, ctx))
+        .map(|x| developper_programme(x, ctx, v))
         .transpose()?;
     p.programme_apres = profil
         .programme_apres
         .as_ref()
-        .map(|x| developper_programme(x, ctx))
+        .map(|x| developper_programme(x, ctx, v))
         .transpose()?;
     Ok(p)
 }
@@ -326,6 +519,7 @@ pub fn developper_profil(profil: &Profil, ctx: &Contexte) -> Profil {
     p.inclusions = liste(&profil.inclusions);
     p.exclusions = liste(&profil.exclusions);
     p.versions.exclusions = liste(&profil.versions.exclusions);
+    p.compression.nom_archive = developper(&profil.compression.nom_archive, ctx);
     let prog = |x: &Programme| Programme {
         commande: developper(&x.commande, ctx),
         arguments: liste(&x.arguments),

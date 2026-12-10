@@ -3,13 +3,26 @@
 //! Sert à tester et déboguer les versions : toutes les opérations de fichiers
 //! sont confinées à un dossier racine de test (`--racine <dossier>`).
 //!
-//! Usage : `syncrust-mcp --racine C:\chemin\vers\_tests [--autoriser-programmes]`
+//! Usage : `syncrust-mcp --racine C:\chemin\vers\_tests [--autoriser-programmes]
+//! [--autoriser-vss] [--racine-reseau \\hote\partage]...`
 //!
 //! `--autoriser-programmes` : accepte les profils qui lancent des programmes
 //! (`programme_avant`, `programme_apres`). Refusé par défaut ; à n'activer
 //! qu'en connaissance de cause, car un profil peut alors exécuter des commandes.
+//!
+//! `--autoriser-vss` : accepte les profils qui demandent des instantanés VSS
+//! (`verrous.vss` autre que `non`). Refusé par défaut ; le serveur doit en plus
+//! être lancé en administrateur.
+//!
+//! `--racine-reseau \\hote\partage` (répétable) : autorise les chemins réseau
+//! (UNC) sous ce préfixe pour `gauche`, `droite` et les sections `reseau`. Tout
+//! chemin réseau est refusé par défaut.
 
 mod outils;
+mod outils_ntfs;
+mod outils_secrets;
+mod outils_verrous;
+mod outils_zip;
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -23,6 +36,18 @@ fn main() {
         match a.as_str() {
             "--racine" => racine = args.next().map(PathBuf::from),
             "--autoriser-programmes" => config.autoriser_programmes = true,
+            "--autoriser-vss" => config.autoriser_vss = true,
+            "--racine-reseau" => match args.next() {
+                Some(r) if syncrust_core::reseau::racine_unc(&r).is_some() => {
+                    config.racines_reseau.push(r)
+                }
+                _ => {
+                    eprintln!(
+                        "Erreur : --racine-reseau attend un partage de la forme \\\\hote\\partage."
+                    );
+                    std::process::exit(2);
+                }
+            },
             "--version" => {
                 println!("syncrust-mcp {}", env!("CARGO_PKG_VERSION"));
                 return;

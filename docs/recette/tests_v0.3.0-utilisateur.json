@@ -1,0 +1,173 @@
+{
+ "intro": "Recette v0.3.0 — <b>ce qu'il reste à tester</b> (09/12/2026), après les deux passes MCP (rapports RAPPORT_v0.3.0_MCP.md et RAPPORT_v0.3.0_MCP_utilisateur.md). Chaque test est autonome et travaille dans <code>r03z\\rNN</code> (racine de test) ou <code>%TEMP%\\recette03</code> (ligne de commande). <b>Qui fait quoi</b> : « VOUS » = commandes PowerShell à copier <b>une étape ▶ à la fois</b> (ne collez pas tout le bloc d'un coup quand il contient plusieurs ▶) ; « Claude » = étapes MCP : dites simplement à Claude la phrase indiquée (ex. « R-05 prêt »), il exécute et vous donne le résultat. <b>Ordre conseillé</b> : sections 1 à 5 avec le serveur actuel (élevé), puis section 6 (Claude relancé sans droits administrateur), section 7 (ligne de commande, à tout moment), enfin la section 8. Prérequis : partage <code>\\\\127.0.0.1\\sr_test</code> et compte <code>sr_test</code> déjà créés (R-20 OK) ; configuration MCP avec <code>--racine &lt;dossier de test&gt; --autoriser-programmes --autoriser-vss --racine-reseau \\\\127.0.0.1\\sr_test</code>. &lt;MDP&gt; = mot de passe du compte sr_test affiché lors de sa création.",
+ "tests": [
+  {
+   "id": "R-00",
+   "s": "1. Préparation",
+   "t": "Préparer la session PowerShell (à refaire à chaque nouvelle fenêtre)",
+   "steps": "# Fenêtre PowerShell NORMALE (non administrateur), sauf mention contraire dans un test.\n# 1. Mettez syncrust.exe ET syncrust-mcp.exe de la DERNIÈRE CI de la PR n°3 dans le dossier du programme.\n$EXE = \"<dossier du programme>\"          # dossier qui contient syncrust.exe et syncrust-mcp.exe\n$D   = \"<dossier de test>\"               # racine du serveur MCP (option --racine)\n$Z   = \"$D\\r03z\"                          # dossier de cette recette\n$PART = \"C:\\sr_test_partage\"             # dossier local du partage \\\\127.0.0.1\\sr_test\nNew-Item -ItemType Directory $Z -Force | Out-Null\ncd $EXE\n$T = \"$env:TEMP\\recette03\"; New-Item -ItemType Directory $T -Force | Out-Null\nfunction F($chemin, $contenu) { $p = Join-Path $T $chemin; New-Item -ItemType Directory (Split-Path $p) -Force | Out-Null; [IO.File]::WriteAllText($p, $contenu) }\nfunction Profil($nom, $mode, $extra = \"\", $droite = \"$T\\$nom\\d\") { New-Item -ItemType Directory \"$T\\$nom\\g\", \"$T\\$nom\\d\" -Force | Out-Null; $txt = \"nom = `\"$nom`\"`ngauche = '$T\\$nom\\g'`ndroite = '$droite'`nmode = `\"$mode`\"`n$extra`n\"; [IO.File]::WriteAllText(\"$T\\$nom.toml\", $txt, (New-Object Text.UTF8Encoding $false)) }\nfunction Run($nom) { & \"$EXE\\syncrust.exe\" run \"$T\\$nom.toml\"; \"code=$LASTEXITCODE\" }\nfunction Plan($nom) { & \"$EXE\\syncrust.exe\" plan \"$T\\$nom.toml\" }\n.\\syncrust.exe --version\n.\\syncrust-mcp.exe --version\n# 2. Redémarrez l'application Claude (pour charger le nouveau syncrust-mcp.exe), puis dites à Claude : « R-00 fait ».",
+   "att": "« syncrust 0.3.0 » et « syncrust-mcp 0.3.0 » s'affichent, sans erreur rouge. Claude confirme par syncrust_version : version 0.3.0, racine « . »."
+  },
+  {
+   "id": "R-45",
+   "s": "2. Vérifications par Claude seul",
+   "t": "Champ de profil inconnu signalé (correctif du 08/12) — CLAUDE (MCP)",
+   "steps": "# Rien à faire de votre côté : dites à Claude « fais R-45 ».\n# Claude :\n#   syncrust_creer_profil {\"profil\":\"r03z/r45/p.toml\",\"gauche\":\"r03z/r45/g\",\"droite\":\"r03z/r45/d\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"traitement\":\"suivre\"}}}\n#   syncrust_ecrire_fichier {\"chemin\":\"r03z/r45/g/a.txt\",\"contenu\":\"a\"}\n#   syncrust_plan {\"profil\":\"r03z/r45/p.toml\"}\n#   syncrust_executer {\"profil\":\"r03z/r45/p.toml\",\"simulation\":false}",
+   "att": "syncrust_creer_profil et syncrust_plan renvoient l'avertissement « profil : champ inconnu ignoré : liens.traitement ». L'exécution copie a.txt, code_retour = 0, et le journal contient le même avertissement."
+  },
+  {
+   "id": "R-46",
+   "s": "2. Vérifications par Claude seul",
+   "t": "Plan avec dossier source absent : refus comme l'exécution — CLAUDE (MCP)",
+   "steps": "# Rien à faire de votre côté : dites à Claude « fais R-46 ».\n# Claude :\n#   syncrust_creer_profil {\"profil\":\"r03z/r46/p.toml\",\"gauche\":\"r03z/r46/absent\",\"droite\":\"r03z/r46/d\",\"mode\":\"sauvegarde\"}\n#   syncrust_plan {\"profil\":\"r03z/r46/p.toml\"}\n#   syncrust_executer {\"profil\":\"r03z/r46/p.toml\",\"simulation\":false}",
+   "att": "Le plan ET l'exécution échouent avec « le dossier de gauche n'existe pas : r03z/r46/absent » (chemin relatif, sans chemin complet). Aucun dossier d n'est créé."
+  },
+  {
+   "id": "R-09",
+   "s": "3. Confirmer par PowerShell",
+   "t": "Droits NTFS posés par MCP vus par icacls — Claude puis VOUS",
+   "steps": "# ▶ 1. Dites à Claude « R-09 étape 1 ». Claude :\n#   syncrust_ecrire_fichier {\"chemin\":\"r03z/r09/f.txt\",\"contenu\":\"x\"}\n#   syncrust_definir_securite {\"chemin\":\"r03z/r09/f.txt\",\"proteger\":true,\"aces\":[{\"sid\":\"*S-1-5-32-545\",\"droits\":\"lecture\"}]}\n# ▶ 2. VOUS :\nicacls \"$Z\\r09\\f.txt\"\n# ▶ 3. Collez le résultat à Claude, qui supprime ensuite r03z/r09.",
+   "att": "icacls affiche exactement deux lignes de droits, sans « (I) » (héritage coupé) : BUILTIN\\Utilisateurs:(R) et votre compte:(F). Le fichier reste supprimable par Claude."
+  },
+  {
+   "id": "R-12",
+   "s": "3. Confirmer par PowerShell",
+   "t": "Attributs Windows posés par MCP vus par Get-Item — Claude puis VOUS",
+   "steps": "# ▶ 1. Dites à Claude « R-12 étape 1 ». Claude :\n#   syncrust_ecrire_fichier {\"chemin\":\"r03z/r12/f.txt\",\"contenu\":\"x\"}\n#   syncrust_definir_attributs {\"chemin\":\"r03z/r12/f.txt\",\"lecture_seule\":true,\"cache\":true,\"temporaire\":true}\n# ▶ 2. VOUS :\n(Get-Item -Force \"$Z\\r12\\f.txt\").Attributes\n# ▶ 3. Dites « R-12 étape 3 ». Claude retire les attributs, puis VOUS :\n(Get-Item -Force \"$Z\\r12\\f.txt\").Attributes",
+   "att": "Étape 2 : « ReadOnly, Hidden, Archive, Temporary » (ordre libre ; Archive peut manquer). Étape 3 : « Archive » ou « Normal » seulement."
+  },
+  {
+   "id": "R-05",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Jonction qui sort du dossier de test : jamais suivie — VOUS puis Claude",
+   "steps": "# ▶ 1. VOUS (PowerShell normal) :\n$HORS = \"$env:TEMP\\recette03_hors\"; New-Item -ItemType Directory $HORS -Force | Out-Null; Set-Content \"$HORS\\secret.txt\" \"secret\"\nNew-Item -ItemType Directory \"$Z\\r05\\g\" -Force | Out-Null; Set-Content \"$Z\\r05\\g\\a.txt\" \"alpha\"\nNew-Item -ItemType Junction -Path \"$Z\\r05\\g\\sortie\" -Target $HORS\n# ▶ 2. Dites à Claude « R-05 prêt ». Claude :\n#   syncrust_creer_profil {\"profil\":\"r03z/r05/p.toml\",\"gauche\":\"r03z/r05/g\",\"droite\":\"r03z/r05/d\",\"mode\":\"sauvegarde\",\"options\":{\"liens\":{\"dossiers\":\"suivre\"}}}\n#   syncrust_plan, syncrust_executer {\"simulation\":false}, syncrust_lister {\"dossier\":\"r03z/r05/d\"}\n# ▶ 3. VOUS (nettoyage) :\nRemove-Item \"$Z\\r05\\g\\sortie\" -Force; Remove-Item $HORS -Recurse -Force",
+   "att": "Plan : seule a.txt est à copier ; un avertissement cite « sortie » (lien ignoré, cible hors de la racine / confinement). Exécution sans erreur. d contient a.txt et PAS « sortie » ; « secret » n'apparaît dans aucune réponse. Après nettoyage, $HORS n'existe plus."
+  },
+  {
+   "id": "R-17",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Lecture de sauvegarde d'un fichier interdit en lecture (serveur ÉLEVÉ) — Claude, VOUS, Claude",
+   "steps": "# Serveur MCP élevé (Claude lancé en administrateur), comme actuellement.\n# ▶ 1. Dites à Claude « R-17 étape 1 ». Claude crée r03z/r17/g/secret.txt et le profil p.toml avec {\"verrous\":{\"lecture_sauvegarde\":true}}.\n# ▶ 2. VOUS (PowerShell normal) : interdire la lecture à tout le monde\nicacls \"$Z\\r17\\g\\secret.txt\" /deny \"*S-1-1-0:(RD,REA,RA,RC)\"\nGet-Content \"$Z\\r17\\g\\secret.txt\"     # doit échouer : accès refusé\n# ▶ 3. Dites « R-17 étape 3 ». Claude : syncrust_executer {\"profil\":\"r03z/r17/p.toml\",\"simulation\":false}\n# ▶ 4. NE NETTOYEZ PAS encore : la variante non élevée (R-17b) réutilise ce fichier.",
+   "att": "Étape 2 : Get-Content échoue (accès refusé). Étape 3 : secret.txt est copié dans d, code 0, journal « lecture avec le privilège de sauvegarde »."
+  },
+  {
+   "id": "R-32",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Vraie archive ZIP étrangère : jamais remplacée — VOUS, Claude, VOUS",
+   "steps": "# ▶ 1. VOUS :\nNew-Item -ItemType Directory \"$Z\\r32\\g\", \"$Z\\r32\\d\" -Force | Out-Null\nSet-Content \"$Z\\r32\\g\\a.txt\" \"a\"; Set-Content \"$Z\\r32\\g\\faux\" \"contenu source\"; Set-Content \"$Z\\r32\\d\\notes.txt\" \"mes notes\"\nSet-Content \"$env:TEMP\\perso.txt\" \"archive de l'utilisateur\"\nCompress-Archive \"$env:TEMP\\perso.txt\" \"$Z\\r32\\d\\faux.zip\" -Force; Copy-Item \"$Z\\r32\\d\\faux.zip\" \"$Z\\r32\\d\\p2.zip\"\nGet-FileHash \"$Z\\r32\\d\\faux.zip\", \"$Z\\r32\\d\\p2.zip\" | Format-Table Hash, Path\n# ▶ 2. Dites « R-32 prêt ». Claude joue : profil miroir par_fichier (plan, exécution, suppression de g/faux, exécution), puis profil sauvegarde « unique » vers p2.zip (plan, exécution).\n# ▶ 3. VOUS :\nGet-FileHash \"$Z\\r32\\d\\faux.zip\", \"$Z\\r32\\d\\p2.zip\" | Format-Table Hash, Path\nGet-ChildItem \"$Z\\r32\\d\"",
+   "att": "par_fichier : avertissement pour notes.txt et faux.zip ; a.txt.zip créé ; erreur « faux.zip … n'est pas une archive SyncRust : elle n'est jamais remplacée » (code 2) ; après suppression de g/faux : code 0, faux.zip et notes.txt toujours là. unique : refus au plan et à l'exécution avec un message qui cite le « marqueur ». Étape 3 : empreintes identiques à celles de l'étape 1."
+  },
+  {
+   "id": "R-21",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Partage UNC avec identifiants du coffre : contenu et déconnexion — Claude puis VOUS",
+   "steps": "# ▶ 1. Dites « R-21 étape 1 ». Claude : vérifie le secret partage-test, crée r03z/r21 (profil vers \\\\127.0.0.1\\sr_test\\r21z), écrit a.txt = « alpha », exécute.\n# ▶ 2. VOUS :\nGet-Content \"$PART\\r21z\\a.txt\"\nnet use",
+   "att": "Claude : 1 copie, code 0, journal « Réseau : connecté à \\\\127.0.0.1\\sr_test (utilisateur sr_test) », aucun mot de passe. Vous : « alpha » ; net use ne liste pas \\\\127.0.0.1\\sr_test (« La liste est vide » ou autres connexions seulement)."
+  },
+  {
+   "id": "R-22",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Mauvais mot de passe : rien d'écrit, aucune connexion restante — Claude puis VOUS",
+   "steps": "# ▶ 1. Dites « R-22 étape 1 ». Claude exécute un profil vers \\\\127.0.0.1\\sr_test\\r22z avec le secret partage-faux.\n# ▶ 2. VOUS :\nTest-Path \"$PART\\r22z\"\nnet use",
+   "att": "Claude : erreur « identifiants refusés par le serveur … [code 1326] », sans le mot de passe. Vous : False ; aucune connexion vers \\\\127.0.0.1\\sr_test."
+  },
+  {
+   "id": "R-23",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Secret introuvable : aucune action, aucune connexion — Claude puis VOUS",
+   "steps": "# ▶ 1. Dites « R-23 étape 1 ». Claude exécute un profil vers \\\\127.0.0.1\\sr_test\\r23z citant le secret « inexistant », avec un programme « avant » témoin.\n# ▶ 2. VOUS :\nTest-Path \"$PART\\r23z\"\nTest-Path \"$Z\\r23\\temoin.txt\"\nnet use",
+   "att": "Claude : « Secret : secret « inexistant » introuvable dans le coffre » au plan et à l'exécution. Vous : False, False ; aucune connexion vers \\\\127.0.0.1\\sr_test."
+  },
+  {
+   "id": "R-47",
+   "s": "4. Préparation par vous, puis MCP",
+   "t": "Partage déjà connecté sous un autre utilisateur : arrêt, connexion conservée — VOUS, Claude, VOUS",
+   "steps": "# Décision du 08/12 : SyncRust ne ferme jamais une connexion qu'il n'a pas ouverte.\n# ▶ 1. VOUS : connectez le partage avec VOTRE compte Windows (pas sr_test) ; saisissez votre mot de passe si demandé\nnet use \\\\127.0.0.1\\sr_test /user:$env:USERNAME\nnet use\n# ▶ 2. Dites « R-47 prêt ». Claude exécute le profil de R-21 (identifiant sr_test).\n# ▶ 3. VOUS :\nnet use\nnet use \\\\127.0.0.1\\sr_test /delete",
+   "att": "Claude : erreur claire « \\\\127.0.0.1\\sr_test est déjà connecté sous un autre utilisateur (« … ») ; SyncRust ne ferme pas une connexion qu'il n'a pas ouverte… », rien copié, pas de ligne « Réseau : connecté à … » dans le journal. Si Windows ne permet pas d'identifier l'utilisateur, le message dit « est déjà connecté (utilisateur non identifiable…) ; SyncRust ne ferme pas une connexion qu'il n'a pas ouverte… » : c'est aussi un succès. Étape 3 : la connexion de votre compte est TOUJOURS listée avant le /delete."
+  },
+  {
+   "id": "R-15",
+   "s": "5. VSS (serveur élevé)",
+   "t": "Nombre d'instantanés VSS revenu à l'initial (si_verrouille) — VOUS, Claude, VOUS",
+   "steps": "# ▶ 1. VOUS (PowerShell ADMINISTRATEUR pour lire les instantanés) :\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\n# ▶ 2. Dites « R-15 prêt ». Claude : profil vss = si_verrouille, verrouille g/v.txt 60 s, exécute.\n# ▶ 3. VOUS, environ 10 s après la réponse de Claude :\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count",
+   "att": "Claude : v.txt copié, lus_depuis_instantane = 1, journal « Instantané VSS créé ». Vous : le nombre de l'étape 3 est égal à celui de l'étape 1."
+  },
+  {
+   "id": "R-16",
+   "s": "5. VSS (serveur élevé)",
+   "t": "Nombre d'instantanés VSS (toujours), simulation sans instantané — VOUS, Claude, VOUS",
+   "steps": "# ▶ 1. VOUS (PowerShell ADMINISTRATEUR) :\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\n# ▶ 2. Dites « R-16 simulation ». Claude exécute en simulation. VOUS :\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\n# ▶ 3. Dites « R-16 réel ». Claude exécute pour de vrai. VOUS, environ 10 s après :\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count",
+   "att": "Les trois nombres sont égaux. Claude : simulation sans copie ni instantané ; réel : lus_depuis_instantane = 2, journal « Instantané VSS créé »."
+  },
+  {
+   "id": "R-15b",
+   "s": "6. Serveur NON élevé",
+   "t": "VSS sans élévation : message et code de retour — VOUS puis Claude",
+   "steps": "# ▶ 1. VOUS : fermez complètement l'application Claude, puis relancez-la NORMALEMENT (sans « Exécuter en tant qu'administrateur »). Reprenez cette conversation.\n# ▶ 2. Dites « R-15b ». Claude :\n#    a) profil vss = si_verrouille, verrouille v.txt 30 s, exécute (réel) ;\n#    b) profil vss = toujours, exécute (réel) ;\n#    c) profil vss = si_verrouille sans verrou, exécute (réel).",
+   "att": "a) Erreur « fichier verrouillé … (VSS indisponible : élévation requise) », code 2 : la raison citée est l'élévation, plus « les instantanés VSS ne sont pas activés ». b) Fichiers copiés par lecture directe ; « VSS indisponible : élévation requise » dans rapport.avertissements ET dans le journal ; code_retour = 1. c) Copie, rapport.avertissements vide, code_retour = 0 (avertissement éventuel au journal seulement)."
+  },
+  {
+   "id": "R-17b",
+   "s": "6. Serveur NON élevé",
+   "t": "Lecture de sauvegarde sans élévation : refus clair — Claude puis VOUS",
+   "steps": "# Serveur NON élevé (suite de R-15b). Le fichier interdit de R-17 existe toujours.\n# ▶ 1. Dites « R-17b ». Claude supprime d/secret.txt puis exécute le profil de R-17.\n# ▶ 2. VOUS (nettoyage du refus) :\nicacls \"$Z\\r17\\g\\secret.txt\" /remove:d \"*S-1-1-0\"\nGet-Content \"$Z\\r17\\g\\secret.txt\"",
+   "att": "Claude : erreur d'accès refusé sur secret.txt et avertissement « privilège de sauvegarde absent (processus non élevé) », code 2. Après icacls : le contenu « secret » s'affiche."
+  },
+  {
+   "id": "R-40",
+   "s": "6. Serveur NON élevé",
+   "t": "Serveur lancé sans options : réseau, VSS et programmes refusés — VOUS",
+   "steps": "# Teste le serveur MCP sans --autoriser-* ni --racine-reseau. Plus simple : modifiez TEMPORAIREMENT la configuration MCP de Claude.\n# ▶ 1. VOUS : dans la configuration de Claude, gardez seulement \"args\": [\"--racine\", \"<dossier de test>\"], puis redémarrez Claude.\n# ▶ 2. Dites « R-40 ». Claude tente : profil réseau \\\\nas\\save\\d, profils vss si_verrouille / toujours / non+essais, profil avec programme_avant.\n# ▶ 3. VOUS, PowerShell :\n& \"$EXE\\syncrust-mcp.exe\" --racine \"$env:TEMP\\mcp_x\" --racine-reseau C:\\x ; \"code=$LASTEXITCODE\"\n& \"$EXE\\syncrust-mcp.exe\" --racine \"$env:TEMP\\mcp_x\" --racine-reseau ; \"code=$LASTEXITCODE\"\n# ▶ 4. VOUS : remettez la configuration complète (--autoriser-programmes --autoriser-vss --racine-reseau \\\\127.0.0.1\\sr_test) et redémarrez Claude.",
+   "att": "Réseau : refus citant « --racine-reseau », sans reprendre « nas ». vss si_verrouille et toujours : refus citant « --autoriser-vss ». vss non + essais : accepté. programme_avant : refusé (--autoriser-programmes). PowerShell : « --racine-reseau attend un partage de la forme \\\\hote\\partage », code=2 les deux fois."
+  },
+  {
+   "id": "R-18",
+   "s": "7. Ligne de commande (vous)",
+   "t": "Relance avec invite UAC — VOUS (console NON élevée)",
+   "steps": "# Session R-00, PowerShell NON administrateur.\nProfil r18 sauvegarde 'elevation = \"toujours\"'\nF r18\\g\\a.txt \"a\"\n& \"$EXE\\syncrust.exe\" run \"$T\\r18.toml\"                     # ACCEPTEZ l'invite UAC\n& \"$EXE\\syncrust.exe\" run \"$T\\r18.toml\"                     # REFUSEZ l'invite UAC\n& \"$EXE\\syncrust.exe\" run \"$T\\r18.toml\" --sans-elevation",
+   "att": "1er : invite UAC, une console élevée séparée s'ouvre et se ferme, puis « Exécution élevée terminée (code 0) » ; $T\\r18\\d\\a.txt existe. 2e (refus) : « élévation refusée… », code 2. 3e : « le profil exige un processus élevé », code 2, sans invite."
+  },
+  {
+   "id": "R-24",
+   "s": "7. Ligne de commande (vous)",
+   "t": "Coffre portable (mode fichier-clé) — VOUS",
+   "steps": "# Session R-00. <MDP> = mot de passe du compte sr_test affiché à la préparation du partage.\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\n$P = \"$T\\portable\"; New-Item -ItemType Directory $P -Force | Out-Null; Copy-Item \"$EXE\\syncrust.exe\" $P\n'<MDP>' | & \"$P\\syncrust.exe\" secret ajouter partage-test --utilisateur sr_test\n& \"$P\\syncrust.exe\" secret lister\nGet-ChildItem \"$P\\data\\secrets\"\nSelect-String -Path \"$P\\data\\secrets\\*\" -Pattern '<MDP>' -SimpleMatch\n$Q = \"$T\\portable2\"; New-Item -ItemType Directory $Q -Force | Out-Null; Copy-Item \"$EXE\\syncrust.exe\" $Q; Copy-Item \"$P\\data\" $Q -Recurse\nProfil r24 sauvegarde \"[reseau.droite]`nidentifiant = 'partage-test'`nidentifiant_d_abord = true`nsans_identite_courante = true\" '\\\\127.0.0.1\\sr_test\\r24'\nF r24\\g\\a.txt \"alpha\"\n& \"$Q\\syncrust.exe\" run \"$T\\r24.toml\"; \"code=$LASTEXITCODE\"\nGet-Content \"$PART\\r24\\a.txt\"\nRemove-Item \"$Q\\data\\secrets\\coffre.cle\"; & \"$Q\\syncrust.exe\" run \"$T\\r24.toml\"; \"code=$LASTEXITCODE\"",
+   "att": "« Secret « partage-test » enregistré » puis la liste « partage-test ». data\\secrets contient coffre.cle (32 octets) et coffre.toml ; Select-String ne trouve rien. L'exécutable copié ailleurs exécute le profil (code=0) et « alpha » s'affiche. Sans coffre.cle : erreur « fichier-clé introuvable », code=2."
+  },
+  {
+   "id": "R-25",
+   "s": "7. Ligne de commande (vous)",
+   "t": "Mot de passe maître — VOUS (suite de R-24)",
+   "steps": "$P = \"$T\\portable\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = 'maitre-recette-1'\n'<MDP>' | & \"$P\\syncrust.exe\" secret ajouter partage-maitre --utilisateur sr_test --protection mot-de-passe\n& \"$P\\syncrust.exe\" secret lister --protection mot-de-passe\nProfil r25 sauvegarde \"[secrets]`nprotection = 'mot_de_passe'`n[reseau.droite]`nidentifiant = 'partage-maitre'`nidentifiant_d_abord = true`nsans_identite_courante = true\" '\\\\127.0.0.1\\sr_test\\r25'\nF r25\\g\\a.txt \"alpha\"\n& \"$P\\syncrust.exe\" run \"$T\\r25.toml\"; \"code=$LASTEXITCODE\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = 'mauvais'\n& \"$P\\syncrust.exe\" secret lister --protection mot-de-passe; \"code=$LASTEXITCODE\"\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\n'' | & \"$P\\syncrust.exe\" secret lister --protection mot-de-passe; \"code=$LASTEXITCODE\"\nGet-ChildItem \"$P\\data\\secrets\"; Select-String -Path \"$P\\data\\secrets\\*\" -Pattern 'maitre-recette-1','<MDP>' -SimpleMatch",
+   "att": "Bon mot de passe maître : secret enregistré et listé, profil exécuté (code=0). Mauvais : « mot de passe maître incorrect (ou coffre altéré) », code=2. Sans variable ni console : message qui cite SYNCRUST_MOT_DE_PASSE_MAITRE. data\\secrets contient coffre-maitre.toml ; Select-String ne trouve rien."
+  },
+  {
+   "id": "R-26",
+   "s": "7. Ligne de commande (vous)",
+   "t": "Variables %LABEL=…% et %SERIAL=…% — VOUS (PowerShell ADMINISTRATEUR)",
+   "steps": "# Session R-00 refaite dans un PowerShell ADMINISTRATEUR (diskpart l'exige). Crée un disque virtuel de 64 Mo, lettre R: (doit être libre).\n$VHD = \"$env:TEMP\\sr_a.vhdx\"; Remove-Item $VHD -Force -ErrorAction SilentlyContinue\n@\"\ncreate vdisk file=\"$VHD\" maximum=64 type=expandable\nselect vdisk file=\"$VHD\"\nattach vdisk\ncreate partition primary\nformat fs=ntfs label=\"SR_TEST_A\" quick\nassign letter=R\n\"@ | diskpart\nProfil r26 sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r26'\nF r26\\g\\a.txt \"alpha\"\nPlan r26\nRun r26\nGet-ChildItem R:\\syncrust_r26 -Recurse | Select-Object FullName\ncmd /c \"vol R:\"\n# Remplacez XXXX-XXXX par le numéro de série affiché par « vol R: » :\nProfil r26b sauvegarde \"\" '%SERIAL=XXXX-XXXX%syncrust_r26b'\nF r26b\\g\\b.txt \"beta\"\nRun r26b\nGet-ChildItem R:\\syncrust_r26b -Recurse | Select-Object FullName",
+   "att": "Le plan et l'exécution visent R:\\syncrust_r26 (code=0) et R:\\syncrust_r26\\a.txt existe. r26b : R:\\syncrust_r26b\\b.txt existe (code=0), série acceptée avec ou sans tiret, en majuscules ou minuscules."
+  },
+  {
+   "id": "R-27",
+   "s": "7. Ligne de commande (vous)",
+   "t": "Deux volumes de même étiquette : refus, sauf %IGNORE_ERR% — VOUS (ADMINISTRATEUR, suite de R-26)",
+   "steps": "$VHD2 = \"$env:TEMP\\sr_b.vhdx\"; Remove-Item $VHD2 -Force -ErrorAction SilentlyContinue\n@\"\ncreate vdisk file=\"$VHD2\" maximum=64 type=expandable\nselect vdisk file=\"$VHD2\"\nattach vdisk\ncreate partition primary\nformat fs=ntfs label=\"SR_TEST_A\" quick\nassign letter=S\n\"@ | diskpart\nProfil r27 sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r27'\nF r27\\g\\a.txt \"alpha\"\nRun r27\nGet-ChildItem R:\\syncrust_r27, S:\\syncrust_r27 -ErrorAction SilentlyContinue\nProfil r27b sauvegarde \"\" '%LABEL=SR_TEST_A%syncrust_r27b%IGNORE_ERR%'\nF r27b\\g\\a.txt \"alpha\"\nRun r27b\nGet-ChildItem R:\\syncrust_r27b, S:\\syncrust_r27b -ErrorAction SilentlyContinue",
+   "att": "r27 : « Volume : 2 volumes ont l'étiquette « SR_TEST_A » (R:\\, S:\\) … %SERIALVOL=…% … %IGNORE_ERR% », code=2, aucun dossier syncrust_r27. r27b : code=0, copie sur UN seul volume (R: en pratique)."
+  },
+  {
+   "id": "R-34",
+   "s": "7. Ligne de commande (vous)",
+   "t": "Ouverture des archives avec 7-Zip — VOUS",
+   "steps": "# Archives créées par la recette MCP du 07/12 dans r03\\r29 (archive unique) et r03\\r30 (AES-256).\n# 1. Explorateur + 7-Zip : ouvrez  <dossier de test>\\r03\\r29\\d\\essai.zip  puis extrayez.\n# 2. Ouvrez  <dossier de test>\\r03\\r30\\d\\p.zip  : 7-Zip demande un mot de passe → Zip-Recette-Qx47  (s'il est refusé, demandez à Claude de recréer l'archive).\n# 3. Si 7z.exe est dans le PATH :\n7z l -slt \"$D\\r03\\r29\\d\\essai.zip\"\n7z t \"$D\\r03\\r30\\d\\p.zip\" -pZip-Recette-Qx47\n7z t \"$D\\r03\\r30\\d\\p.zip\" -pFaux",
+   "att": "essai.zip s'ouvre sans avertissement : a.txt, sous\\b.txt, dates d'origine. p.zip demande un mot de passe, méthode AES-256, « Everything is Ok » avec le bon mot de passe, « Wrong password » avec -pFaux."
+  },
+  {
+   "id": "R-44",
+   "s": "8. Nettoyage (en dernier)",
+   "t": "Nettoyer après la recette — Claude puis VOUS (PowerShell ADMINISTRATEUR)",
+   "steps": "# ▶ 1. Dites « R-44 ». Claude supprime : r03, r03u, r03z de la racine de test, et les secrets partage-test, partage-faux, zip-secret, zip-autre du coffre de test.\n# ▶ 2. VOUS, PowerShell ADMINISTRATEUR :\nnet use \\\\127.0.0.1\\sr_test /delete 2>$null\nRemove-SmbShare -Name sr_test -Force\nRemove-LocalUser -Name sr_test\nRemove-Item 'C:\\sr_test_partage' -Recurse -Force\nforeach ($v in \"$env:TEMP\\sr_a.vhdx\", \"$env:TEMP\\sr_b.vhdx\") { if (Test-Path $v) { \"select vdisk file=`\"$v`\"`ndetach vdisk\" | diskpart; Remove-Item $v -Force } }\n$env:SYNCRUST_MOT_DE_PASSE_MAITRE = $null\nRemove-Item \"$env:TEMP\\recette03\", \"$env:TEMP\\recette03_hors\", \"$env:TEMP\\perso.txt\", \"$env:TEMP\\mcp_x\" -Recurse -Force -ErrorAction SilentlyContinue\nnet use\nGet-SmbShare sr_test -ErrorAction SilentlyContinue\nGet-LocalUser sr_test -ErrorAction SilentlyContinue\n(Get-CimInstance Win32_ShadowCopy | Measure-Object).Count\n# ▶ 3. Si vous ne gardez pas le serveur de test tel quel : retirez --autoriser-vss, --autoriser-programmes et --racine-reseau de la configuration MCP.",
+   "att": "Aucune erreur. net use ne liste rien vers 127.0.0.1 ; Get-SmbShare et Get-LocalUser n'affichent rien ; disques virtuels détachés et supprimés ; nombre d'instantanés VSS égal à celui d'avant la recette."
+  }
+ ]
+}

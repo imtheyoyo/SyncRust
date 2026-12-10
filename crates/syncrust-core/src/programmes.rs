@@ -47,18 +47,7 @@ pub fn lancer_programme_avec_env(
         return ResultatProgramme::NonDemarre("commande vide".to_string());
     }
     journal.info(&format!("Lancement du programme : {}", p.commande));
-    let mut cmd = Command::new(&p.commande);
-    cmd.args(&p.arguments)
-        .envs(env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW : pas de fenêtre de console intempestive.
-        cmd.creation_flags(0x0800_0000);
-    }
+    let mut cmd = preparer_commande(p, env);
     let mut enfant = match cmd.spawn() {
         Ok(e) => e,
         Err(e) => return ResultatProgramme::NonDemarre(e.to_string()),
@@ -71,6 +60,58 @@ pub fn lancer_programme_avec_env(
         return ResultatProgramme::Lance;
     }
     attendre_fin(&mut enfant, p.delai_max_s, journal)
+}
+
+/// Variables d'environnement du mot de passe maître du coffre : jamais
+/// transmises aux programmes lancés. `SYNCRUST_MOT_DE_PASSE` est l'ancien nom
+/// prévu au plan, retiré aussi par prudence.
+const VARIABLES_MOT_DE_PASSE_MAITRE: [&str; 2] = [
+    crate::secrets::VARIABLE_MOT_DE_PASSE_MAITRE,
+    "SYNCRUST_MOT_DE_PASSE",
+];
+
+/// Le nom de la commande (après le dernier `\` ou `/`, sans casse) est-il
+/// `cmd` ou `cmd.exe` ? Ces interpréteurs n'utilisent pas les règles de
+/// guillemets habituelles : leurs arguments sont passés tels quels (`raw_arg`).
+/// Les fichiers `.bat` gardent l'échappement de la bibliothèque standard.
+#[cfg_attr(not(windows), allow(dead_code))] // utilisée seulement sous Windows (et en test)
+fn est_cmd(commande: &str) -> bool {
+    let nom = commande.rsplit(['\\', '/']).next().unwrap_or(commande);
+    nom.eq_ignore_ascii_case("cmd") || nom.eq_ignore_ascii_case("cmd.exe")
+}
+
+/// Construit la commande : arguments, environnement supplémentaire, flux
+/// fermés, et sous Windows pas de console intempestive.
+///
+/// Avec `cmd` / `cmd.exe`, chaque argument est passé TEL QUEL (`raw_arg`) :
+/// `["/C", "echo ok> \"C:\\mon dossier\\o.txt\""]` fonctionne. Attention :
+/// cmd interprète `&`, `|`, `<`, `>` et `^` dans les valeurs de variables
+/// développées dans ces arguments.
+fn preparer_commande(p: &Programme, env: &BTreeMap<String, String>) -> Command {
+    let mut cmd = Command::new(&p.commande);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if est_cmd(&p.commande) {
+            for a in &p.arguments {
+                cmd.raw_arg(a);
+            }
+        } else {
+            cmd.args(&p.arguments);
+        }
+        // CREATE_NO_WINDOW : pas de fenêtre de console intempestive.
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    cmd.args(&p.arguments);
+    cmd.envs(env);
+    for variable in VARIABLES_MOT_DE_PASSE_MAITRE {
+        cmd.env_remove(variable);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
 }
 
 fn attendre_fin(enfant: &mut Child, delai_max_s: u32, journal: &mut Journal) -> ResultatProgramme {
@@ -279,6 +320,68 @@ mod tests {
             arguments,
             ..Programme::default()
         }
+    }
+
+    #[test]
+    fn reconnait_cmd() {
+        for c in [
+            "cmd",
+            "CMD.EXE",
+            "C:\\Windows\\System32\\cmd.exe",
+            "c:/windows/system32/Cmd",
+        ] {
+            assert!(est_cmd(c), "{c}");
+        }
+        for c in [
+            "cmd2",
+            "mycmd.exe",
+            "script.bat",
+            "powershell",
+            "C:\\cmd\\x.exe",
+            "",
+        ] {
+            assert!(!est_cmd(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn mot_de_passe_maitre_retire_de_l_environnement() {
+        let mut env = BTreeMap::new();
+        for nom in VARIABLES_MOT_DE_PASSE_MAITRE {
+            env.insert(nom.to_string(), "x".to_string());
+        }
+        env.insert("AUTRE".to_string(), "y".to_string());
+        let cmd = preparer_commande(&sortir_avec(0), &env);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        for nom in VARIABLES_MOT_DE_PASSE_MAITRE {
+            assert!(envs.iter().any(|(k, v)| *k == nom && v.is_none()), "{nom}");
+        }
+        assert_eq!(
+            VARIABLES_MOT_DE_PASSE_MAITRE[0],
+            "SYNCRUST_MOT_DE_PASSE_MAITRE"
+        );
+        assert!(envs.iter().any(|(k, v)| *k == "AUTRE" && v.is_some()));
+    }
+
+    /// Arguments contenant des guillemets (chemin avec espace) passés à cmd.
+    #[cfg(windows)]
+    #[test]
+    fn cmd_avec_guillemets_dans_les_arguments() {
+        let d = tempfile::tempdir().unwrap();
+        let dossier = d.path().join("dossier avec espace");
+        std::fs::create_dir(&dossier).unwrap();
+        let cible = dossier.join("o.txt");
+        let p = Programme {
+            commande: "cmd".to_string(),
+            arguments: vec![
+                "/C".to_string(),
+                format!("echo ok> \"{}\"", cible.display()),
+            ],
+            ..Programme::default()
+        };
+        let r = lancer_programme(&p, &mut Journal::new());
+        assert_eq!(r, ResultatProgramme::Termine(0));
+        assert!(cible.exists());
     }
 
     #[test]

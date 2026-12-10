@@ -62,7 +62,7 @@
 
 ### 1. Architecte · Opus 5.5 · `xhigh`
 - Crée puis tient à jour `docs/ARCHITECTURE.md` (à créer en v0.2) : enchaînement scan → plan → garde → exécution → état → journal, types publics de `syncrust-core`, format du profil TOML.
-- Décide de l'emplacement des nouveautés et des nouvelles dépendances (justifiées, licence compatible MIT, MSRV 1.75).
+- Décide de l'emplacement des nouveautés et des nouvelles dépendances (justifiées, licence compatible MIT, MSRV 1.88).
 - Prépare l'API pour l'interface Tauri : aucun `println!` dans `syncrust-core`, progression et annulation exposées par callbacks ou canaux.
 - Toute nouvelle option de profil est **compatible avec les profils existants** (`#[serde(default)]`).
 - Évolution lourde du moteur (détection des déplacements, VSS, algorithme de synchronisation) : **Fable 5.2 · `high`**.
@@ -132,7 +132,7 @@
 - Améliorations en attente de la CI :
   - ajouter `cargo fmt --all -- --check` et `--all-targets` à clippy ;
   - remplacer dans `release.yml` les valeurs fixes `v0.1.0` et `RECETTE_v0.1.0.html` par la version publiée ;
-  - envisager une tâche MSRV 1.75 et `cargo audit`.
+  - envisager `cargo audit` (la tâche MSRV existe).
 - **Garde-fous** : jamais de `push --force` sur `main`, ni de secrets, ni de `target/`. La fusion sur `main` et la création de la release restent à l'utilisateur.
 
 ---
@@ -203,7 +203,7 @@ Le rapport collé par l'utilisateur pilote la suite : un échec donne une versio
 ## 5. Règles communes
 
 1. **Langue** : tout en français, identifiants compris.
-2. **Rust** : édition 2021, MSRV 1.75, dépendances dans `[workspace.dependencies]`.
+2. **Rust** : édition 2021, MSRV 1.88, dépendances dans `[workspace.dependencies]`.
 3. **Terminé** = fmt, clippy et tests verts en local, puis CI Windows verte.
 4. **Un agent = une tâche = une branche** ; rien hors du périmètre confié.
 5. **Données de l'utilisateur sacrées** :
