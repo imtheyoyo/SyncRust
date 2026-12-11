@@ -1057,3 +1057,20 @@ Notes pour le Testeur :
   - le conteneur ne peut pas installer d'autre toolchain que la stable (proxy) ;
   - pyftpdlib est installable par pip et sert à des essais FTP jetables ;
   - les essais `/tmp/essai_v04` et `/tmp/ws_v04` peuvent être supprimés.
+
+## 15. Décisions de l'Orchestrateur et de l'utilisateur (11/12/2026)
+
+Ces décisions priment sur les sections précédentes en cas d'écart.
+
+- **P1 — MSRV 1.89** (décision utilisateur) : la MSRV passe de 1.88 à 1.89 pour utiliser russh =0.66.1 et ses correctifs de sécurité de 2026. Le lot 0 met à jour `rust-version` (Cargo.toml), la tâche MSRV de la CI (`rustup toolchain install 1.89`, `cargo +1.89 check`), AGENTS.md et README.
+- **P2** : `ftps://` = TLS implicite, `ftpes://` = TLS explicite (convention FileZilla), documentée dans le README.
+- **P3** : premier contact SFTP en simulation ou pour un plan : clé acceptée sans être mémorisée, avec une ligne d'information au journal. Une clé différente de celle mémorisée ou épinglée est refusée dans tous les cas.
+- **P4 — tailles égales = identiques** (décision utilisateur) : premier passage sur un serveur qui ne garde pas les dates, fichier présent des deux côtés avec la même taille : considéré identique (pas de recopie) ; la table locale des dates prend ensuite le relais.
+- **P5** : `copie.verifier` et `methode_lente` restent disponibles à distance ; le journal indique qu'ils coûtent un téléchargement par fichier. En SFTP, `copie.verifier` relit le fichier (pas de raccourci « protocole déjà vérifié »).
+- **P6** : plage de ports du mode actif reportée (limite de suppaftp), documentée comme limite connue.
+- **P7** : FTP en clair permis, avec une ligne d'information au journal (« identifiants envoyés en clair »). FTPS : jamais de repli en clair si la négociation TLS échoue.
+- **P8** : seuils de reprise d'une exécution à l'autre : ceux proposés en §5 ; à ajuster après la recette si besoin.
+- **P9 à P13** : reportés ou ignorés en v0.4 comme proposé (hôtes réels en recette MCP, transferts parallèles, liens symboliques SFTP, lecture seule distante, ZIP vers un serveur).
+- **Ajouts issus de la spécification C (§9.3, §9.4)** :
+  - Pose de date FTP : chaîne MFMT, puis `SITE UTIME`, puis MDTM en écriture ; à défaut, repli sur la table locale des dates (jamais de modification de la date du fichier local).
+  - Traduction des noms (lot C et lot D) : à la lecture d'un serveur, les caractères interdits sous Windows `: * ? " < > |` et l'espace final sont traduits en `%3A %2A %3F %22 %3C %3E %7C %20`, et `%` en `%25` pour que la traduction soit réversible ; retraduction à l'envoi. Désactivable par profil (`distant.*.traduire_noms`, vrai par défaut). Conflit de casse côté serveur (deux noms identiques sous Windows) : un des deux est ignoré avec un avertissement.
