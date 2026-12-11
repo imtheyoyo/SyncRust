@@ -158,6 +158,8 @@ Confinement :
 - `crates/syncrust-core` : cœur (profil, scan, comparaison, plan, exécution, état, journal), indépendant de toute interface.
 - `crates/syncrust-cli` : ligne de commande.
 - `crates/syncrust-mcp` : serveur MCP pour tester et déboguer les versions.
+- `crates/syncrust-distant` (v0.4, en cours) : clients FTP, FTPS et SFTP, injectés dans le moteur par la CLI et le serveur MCP. Protocoles : `ftp://` (en clair), `ftpes://` (TLS explicite), `ftps://` (TLS implicite), `sftp://`.
+- `crates/syncrust-serveurs-test` (v0.4, en cours) : serveurs FTP/FTPS/SFTP de test sur 127.0.0.1, utilisés par les tests et par le serveur MCP, jamais inclus dans `syncrust.exe`.
 - Interface graphique (Tauri 2 + Svelte) prévue en v0.6, séparée du cœur.
 
 ## Compilation
@@ -167,7 +169,7 @@ cargo build --release
 cargo test
 ```
 
-Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`). Version minimale de Rust : 1.88.
+Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`). Version minimale de Rust : 1.89 (depuis la v0.4).
 
 ## Licence
 
