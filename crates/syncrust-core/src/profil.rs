@@ -1,5 +1,6 @@
 //! Profil de synchronisation (fichier TOML).
 
+use crate::distant::{analyser_url, CoteProfil, Protocole, Racine};
 use crate::erreur::{Erreur, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -507,6 +508,234 @@ impl Default for Compression {
     }
 }
 
+/// Premier contact avec un serveur SFTP dont la clé d'hôte est inconnue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremierContact {
+    /// La clé est acceptée et mémorisée dans `hotes_connus` (TOFU, défaut) ;
+    /// en simulation et pour un plan, acceptée sans être mémorisée.
+    #[default]
+    Memoriser,
+    /// Un hôte inconnu (ni dans `hotes_connus`, ni imposé par `cle_hote`) est refusé.
+    Refuser,
+}
+
+/// Mode de connexion des données FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeFtp {
+    /// EPSV, puis PASV (défaut).
+    #[default]
+    Passif,
+    /// PORT/EPRT, port d'écoute choisi par le système.
+    Actif,
+}
+
+/// Commande de liste des dossiers FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeListe {
+    /// `MLSD` si `FEAT` annonce `MLST`, sinon `LIST` (défaut).
+    #[default]
+    Auto,
+    Mlsd,
+    List,
+}
+
+/// Encodage des noms de fichiers FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Encodage {
+    /// `OPTS UTF8 ON` si annoncé, noms en UTF-8 (défaut).
+    #[default]
+    Auto,
+    Utf8,
+    Latin1,
+}
+
+/// Pose de la date de modification sur un serveur FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoseDate {
+    /// Chaîne `MFMT`, puis `SITE UTIME`, puis `MDTM` en écriture, selon ce que
+    /// le serveur annonce ; à défaut, table locale des dates (défaut).
+    #[default]
+    Auto,
+    Mfmt,
+    SiteUtime,
+    /// `MDTM` à deux arguments (date puis nom).
+    Mdtm,
+    /// Aucune pose : table locale des dates.
+    Aucune,
+}
+
+fn defaut_delai_connexion_s() -> u32 {
+    15
+}
+fn defaut_delai_operation_s() -> u32 {
+    60
+}
+fn defaut_essais_distant() -> u32 {
+    3
+}
+fn defaut_pause_distant_s() -> u32 {
+    5
+}
+fn defaut_reprise_seuil_mo() -> u32 {
+    8
+}
+fn est_vrai(v: &bool) -> bool {
+    *v
+}
+fn est_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+fn est_vide(v: &str) -> bool {
+    v.is_empty()
+}
+
+/// Options d'un côté distant (sections `[distant.gauche]` et
+/// `[distant.droite]`). Toutes facultatives ; une valeur par défaut n'est pas
+/// réécrite. Les secrets ne sont jamais dans le profil : `identifiant` et
+/// `phrase_cle` sont des NOMS d'entrées du coffre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OptionsDistant {
+    /// NOM d'une entrée du coffre (utilisateur et mot de passe ; le mot de
+    /// passe peut être vide pour une authentification par clé). Vide : FTP
+    /// anonyme ; refusé en SFTP.
+    #[serde(skip_serializing_if = "est_vide")]
+    pub identifiant: String,
+    /// SFTP : clé privée OpenSSH (ed25519, RSA, ECDSA) ou PuTTY. Variables
+    /// développées ; relative : comme `gauche`/`droite`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cle_privee: Option<PathBuf>,
+    /// SFTP : NOM de l'entrée du coffre dont le mot de passe est la phrase de
+    /// passe de la clé. Vide : clé non chiffrée.
+    #[serde(skip_serializing_if = "est_vide")]
+    pub phrase_cle: String,
+    /// SFTP : empreinte imposée de la clé d'hôte (`SHA256:base64`, sortie de
+    /// `ssh-keygen -lf`). Présente : comparaison stricte, rien n'est mémorisé.
+    #[serde(skip_serializing_if = "est_vide")]
+    pub cle_hote: String,
+    /// SFTP : comportement face à un hôte inconnu.
+    #[serde(skip_serializing_if = "est_defaut")]
+    pub premier_contact: PremierContact,
+    /// FTPS : SHA-256 du certificat du serveur (hexadécimal, avec ou sans
+    /// « : »). Seul moyen d'accepter un certificat auto-signé.
+    #[serde(skip_serializing_if = "est_vide")]
+    pub empreinte_certificat: String,
+    #[serde(skip_serializing_if = "est_defaut")]
+    pub mode_ftp: ModeFtp,
+    #[serde(skip_serializing_if = "est_defaut")]
+    pub liste: ModeListe,
+    /// FTP avec `LIST` : date exacte de chaque fichier lue par `MDTM`.
+    #[serde(skip_serializing_if = "est_vrai")]
+    pub mdtm_par_fichier: bool,
+    #[serde(skip_serializing_if = "est_defaut")]
+    pub encodage: Encodage,
+    #[serde(skip_serializing_if = "est_defaut")]
+    pub pose_date: PoseDate,
+    /// FTP : correction (secondes) d'un serveur qui donne l'heure locale au
+    /// lieu d'UTC.
+    #[serde(skip_serializing_if = "est_zero_i64")]
+    pub decalage_dates_s: i64,
+    /// Délai de connexion et de négociation, en secondes.
+    #[serde(skip_serializing_if = "est_delai_connexion_defaut")]
+    pub delai_connexion_s: u32,
+    /// Délai d'inactivité d'une commande ou d'un transfert, en secondes.
+    #[serde(skip_serializing_if = "est_delai_operation_defaut")]
+    pub delai_operation_s: u32,
+    /// Reconnexions et reprises après une coupure (0 = échec immédiat).
+    #[serde(skip_serializing_if = "est_essais_defaut")]
+    pub essais: u32,
+    /// Pause entre deux reconnexions, en secondes.
+    #[serde(skip_serializing_if = "est_pause_defaut")]
+    pub pause_s: u32,
+    /// Reprise des transferts coupés (dans l'exécution et d'une exécution à l'autre).
+    #[serde(skip_serializing_if = "est_vrai")]
+    pub reprise: bool,
+    /// Taille minimale (Mio) d'un fichier inscrit au registre de reprise.
+    #[serde(skip_serializing_if = "est_seuil_defaut")]
+    pub reprise_seuil_mo: u32,
+    /// Traduction des noms (décision issue de la spécification C) : à la
+    /// lecture d'un serveur, `: * ? " < > |` et l'espace final deviennent
+    /// `%3A %2A %3F %22 %3C %3E %7C %20` (et `%` devient `%25`) ; retraduction
+    /// à l'envoi. Vrai par défaut.
+    #[serde(skip_serializing_if = "est_vrai")]
+    pub traduire_noms: bool,
+}
+
+fn est_delai_connexion_defaut(v: &u32) -> bool {
+    *v == defaut_delai_connexion_s()
+}
+fn est_delai_operation_defaut(v: &u32) -> bool {
+    *v == defaut_delai_operation_s()
+}
+fn est_essais_defaut(v: &u32) -> bool {
+    *v == defaut_essais_distant()
+}
+fn est_pause_defaut(v: &u32) -> bool {
+    *v == defaut_pause_distant_s()
+}
+fn est_seuil_defaut(v: &u32) -> bool {
+    *v == defaut_reprise_seuil_mo()
+}
+
+impl Default for OptionsDistant {
+    fn default() -> Self {
+        OptionsDistant {
+            identifiant: String::new(),
+            cle_privee: None,
+            phrase_cle: String::new(),
+            cle_hote: String::new(),
+            premier_contact: PremierContact::Memoriser,
+            empreinte_certificat: String::new(),
+            mode_ftp: ModeFtp::Passif,
+            liste: ModeListe::Auto,
+            mdtm_par_fichier: true,
+            encodage: Encodage::Auto,
+            pose_date: PoseDate::Auto,
+            decalage_dates_s: 0,
+            delai_connexion_s: defaut_delai_connexion_s(),
+            delai_operation_s: defaut_delai_operation_s(),
+            essais: defaut_essais_distant(),
+            pause_s: defaut_pause_distant_s(),
+            reprise: true,
+            reprise_seuil_mo: defaut_reprise_seuil_mo(),
+            traduire_noms: true,
+        }
+    }
+}
+
+/// Options des côtés distants du profil (sections `[distant.gauche]` et
+/// `[distant.droite]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Distant {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gauche: Option<OptionsDistant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub droite: Option<OptionsDistant>,
+}
+
+impl Distant {
+    /// Section d'un côté, si elle est présente.
+    pub fn cote(&self, c: CoteProfil) -> Option<&OptionsDistant> {
+        match c {
+            CoteProfil::Gauche => self.gauche.as_ref(),
+            CoteProfil::Droite => self.droite.as_ref(),
+        }
+    }
+}
+
+/// Une empreinte de certificat valide : 32 octets en hexadécimal, avec ou sans
+/// « : », casse indifférente.
+pub fn empreinte_certificat_valide(texte: &str) -> bool {
+    let hex: String = texte.chars().filter(|c| *c != ':').collect();
+    hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Vrai si la valeur est celle par défaut (le champ n'est alors pas écrit :
 /// un profil v0.2 enregistré par la v0.3 reste identique).
 fn est_defaut<T: Default + PartialEq>(v: &T) -> bool {
@@ -528,6 +757,12 @@ fn schema_profil() -> serde_json::Value {
     p.reseau.gauche = Some(ConnexionReseau::default());
     p.reseau.droite = Some(ConnexionReseau::default());
     let mut v = to_value(&p).unwrap_or_default();
+    // Sections distantes : toutes les clés, même celles omises car par défaut.
+    let distant = OptionsDistant {
+        cle_privee: Some(PathBuf::new()),
+        ..OptionsDistant::default()
+    };
+    let distant = schema_options_distant(&distant);
     if let Some(o) = v.as_object_mut() {
         o.insert("elevation".into(), to_value(Elevation::default()).unwrap());
         o.insert("securite".into(), to_value(Securite::default()).unwrap());
@@ -539,6 +774,42 @@ fn schema_profil() -> serde_json::Value {
             to_value(Compression::default()).unwrap(),
         );
         o.insert("variables".into(), serde_json::json!({}));
+        o.insert(
+            "distant".into(),
+            serde_json::json!({"gauche": distant.clone(), "droite": distant}),
+        );
+    }
+    v
+}
+
+/// Toutes les clés d'une section distante (y compris celles que la
+/// sérialisation omet quand elles valent leur défaut).
+fn schema_options_distant(o: &OptionsDistant) -> serde_json::Value {
+    use serde_json::{json, to_value};
+    let mut v = to_value(o).unwrap_or_default();
+    if let Some(m) = v.as_object_mut() {
+        for (cle, val) in [
+            ("identifiant", json!("")),
+            ("phrase_cle", json!("")),
+            ("cle_hote", json!("")),
+            ("premier_contact", json!("memoriser")),
+            ("empreinte_certificat", json!("")),
+            ("mode_ftp", json!("passif")),
+            ("liste", json!("auto")),
+            ("mdtm_par_fichier", json!(true)),
+            ("encodage", json!("auto")),
+            ("pose_date", json!("auto")),
+            ("decalage_dates_s", json!(0)),
+            ("delai_connexion_s", json!(0)),
+            ("delai_operation_s", json!(0)),
+            ("essais", json!(0)),
+            ("pause_s", json!(0)),
+            ("reprise", json!(true)),
+            ("reprise_seuil_mo", json!(0)),
+            ("traduire_noms", json!(true)),
+        ] {
+            m.entry(cle).or_insert(val);
+        }
     }
     v
 }
@@ -652,6 +923,11 @@ pub struct Profil {
     /// Compression et chiffrement de la destination (v0.3).
     #[serde(default, skip_serializing_if = "est_defaut")]
     pub compression: Compression,
+    /// Options des côtés distants (v0.4) : sections `[distant.gauche]` et
+    /// `[distant.droite]`. Le côté distant lui-même est désigné par une URL
+    /// dans `gauche` ou `droite`.
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub distant: Distant,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub programme_avant: Option<Programme>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -703,6 +979,7 @@ impl Profil {
             reseau: Reseau::default(),
             secrets: Secrets::default(),
             compression: Compression::default(),
+            distant: Distant::default(),
             programme_avant: None,
             programme_apres: None,
             dossier_etat: None,
@@ -751,10 +1028,13 @@ impl Profil {
     /// - `aes256` sans compression ou sans `mot_de_passe` ;
     /// - un `niveau` supérieur à 9 ;
     /// - `suivre` en `synchro` ;
-    /// - `securite.comparer` sans `copier`, ou en `synchro`.
+    /// - `securite.comparer` sans `copier`, ou en `synchro` ;
+    /// - les règles des côtés distants (v0.4), voir [`Profil::verifier_distant`].
     ///
-    /// Un profil v0.2 est toujours cohérent.
+    /// Un profil v0.2 ou v0.3 (sans URL ni section `distant`) est toujours
+    /// cohérent s'il l'était en v0.3.
     pub fn verifier_coherence(&self) -> Result<()> {
+        self.verifier_distant()?;
         let refus = |m: &str| Err(Erreur::Profil(m.to_string()));
         let c = &self.compression;
         let compresse = c.mode != ModeCompression::Aucune;
@@ -844,6 +1124,141 @@ impl Profil {
         Ok(())
     }
 
+    /// Racine d'un côté : dossier local (ou UNC), ou cible distante si le
+    /// champ est une URL `ftp://`, `ftpes://`, `ftps://` ou `sftp://`. Un autre
+    /// protocole (`http://`…) ou une URL invalide est une erreur.
+    pub fn racine(&self, c: CoteProfil) -> Result<Racine> {
+        let chemin = match c {
+            CoteProfil::Gauche => &self.gauche,
+            CoteProfil::Droite => &self.droite,
+        };
+        Ok(match analyser_url(&chemin.to_string_lossy())? {
+            Some(cible) => Racine::Distante(cible),
+            None => Racine::Locale(chemin.clone()),
+        })
+    }
+
+    /// Un côté au moins est une URL distante valide. Le moteur emprunte alors
+    /// la branche distante ; sinon, le chemin disque → disque v0.3 est inchangé.
+    pub fn est_distant(&self) -> bool {
+        [CoteProfil::Gauche, CoteProfil::Droite]
+            .into_iter()
+            .any(|c| matches!(self.racine(c), Ok(Racine::Distante(_))))
+    }
+
+    /// Options distantes d'un côté (valeurs par défaut si la section est absente).
+    pub fn options_distant(&self, c: CoteProfil) -> OptionsDistant {
+        self.distant.cote(c).cloned().unwrap_or_default()
+    }
+
+    /// Règles de cohérence des côtés distants (`docs/PLAN_v0.4.md` §3.4).
+    /// Refuse, avec un message clair :
+    ///
+    /// - une URL invalide ou d'un protocole inconnu ;
+    /// - une section `distant.<côté>` pour un côté local, ou `reseau.<côté>`
+    ///   pour un côté distant ;
+    /// - deux URL du même serveur dont les chemins sont identiques ou imbriqués ;
+    /// - avec un côté distant : une compression, `securite.copier` ou
+    ///   `securite.comparer`, `copier_lien` ou `liens_physiques` ;
+    /// - `suivre` quand la gauche (côté lu) est distante ;
+    /// - `verrous.vss` autre que `non` sans côté local lu (gauche distante en
+    ///   sauvegarde ou miroir, ou deux côtés distants) ;
+    /// - en FTP : `cle_privee`, `phrase_cle`, `cle_hote`, `premier_contact` ;
+    /// - en SFTP : `empreinte_certificat`, `mode_ftp`, `liste`,
+    ///   `mdtm_par_fichier`, `encodage`, `pose_date`, `decalage_dates_s`, et un
+    ///   `identifiant` vide ;
+    /// - `empreinte_certificat` en `ftp://` (sans TLS) ou mal formée (32 octets
+    ///   hexadécimaux) ; `cle_hote` mal formée (`SHA256:` + base64 de 32 octets).
+    pub fn verifier_distant(&self) -> Result<()> {
+        let refus = |m: String| Err(Erreur::Profil(m));
+        let rg = self.racine(CoteProfil::Gauche)?;
+        let rd = self.racine(CoteProfil::Droite)?;
+        for (c, r) in [(CoteProfil::Gauche, &rg), (CoteProfil::Droite, &rd)] {
+            let nom = c.nom();
+            let section_reseau = match c {
+                CoteProfil::Gauche => self.reseau.gauche.is_some(),
+                CoteProfil::Droite => self.reseau.droite.is_some(),
+            };
+            match r {
+                Racine::Locale(_) => {
+                    if self.distant.cote(c).is_some() {
+                        return refus(format!(
+                            "la section distant.{nom} est définie, mais « {nom} » n'est pas une \
+                             URL (ftp://, ftpes://, ftps:// ou sftp://)"
+                        ));
+                    }
+                }
+                Racine::Distante(cible) => {
+                    if section_reseau {
+                        return refus(format!(
+                            "la section reseau.{nom} est incompatible avec un côté distant \
+                             (« {nom} » est une URL)"
+                        ));
+                    }
+                    verifier_options_distant(nom, cible.protocole, &self.options_distant(c))?;
+                }
+            }
+        }
+        if let (Racine::Distante(a), Racine::Distante(b)) = (&rg, &rd) {
+            if a.recouvre(b) {
+                return refus(
+                    "les emplacements distants gauche et droite sont identiques ou imbriqués \
+                     (même serveur ; un chemin « ~ » et un chemin absolu ne sont pas comparables : \
+                     utilisez deux chemins absolus)"
+                        .into(),
+                );
+            }
+        }
+        let g_distant = rg.est_distante();
+        let d_distant = rd.est_distante();
+        if !g_distant && !d_distant {
+            return Ok(());
+        }
+        if self.compression.mode != ModeCompression::Aucune {
+            return refus(
+                "la compression est incompatible avec un emplacement distant (ZIP distant \
+                 non pris en charge)"
+                    .into(),
+            );
+        }
+        if self.securite.copier || self.securite.comparer {
+            return refus(
+                "securite.copier et securite.comparer sont incompatibles avec un emplacement \
+                 distant"
+                    .into(),
+            );
+        }
+        if self.liens.fichiers == TraitementLien::CopierLien
+            || self.liens.dossiers == TraitementLien::CopierLien
+            || self.liens.liens_physiques
+        {
+            return refus(
+                "liens = copier_lien et liens.liens_physiques sont incompatibles avec un \
+                 emplacement distant"
+                    .into(),
+            );
+        }
+        if g_distant
+            && (self.liens.fichiers == TraitementLien::Suivre
+                || self.liens.dossiers == TraitementLien::Suivre)
+        {
+            return refus(
+                "liens = suivre est incompatible avec une gauche distante (les liens distants \
+                 sont toujours ignorés)"
+                    .into(),
+            );
+        }
+        let cote_local_lu = !g_distant || (self.mode == Mode::Synchro && !d_distant);
+        if self.verrous.vss != ModeVss::Non && !cote_local_lu {
+            return refus(
+                "verrous.vss exige un côté local lu (les instantanés ne concernent que le \
+                 disque local)"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Nom de profil utilisable dans un nom de fichier.
     pub fn nom_fichier(&self) -> String {
         let nom: String = self
@@ -863,6 +1278,74 @@ impl Profil {
             nom
         }
     }
+}
+
+/// Options d'une section distante selon le protocole de son URL.
+fn verifier_options_distant(cote: &str, protocole: Protocole, o: &OptionsDistant) -> Result<()> {
+    let refus = |m: String| Err(Erreur::Profil(m));
+    let defaut = OptionsDistant::default();
+    if protocole.est_ftp() {
+        let interdites = [
+            ("cle_privee", o.cle_privee.is_some()),
+            ("phrase_cle", !o.phrase_cle.is_empty()),
+            ("cle_hote", !o.cle_hote.is_empty()),
+            (
+                "premier_contact",
+                o.premier_contact != defaut.premier_contact,
+            ),
+        ];
+        if let Some((cle, _)) = interdites.iter().find(|(_, presente)| *presente) {
+            return refus(format!(
+                "distant.{cote}.{cle} ne s'applique qu'à SFTP (« {cote} » est une URL {}://)",
+                protocole.schema()
+            ));
+        }
+        if !o.empreinte_certificat.is_empty() {
+            if !protocole.est_tls() {
+                return refus(format!(
+                    "distant.{cote}.empreinte_certificat exige FTP chiffré (ftpes:// ou ftps://), \
+                     pas ftp://"
+                ));
+            }
+            if !empreinte_certificat_valide(&o.empreinte_certificat) {
+                return refus(format!(
+                    "distant.{cote}.empreinte_certificat doit être le SHA-256 du certificat : \
+                     64 chiffres hexadécimaux (« : » permis)"
+                ));
+            }
+        }
+    } else {
+        let interdites = [
+            ("empreinte_certificat", !o.empreinte_certificat.is_empty()),
+            ("mode_ftp", o.mode_ftp != defaut.mode_ftp),
+            ("liste", o.liste != defaut.liste),
+            (
+                "mdtm_par_fichier",
+                o.mdtm_par_fichier != defaut.mdtm_par_fichier,
+            ),
+            ("encodage", o.encodage != defaut.encodage),
+            ("pose_date", o.pose_date != defaut.pose_date),
+            ("decalage_dates_s", o.decalage_dates_s != 0),
+        ];
+        if let Some((cle, _)) = interdites.iter().find(|(_, presente)| *presente) {
+            return refus(format!(
+                "distant.{cote}.{cle} ne s'applique qu'à FTP (« {cote} » est une URL sftp://)"
+            ));
+        }
+        if o.identifiant.trim().is_empty() {
+            return refus(format!(
+                "distant.{cote}.identifiant est obligatoire en SFTP (nom d'une entrée du coffre \
+                 de secrets : utilisateur, et mot de passe éventuel)"
+            ));
+        }
+        if !o.cle_hote.is_empty() && !crate::distant::hotes_connus::empreinte_valide(&o.cle_hote) {
+            return refus(format!(
+                "distant.{cote}.cle_hote doit être une empreinte SHA-256 de la forme \
+                 « SHA256:… » (sortie de ssh-keygen -lf)"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1360,6 +1843,481 @@ vss = "toujours"
         let p = Profil::charger(&f).unwrap();
         assert_eq!(p.champs_inconnus, vec!["liens.traitement"]);
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn profil_v03_enregistre_sans_section_distant() {
+        let p = Profil::nouveau("essai", "g", "d", Mode::Miroir);
+        let texte = toml::to_string_pretty(&p).unwrap();
+        assert!(!texte.contains("distant"), "{texte}");
+        assert!(!p.est_distant());
+        assert_eq!(
+            p.racine(CoteProfil::Gauche).unwrap(),
+            Racine::Locale("g".into())
+        );
+        assert_eq!(
+            p.options_distant(CoteProfil::Droite),
+            OptionsDistant::default()
+        );
+    }
+
+    #[test]
+    fn exemples_v04_du_plan() {
+        let a = r#"
+nom = "Photos vers NAS"
+gauche = 'D:\Photos'
+droite = "sftp://nas.local/srv/sauvegardes/photos"
+mode = "miroir"
+
+[versions]
+droite = true
+max_versions = 3
+
+[distant.droite]
+identifiant = "nas-sftp"
+cle_privee = 'D:\cles\id_ed25519'
+phrase_cle = "nas-sftp-phrase"
+"#;
+        let p: Profil = toml::from_str(a).unwrap();
+        assert!(p.est_distant());
+        assert!(
+            p.verifier_coherence().is_ok(),
+            "{:?}",
+            p.verifier_coherence()
+        );
+        let o = p.options_distant(CoteProfil::Droite);
+        assert_eq!(o.identifiant, "nas-sftp");
+        assert!(o.traduire_noms && o.reprise && o.mdtm_par_fichier);
+        assert_eq!((o.essais, o.pause_s, o.reprise_seuil_mo), (3, 5, 8));
+        assert_eq!((o.delai_connexion_s, o.delai_operation_s), (15, 60));
+        match p.racine(CoteProfil::Droite).unwrap() {
+            Racine::Distante(c) => {
+                assert_eq!(
+                    c.description(),
+                    "sftp://nas.local:22/srv/sauvegardes/photos"
+                )
+            }
+            r => panic!("{r:?}"),
+        }
+        assert!(champs_inconnus(&toml::from_str::<serde_json::Value>(a).unwrap()).is_empty());
+        let texte = toml::to_string_pretty(&p).unwrap();
+        // Les valeurs par défaut ne sont pas réécrites.
+        for absent in [
+            "traduire_noms",
+            "essais = 3",
+            "reprise =",
+            "mode_ftp",
+            "premier_contact",
+        ] {
+            assert!(!texte.contains(absent), "{absent} dans :\n{texte}");
+        }
+        let relu: Profil = toml::from_str(&texte).unwrap();
+        assert_eq!(relu, p);
+
+        let b = r#"
+nom = "Site web"
+gauche = "ftpes://192.168.1.20/www"
+droite = 'E:\Sauvegardes\www'
+mode = "sauvegarde"
+
+[distant.gauche]
+identifiant = "ftp-site"
+empreinte_certificat = "3A:9F:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:C2"
+liste = "list"
+mdtm_par_fichier = false
+pose_date = "site_utime"
+traduire_noms = false
+decalage_dates_s = -3600
+"#;
+        let p: Profil = toml::from_str(b).unwrap();
+        assert!(
+            p.verifier_coherence().is_ok(),
+            "{:?}",
+            p.verifier_coherence()
+        );
+        let o = p.options_distant(CoteProfil::Gauche);
+        assert_eq!(
+            (o.liste, o.pose_date),
+            (ModeListe::List, PoseDate::SiteUtime)
+        );
+        assert!(!o.mdtm_par_fichier && !o.traduire_noms);
+        let texte = toml::to_string_pretty(&p).unwrap();
+        assert!(texte.contains("traduire_noms = false"), "{texte}");
+        let relu: Profil = toml::from_str(&texte).unwrap();
+        assert_eq!(relu, p);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(serde_json::from_value::<Profil>(v).unwrap(), p);
+    }
+
+    #[test]
+    fn champ_inconnu_en_section_distante() {
+        let t = format!("{BASE}[distant.droite]\nidentifiant = \"x\"\nmot_de_passe = \"y\"\n");
+        assert_eq!(inconnus(&t), vec!["distant.droite.mot_de_passe"]);
+        let t = format!("{BASE}[distant.milieu]\nidentifiant = \"x\"\n");
+        assert_eq!(inconnus(&t), vec!["distant.milieu"]);
+    }
+
+    fn distant(gauche: &str, droite: &str, mode: Mode, f: impl FnOnce(&mut Profil)) -> Profil {
+        let mut x = Profil::nouveau("t", gauche, droite, mode);
+        f(&mut x);
+        x
+    }
+
+    fn sftp(identifiant: &str) -> Option<OptionsDistant> {
+        Some(OptionsDistant {
+            identifiant: identifiant.into(),
+            ..OptionsDistant::default()
+        })
+    }
+
+    #[test]
+    fn coherence_distante_table() {
+        use Mode::{Miroir, Sauvegarde, Synchro};
+        const EMPREINTE: &str = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+        let hex = "ab".repeat(32);
+        let ok_sftp = |x: &mut Profil| x.distant.droite = sftp("nas");
+        let cas: Vec<(&str, Profil, Option<&str>)> = vec![
+            (
+                "ftp en droite sans section",
+                distant("g", "ftp://h/x", Sauvegarde, |_| {}),
+                None,
+            ),
+            (
+                "sftp complet",
+                distant("g", "sftp://h/x", Miroir, ok_sftp),
+                None,
+            ),
+            (
+                "sftp sans section",
+                distant("g", "sftp://h/x", Miroir, |_| {}),
+                Some("identifiant est obligatoire"),
+            ),
+            (
+                "sftp identifiant vide",
+                distant("g", "sftp://h/x", Miroir, |x| x.distant.droite = sftp(" ")),
+                Some("identifiant est obligatoire"),
+            ),
+            (
+                "protocole inconnu",
+                distant("g", "http://h/x", Miroir, |_| {}),
+                Some("protocole non pris en charge"),
+            ),
+            (
+                "URL invalide",
+                distant("g", "sftp://u:p@h/x", Miroir, |_| {}),
+                Some("identifiants interdits"),
+            ),
+            (
+                "section distante pour un côté local",
+                distant("g", "d", Miroir, |x| x.distant.gauche = sftp("a")),
+                Some("distant.gauche est définie"),
+            ),
+            (
+                "reseau pour un côté distant",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.reseau.droite = Some(ConnexionReseau::default())
+                }),
+                Some("reseau.droite"),
+            ),
+            (
+                "compression",
+                distant("g", "ftp://h/x", Sauvegarde, |x| {
+                    x.compression.mode = ModeCompression::ParFichier
+                }),
+                Some("compression"),
+            ),
+            (
+                "securite.copier",
+                distant("g", "ftp://h/x", Sauvegarde, |x| x.securite.copier = true),
+                Some("securite"),
+            ),
+            (
+                "copier_lien",
+                distant("ftp://h/x", "d", Sauvegarde, |x| {
+                    x.liens.fichiers = TraitementLien::CopierLien
+                }),
+                Some("copier_lien"),
+            ),
+            (
+                "liens_physiques",
+                distant("g", "ftp://h/x", Synchro, |x| {
+                    x.liens.liens_physiques = true
+                }),
+                Some("liens_physiques"),
+            ),
+            (
+                "suivre gauche distante",
+                distant("ftp://h/x", "d", Miroir, |x| {
+                    x.liens.dossiers = TraitementLien::Suivre
+                }),
+                Some("suivre"),
+            ),
+            (
+                "suivre gauche locale",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.liens.dossiers = TraitementLien::Suivre
+                }),
+                None,
+            ),
+            (
+                "vss gauche locale",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.verrous.vss = ModeVss::Toujours
+                }),
+                None,
+            ),
+            (
+                "vss gauche distante en miroir",
+                distant("ftp://h/x", "d", Miroir, |x| {
+                    x.verrous.vss = ModeVss::SiVerrouille
+                }),
+                Some("verrous.vss"),
+            ),
+            (
+                "vss gauche distante en synchro",
+                distant("ftp://h/x", "d", Synchro, |x| {
+                    x.verrous.vss = ModeVss::SiVerrouille
+                }),
+                None,
+            ),
+            (
+                "vss deux côtés distants",
+                distant("ftp://a/x", "ftp://b/y", Synchro, |x| {
+                    x.verrous.vss = ModeVss::Toujours
+                }),
+                Some("verrous.vss"),
+            ),
+            (
+                "deux distants distincts",
+                distant("ftps://a/x", "sftp://b/y", Synchro, |x| {
+                    x.distant.droite = sftp("b")
+                }),
+                None,
+            ),
+            (
+                "deux distants identiques",
+                distant("ftp://a/x", "ftpes://a/x/", Synchro, |_| {}),
+                Some("identiques ou imbriqués"),
+            ),
+            (
+                "deux distants imbriqués",
+                distant("ftp://a/x", "ftp://a:21/x/y", Miroir, |_| {}),
+                Some("identiques ou imbriqués"),
+            ),
+            (
+                "même hôte, autre port",
+                distant("ftp://a/x", "ftp://a:2121/x", Miroir, |_| {}),
+                None,
+            ),
+            (
+                "cle_privee en FTP",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        cle_privee: Some("k".into()),
+                        ..Default::default()
+                    })
+                }),
+                Some("cle_privee ne s'applique qu'à SFTP"),
+            ),
+            (
+                "phrase_cle en FTP",
+                distant("g", "ftps://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        phrase_cle: "p".into(),
+                        ..Default::default()
+                    })
+                }),
+                Some("phrase_cle"),
+            ),
+            (
+                "cle_hote en FTP",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        cle_hote: EMPREINTE.into(),
+                        ..Default::default()
+                    })
+                }),
+                Some("cle_hote"),
+            ),
+            (
+                "premier_contact en FTP",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        premier_contact: PremierContact::Refuser,
+                        ..Default::default()
+                    })
+                }),
+                Some("premier_contact"),
+            ),
+            (
+                "empreinte_certificat en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        empreinte_certificat: hex.clone(),
+                        ..Default::default()
+                    })
+                }),
+                Some("empreinte_certificat ne s'applique qu'à FTP"),
+            ),
+            (
+                "mode_ftp en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        mode_ftp: ModeFtp::Actif,
+                        ..Default::default()
+                    })
+                }),
+                Some("mode_ftp"),
+            ),
+            (
+                "liste en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        liste: ModeListe::Mlsd,
+                        ..Default::default()
+                    })
+                }),
+                Some("liste"),
+            ),
+            (
+                "encodage en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        encodage: Encodage::Latin1,
+                        ..Default::default()
+                    })
+                }),
+                Some("encodage"),
+            ),
+            (
+                "pose_date en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        pose_date: PoseDate::Mdtm,
+                        ..Default::default()
+                    })
+                }),
+                Some("pose_date"),
+            ),
+            (
+                "decalage en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        decalage_dates_s: 3600,
+                        ..Default::default()
+                    })
+                }),
+                Some("decalage_dates_s"),
+            ),
+            (
+                "mdtm_par_fichier en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        mdtm_par_fichier: false,
+                        ..Default::default()
+                    })
+                }),
+                Some("mdtm_par_fichier"),
+            ),
+            (
+                "traduire_noms en SFTP",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        traduire_noms: false,
+                        ..Default::default()
+                    })
+                }),
+                None,
+            ),
+            (
+                "empreinte en ftp://",
+                distant("g", "ftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        empreinte_certificat: hex.clone(),
+                        ..Default::default()
+                    })
+                }),
+                Some("exige FTP chiffré"),
+            ),
+            (
+                "empreinte en ftpes://",
+                distant("g", "ftpes://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        empreinte_certificat: hex.clone(),
+                        ..Default::default()
+                    })
+                }),
+                None,
+            ),
+            (
+                "empreinte avec deux-points",
+                distant("g", "ftps://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        empreinte_certificat: hex
+                            .as_bytes()
+                            .chunks(2)
+                            .map(|c| std::str::from_utf8(c).unwrap().to_uppercase())
+                            .collect::<Vec<_>>()
+                            .join(":"),
+                        ..Default::default()
+                    })
+                }),
+                None,
+            ),
+            (
+                "empreinte trop courte",
+                distant("g", "ftps://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        empreinte_certificat: "abcd".into(),
+                        ..Default::default()
+                    })
+                }),
+                Some("64 chiffres"),
+            ),
+            (
+                "cle_hote valide",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        cle_hote: EMPREINTE.into(),
+                        ..Default::default()
+                    })
+                }),
+                None,
+            ),
+            (
+                "cle_hote mal formée",
+                distant("g", "sftp://h/x", Miroir, |x| {
+                    x.distant.droite = Some(OptionsDistant {
+                        identifiant: "n".into(),
+                        cle_hote: "SHA256:abc".into(),
+                        ..Default::default()
+                    })
+                }),
+                Some("cle_hote doit être"),
+            ),
+            (
+                "FTP anonyme en gauche",
+                distant("ftp://h/pub", "d", Sauvegarde, |_| {}),
+                None,
+            ),
+        ];
+        for (nom, profil, attendu) in cas {
+            let r = profil.verifier_coherence();
+            match (attendu, r) {
+                (None, Ok(())) => {}
+                (Some(m), Err(Erreur::Profil(e))) => assert!(e.contains(m), "{nom} : {e}"),
+                (a, r) => panic!("{nom} : attendu {a:?}, obtenu {r:?}"),
+            }
+        }
     }
 
     #[test]

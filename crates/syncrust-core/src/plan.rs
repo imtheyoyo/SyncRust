@@ -95,6 +95,8 @@ enum Difference {
 
 struct Contexte<'a> {
     profil: &'a Profil,
+    /// Comparaison du contenu (`methode_lente`) : disque, ou emplacements (v0.4).
+    comparateur: &'a mut dyn ComparateurContenu,
     mode: Mode,
     tol: Tolerance,
     base: Option<&'a Etat>,
@@ -191,9 +193,10 @@ impl Contexte<'_> {
                 if !self.profil.decisions.methode_lente {
                     return Difference::Aucune;
                 }
-                let pg = joindre(&self.profil.gauche, &g.chemin_relatif);
-                let pd = joindre(&self.profil.droite, &d.chemin_relatif);
-                match contenus_identiques(&pg, &pd) {
+                match self
+                    .comparateur
+                    .identiques(&g.chemin_relatif, &d.chemin_relatif)
+                {
                     Ok(true) => Difference::Aucune,
                     Ok(false) => Difference::ContenuMemeDate,
                     Err(e) => {
@@ -303,6 +306,29 @@ fn maintenant_secondes() -> i64 {
     }
 }
 
+/// Comparaison du contenu de deux fichiers présents des deux côtés
+/// (`decisions.methode_lente`), par chemins relatifs. Une erreur donne un
+/// avertissement et le fichier est considéré identique.
+pub trait ComparateurContenu {
+    fn identiques(&mut self, gauche: &str, droite: &str) -> std::io::Result<bool>;
+}
+
+/// Comparateur du disque : hachage des fichiers sous les racines du profil
+/// (comportement v0.2, inchangé).
+pub struct ComparateurDisque<'a> {
+    pub racine_gauche: &'a std::path::Path,
+    pub racine_droite: &'a std::path::Path,
+}
+
+impl ComparateurContenu for ComparateurDisque<'_> {
+    fn identiques(&mut self, gauche: &str, droite: &str) -> std::io::Result<bool> {
+        contenus_identiques(
+            &joindre(self.racine_gauche, gauche),
+            &joindre(self.racine_droite, droite),
+        )
+    }
+}
+
 /// Calcule le plan. `gauche` et `droite` viennent de [`crate::scan::scanner`] ;
 /// `base` n'est utilisé qu'en mode synchro. Les racines `profil.gauche` et
 /// `profil.droite` ne sont lues que pour hacher les contenus (`methode_lente`).
@@ -324,8 +350,28 @@ pub fn planifier_a(
     base: Option<&Etat>,
     maintenant: i64,
 ) -> Plan {
+    let mut comparateur = ComparateurDisque {
+        racine_gauche: &profil.gauche,
+        racine_droite: &profil.droite,
+    };
+    planifier_avec(profil, gauche, droite, base, maintenant, &mut comparateur)
+}
+
+/// Comme [`planifier_a`], avec la comparaison du contenu (`methode_lente`)
+/// fournie : [`ComparateurDisque`] pour le disque (c'est ce que fait
+/// [`planifier_a`]), `distant::ComparateurEmplacements` dès qu'un côté est
+/// distant.
+pub fn planifier_avec(
+    profil: &Profil,
+    gauche: &BTreeMap<String, Entree>,
+    droite: &BTreeMap<String, Entree>,
+    base: Option<&Etat>,
+    maintenant: i64,
+    comparateur: &mut dyn ComparateurContenu,
+) -> Plan {
     let mut ctx = Contexte {
         profil,
+        comparateur,
         mode: profil.mode,
         tol: Tolerance::depuis_profil(profil),
         base: if profil.mode == Mode::Synchro {

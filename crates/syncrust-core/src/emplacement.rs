@@ -1,9 +1,17 @@
 //! Emplacement : destination qui n'est pas un dossier ordinaire (archive ZIP en
 //! v0.3, FTP/SFTP en v0.4).
 //!
-//! Le trait est SYNCHRONE (pas d'asynchrone dans le cœur). Le disque local ne
-//! passe PAS par ce trait : `executer.rs` garde ses copies sûres. Le trait ne
-//! sert qu'à la destination quand la compression est activée.
+//! Le trait est SYNCHRONE (pas d'asynchrone dans le cœur). Un profil dont les
+//! deux côtés sont locaux ne passe PAS par ce trait : `executer.rs` garde ses
+//! copies sûres, et le trait ne sert qu'à la destination quand la compression
+//! est activée. Dès qu'un côté est distant (v0.4), les DEUX côtés sont vus à
+//! travers ce trait (le côté local par `distant::local::EmplacementLocal`).
+//!
+//! Les méthodes v0.4 ([`Emplacement::lister_dossier`],
+//! [`Emplacement::ouvrir_lecture`], [`Emplacement::renommer`]…) ont une
+//! implémentation par défaut « non pris en charge » : les archives ZIP n'ont
+//! rien à faire. Les chemins sont relatifs à la racine de l'emplacement,
+//! séparés par `/` ; le chemin vide désigne la racine elle-même.
 //!
 //! [`executer_vers_emplacement`] exécute un plan vers un emplacement : seules les
 //! actions « gauche vers droite » (copies, créations de dossier) et les
@@ -37,6 +45,142 @@ pub struct Ecriture {
     pub octets: u64,
     /// Version de l'ancien contenu conservée (`$SRV$`), le cas échéant.
     pub version: Option<PathBuf>,
+    /// Position à partir de laquelle le transfert a été repris (0 : aucune
+    /// reprise). Compté dans `Rapport::reprises` et `Rapport::octets_repris`.
+    pub repris_depuis: u64,
+    /// Reconnexions faites pendant l'écriture.
+    pub reconnexions: u32,
+    /// La date de la source a été posée sur le fichier écrit (et relue, pour
+    /// un emplacement distant). Faux : la table des dates prend le relais.
+    pub date_posee: bool,
+}
+
+/// Flux source d'une écriture : un `Read` qu'on peut repositionner, pour
+/// reprendre un transfert coupé à la position confirmée par le serveur.
+pub trait Source: std::io::Read {
+    /// Place la lecture à `position` (octets depuis le début).
+    fn repositionner(&mut self, position: u64) -> std::io::Result<()>;
+}
+
+impl Source for std::fs::File {
+    fn repositionner(&mut self, position: u64) -> std::io::Result<()> {
+        use std::io::Seek;
+        self.seek(std::io::SeekFrom::Start(position)).map(|_| ())
+    }
+}
+
+impl<T: AsRef<[u8]>> Source for std::io::Cursor<T> {
+    fn repositionner(&mut self, position: u64) -> std::io::Result<()> {
+        self.set_position(position);
+        Ok(())
+    }
+}
+
+/// Options d'une écriture décidées par l'exécuteur.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptionsEcriture {
+    /// Chemin relatif où déplacer l'ancien contenu (version `$SRV$`), le cas
+    /// échéant. L'ancien contenu n'y est déplacé qu'APRÈS un temporaire
+    /// complet, juste avant le renommage final.
+    pub version: Option<String>,
+    /// Reprise d'un temporaire laissé par une exécution précédente autorisée
+    /// (registre de reprise). Faux : un temporaire existant est recommencé.
+    pub reprise_autorisee: bool,
+}
+
+/// Ce que sait faire un emplacement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capacites {
+    /// [`Emplacement::lister_dossier`] et [`Emplacement::ouvrir_lecture`]
+    /// sont disponibles (l'emplacement peut être une source).
+    pub lecture: bool,
+    /// Les dates posées sont conservées à la seconde près.
+    pub dates_exactes: bool,
+    /// Un renommage peut remplacer atomiquement un fichier existant.
+    pub renommage_ecrasant: bool,
+    /// Reprise d'un transfert coupé.
+    pub reprise: bool,
+    /// Les versions sont gérées par l'emplacement lui-même (ZIP), pas par
+    /// l'exécuteur.
+    pub versions_internes: bool,
+}
+
+/// Nature d'un élément listé par [`Emplacement::lister_dossier`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NatureElement {
+    Fichier,
+    Dossier,
+    /// Lien symbolique : jamais suivi, toujours ignoré par le scan distant.
+    Lien,
+    /// Autre (périphérique, tube…) : ignoré.
+    Autre,
+}
+
+/// Élément d'un dossier d'un emplacement (nom simple, sans `/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElementDistant {
+    pub nom: String,
+    pub nature: NatureElement,
+    /// Taille en octets (0 pour un dossier).
+    pub taille: u64,
+    /// Date de modification (secondes Unix, UTC), si connue.
+    pub mtime: Option<i64>,
+    /// Date peu fiable (liste FTP `LIST` à la minute ou au jour).
+    pub date_approx: bool,
+}
+
+/// Erreur d'un emplacement. `fatale` : l'emplacement est hors d'usage (connexion
+/// perdue après tous les essais) ; l'exécuteur arrête alors l'exécution
+/// (code 3, état de base non enregistré). Le message ne contient aucun secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErreurEmplacement {
+    pub fatale: bool,
+    pub message: String,
+}
+
+impl ErreurEmplacement {
+    /// Erreur sur un élément : l'exécution continue.
+    pub fn simple(message: impl Into<String>) -> Self {
+        ErreurEmplacement {
+            fatale: false,
+            message: message.into(),
+        }
+    }
+
+    /// Emplacement hors d'usage : l'exécution s'arrête.
+    pub fn fatale(message: impl Into<String>) -> Self {
+        ErreurEmplacement {
+            fatale: true,
+            message: message.into(),
+        }
+    }
+
+    /// Opération non prise en charge par cet emplacement.
+    pub fn non_pris_en_charge(operation: &str) -> Self {
+        ErreurEmplacement::simple(format!(
+            "{operation} : non pris en charge par cet emplacement"
+        ))
+    }
+}
+
+impl std::fmt::Display for ErreurEmplacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ErreurEmplacement {}
+
+impl From<ErreurEmplacement> for String {
+    fn from(e: ErreurEmplacement) -> String {
+        e.message
+    }
+}
+
+impl From<String> for ErreurEmplacement {
+    fn from(message: String) -> Self {
+        ErreurEmplacement::simple(message)
+    }
 }
 
 /// Destination abstraite. Les chemins sont relatifs, séparés par `/`.
@@ -44,22 +188,28 @@ pub trait Emplacement {
     /// Description lisible, pour le journal (sans secret).
     fn description(&self) -> String;
     /// Éléments présents, avec le filtre du profil. Un emplacement inexistant
-    /// donne un résultat vide.
+    /// donne un résultat vide. Un emplacement distant l'implémente par
+    /// [`crate::distant::scan::parcourir_arborescence`].
     fn lister(&mut self, filtre: &Filtre) -> Result<ResultatScan>;
-    fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), String>;
-    /// Écrit (ou remplace) un fichier avec le flux `source`.
+    /// Crée un dossier et ses parents (`mkdir -p`) ; le chemin vide crée la
+    /// racine de l'emplacement. Un dossier existant n'est pas une erreur.
+    fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), ErreurEmplacement>;
+    /// Écrit (ou remplace) un fichier avec le flux `source`. Le fichier final
+    /// n'est jamais tronqué : en cas d'échec, l'ancien contenu reste en place
+    /// (ou dans la version, ou dans `<nom>.ancien.syncrust.tmp`).
     fn ecrire_fichier(
         &mut self,
         chemin: &str,
-        source: &mut dyn std::io::Read,
+        source: &mut dyn Source,
         meta: &MetaSource,
-    ) -> std::result::Result<Ecriture, String>;
+        options: &OptionsEcriture,
+    ) -> std::result::Result<Ecriture, ErreurEmplacement>;
     /// Supprime un élément ; renvoie la version conservée le cas échéant.
     fn supprimer(
         &mut self,
         chemin: &str,
         est_dossier: bool,
-    ) -> std::result::Result<Option<PathBuf>, String>;
+    ) -> std::result::Result<Option<PathBuf>, ErreurEmplacement>;
     /// Termine l'exécution (ex. remplacement atomique d'une archive).
     fn finaliser(&mut self, journal: &mut Journal) -> std::result::Result<(), String>;
     /// Abandonne l'exécution : l'état précédent de l'emplacement reste intact.
@@ -72,6 +222,73 @@ pub trait Emplacement {
     fn est_dossier(&self, chemin: &str) -> Option<bool> {
         let _ = chemin;
         None
+    }
+
+    // ---------- v0.4 : implémentations par défaut « non pris en charge » ----------
+
+    /// Capacités de l'emplacement. Défaut : celles d'une archive ZIP (versions
+    /// internes, rien d'autre).
+    fn capacites(&self) -> Capacites {
+        Capacites {
+            versions_internes: true,
+            ..Capacites::default()
+        }
+    }
+
+    /// Contenu d'un dossier (`""` : la racine), sans filtre, sans `.` ni `..`.
+    /// Un dossier absent donne une erreur non fatale.
+    fn lister_dossier(
+        &mut self,
+        chemin: &str,
+    ) -> std::result::Result<Vec<ElementDistant>, ErreurEmplacement> {
+        let _ = chemin;
+        Err(ErreurEmplacement::non_pris_en_charge("liste d'un dossier"))
+    }
+
+    /// Ouvre un fichier en lecture à partir de `position`.
+    fn ouvrir_lecture(
+        &mut self,
+        chemin: &str,
+        position: u64,
+    ) -> std::result::Result<Box<dyn Source + '_>, ErreurEmplacement> {
+        let _ = (chemin, position);
+        Err(ErreurEmplacement::non_pris_en_charge(
+            "lecture d'un fichier",
+        ))
+    }
+
+    /// Renomme `de` en `vers`. N'écrase JAMAIS : si `vers` existe, c'est une
+    /// erreur (même si le protocole saurait écraser).
+    fn renommer(&mut self, de: &str, vers: &str) -> std::result::Result<(), ErreurEmplacement> {
+        let _ = (de, vers);
+        Err(ErreurEmplacement::non_pris_en_charge("renommage"))
+    }
+
+    /// Pose la date de modification. `Ok(false)` : l'emplacement ne sait pas
+    /// poser de date (la table des dates prend le relais).
+    fn poser_date(
+        &mut self,
+        chemin: &str,
+        mtime: SystemTime,
+    ) -> std::result::Result<bool, ErreurEmplacement> {
+        let _ = (chemin, mtime);
+        Ok(false)
+    }
+
+    /// Taille d'un fichier, `None` s'il est absent.
+    fn taille(&mut self, chemin: &str) -> std::result::Result<Option<u64>, ErreurEmplacement> {
+        let _ = chemin;
+        Err(ErreurEmplacement::non_pris_en_charge("taille d'un fichier"))
+    }
+
+    /// Restaure chaque `X.ancien.syncrust.tmp` cité (chemins relatifs des
+    /// mises de côté, `ResultatScan::mises_de_cote`) vers `X` quand `X` est
+    /// absent, et supprime la mise de côté quand `X` existe (reste d'une
+    /// exécution interrompue). Exécution réelle seulement ; renvoie les
+    /// avertissements à reporter au rapport (déjà écrits au journal).
+    fn restaurer_mises_de_cote(&mut self, chemins: &[String], j: &mut Journal) -> Vec<String> {
+        let _ = (chemins, j);
+        Vec::new()
     }
 }
 
@@ -239,7 +456,12 @@ fn copier(
         taille: lecture.taille,
         mtime: lecture.mtime,
     };
-    match dest.ecrire_fichier(chemin, &mut lecture.fichier, &meta) {
+    match dest.ecrire_fichier(
+        chemin,
+        &mut lecture.fichier,
+        &meta,
+        &OptionsEcriture::default(),
+    ) {
         Ok(e) => {
             r.copies += 1;
             r.octets += e.octets;
