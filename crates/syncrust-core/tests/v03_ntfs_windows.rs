@@ -250,8 +250,11 @@ fn simulation_de_securite_n_ecrit_rien() {
 
 #[test]
 fn sacl_sans_privilege_donne_un_seul_avertissement() {
-    if admin_ci() {
-        return; // sous élévation, le privilège existe : cas non concerné
+    // Sous élévation, le privilège existe : cas non concerné. La variable de CI
+    // ne suffit pas (le workflow de release ne la définit pas) : on teste aussi
+    // le jeton du processus.
+    if admin_ci() || syncrust_core::privileges::est_eleve() {
+        return;
     }
     let b = banc();
     ecrire(&b.g, "a.txt", "a");

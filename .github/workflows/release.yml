@@ -8,6 +8,9 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Le runner est élevé (UAC désactivé), comme dans ci.yml.
+      SYNCRUST_CI_ADMIN: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
