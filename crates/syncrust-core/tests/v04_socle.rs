@@ -273,3 +273,17 @@ codes_acceptes = "0, 1"
         assert_eq!(fs::read_to_string(&f3).unwrap(), ecrit);
     }
 }
+
+#[test]
+fn encodage_pourcent_des_url_et_variables() {
+    use syncrust_core::{developper_verifie, Contexte};
+    let p = Profil::nouveau("p", "g", "d", Mode::Sauvegarde);
+    let ctx = Contexte::depuis_profil(&p).sans_environnement();
+    for url in [
+        "ftp://h/a%20b%20c",
+        "sftp://h/%C3%A9t%C3%A9/x%2Ay",
+        "ftp://h/50%25",
+    ] {
+        assert_eq!(developper_verifie(url, &ctx).unwrap(), url, "{url}");
+    }
+}
