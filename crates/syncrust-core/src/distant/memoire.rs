@@ -108,6 +108,8 @@ pub struct Appels {
     pub renommages: usize,
     pub poses_date: usize,
     pub restaurations: usize,
+    /// Lectures d'un seul élément (`lire_element`).
+    pub elements: usize,
 }
 
 impl Appels {
@@ -725,6 +727,36 @@ impl Emplacement for EmplacementMemoire {
                 }
             })
             .collect())
+    }
+
+    fn lire_element(
+        &mut self,
+        chemin: &str,
+    ) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+        let chemin = normaliser(chemin);
+        let mut e = self.etat();
+        e.appels.elements += 1;
+        e.verifier_connexion()?;
+        let approx = e.dates_approx;
+        let arrondir = |m: Option<i64>| m.map(|t| if approx { t - t.rem_euclid(60) } else { t });
+        let (nature, taille, mtime) = match e.noeuds.get(&chemin) {
+            None => return Ok(None),
+            Some(Noeud::Dossier { mtime }) => (NatureElement::Dossier, 0, arrondir(*mtime)),
+            Some(Noeud::Fichier { contenu, mtime }) => (
+                NatureElement::Fichier,
+                contenu.len() as u64,
+                arrondir(*mtime),
+            ),
+            Some(Noeud::Lien { .. }) => (NatureElement::Lien, 0, None),
+            Some(Noeud::Special) => (NatureElement::Autre, 0, None),
+        };
+        Ok(Some(ElementDistant {
+            nom: nom_simple(&chemin).to_string(),
+            nature,
+            taille,
+            mtime,
+            date_approx: approx && nature != NatureElement::Lien,
+        }))
     }
 
     fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {

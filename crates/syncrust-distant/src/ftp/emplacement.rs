@@ -957,6 +957,29 @@ impl Emplacement for EmplacementFtp {
         Ok(sortie)
     }
 
+    fn lire_element(&mut self, chemin: &str) -> Res<Option<ElementDistant>> {
+        let rel = normaliser(chemin);
+        if rel.is_empty() {
+            return Ok(None);
+        }
+        let abs = self.distant(&rel)?;
+        // Fichier : SIZE puis MDTM ; sinon (dossier, absent…) : liste du parent.
+        let Some(taille) = self.taille_abs(&abs)? else {
+            return syncrust_core::emplacement::element_par_liste(self, &rel);
+        };
+        let mtime = self.lire_date_abs(&abs)?;
+        Ok(Some(ElementDistant {
+            nom: rel
+                .rsplit_once('/')
+                .map_or(rel.as_str(), |(_, n)| n)
+                .to_string(),
+            nature: NatureElement::Fichier,
+            taille,
+            mtime,
+            date_approx: mtime.is_none(),
+        }))
+    }
+
     fn racine_absente(&mut self) -> Res<bool> {
         let racine = self.racine.clone();
         Ok(!self.dossier_existe_abs(&racine)?)

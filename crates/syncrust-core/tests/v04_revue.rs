@@ -192,3 +192,51 @@ fn ecriture_sous_le_nom_distant_existant_dossiers_compris() {
     assert_eq!(r.copies, 0, "{r:?}");
     assert!(r.avertissements.is_empty(), "{:?}", r.avertissements);
 }
+
+// ------------------------------------------------------------------ 8. nombre de listes
+
+/// Listes faites par une exécution miroir de `n` fichiers dans un dossier :
+/// création, puis remplacement versionné, puis suppression, avec ou sans
+/// pose des dates.
+fn listes_pour(n: usize, dates_exactes: bool) -> [usize; 3] {
+    let b = banc();
+    b.distant.etat().capacites.dates_exactes = dates_exactes;
+    let mut p = b.profil(Mode::Miroir);
+    p.versions.droite = true;
+    p.garde.remplacement_droite_pct = None;
+    p.garde.suppression_droite_pct = None;
+    let mut listes = [0; 3];
+    for i in 0..n {
+        b.ecrire(&format!("d/f{i:03}.txt"), b"v1", T0);
+    }
+    let avant = b.distant.appels().listes;
+    let r = b.lancer(&p, false);
+    assert_eq!(r.copies, n, "{r:?}");
+    listes[0] = b.distant.appels().listes - avant;
+    for i in 0..n {
+        b.ecrire(&format!("d/f{i:03}.txt"), b"v2 plus long", T0 + 100);
+    }
+    let avant = b.distant.appels().listes;
+    let r = b.lancer(&p, false);
+    assert_eq!((r.copies, r.versions_creees), (n, n), "{r:?}");
+    listes[1] = b.distant.appels().listes - avant;
+    for i in 0..n {
+        fs::remove_file(b.g.join(format!("d/f{i:03}.txt"))).unwrap();
+    }
+    b.ecrire("d/garde.txt", b"g", T0);
+    let avant = b.distant.appels().listes;
+    let r = b.lancer(&p, false);
+    assert!(r.erreurs.is_empty(), "{r:?}");
+    assert_eq!(r.suppressions, n, "{r:?}");
+    listes[2] = b.distant.appels().listes - avant;
+    listes
+}
+
+#[test]
+fn nombre_de_listes_independant_du_nombre_de_fichiers() {
+    for dates_exactes in [true, false] {
+        let petit = listes_pour(3, dates_exactes);
+        let grand = listes_pour(40, dates_exactes);
+        assert_eq!(petit, grand, "dates_exactes = {dates_exactes}");
+    }
+}

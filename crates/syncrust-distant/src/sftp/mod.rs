@@ -1354,6 +1354,35 @@ impl Emplacement for EmplacementSftp {
         self.lister_dossier_essai(chemin, 0)
     }
 
+    fn lire_element(
+        &mut self,
+        chemin: &str,
+    ) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+        let relatif = chemin.trim_matches('/');
+        if relatif.is_empty() {
+            return Ok(None);
+        }
+        let p = self.chemin(relatif)?;
+        let Some(attrs) = self.lstat(&p)? else {
+            return Ok(None);
+        };
+        let nature = nature(&attrs).unwrap_or(NatureElement::Autre);
+        Ok(Some(ElementDistant {
+            nom: relatif
+                .rsplit_once('/')
+                .map_or(relatif, |(_, n)| n)
+                .to_string(),
+            nature,
+            taille: if nature == NatureElement::Fichier {
+                attrs.size.unwrap_or(0)
+            } else {
+                0
+            },
+            mtime: attrs.mtime.map(i64::from),
+            date_approx: false,
+        }))
+    }
+
     fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
         // `stat` : la racine peut être un lien ; seul `NoSuchFile` prouve
         // l'absence (une autre erreur est rendue telle quelle).

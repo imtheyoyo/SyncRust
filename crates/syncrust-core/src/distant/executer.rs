@@ -432,6 +432,83 @@ impl<'p, 'e> Execution<'p, 'e> {
         self.listes[rang(c)].retain(|k, _| k != dossier && !k.starts_with(&prefixe));
     }
 
+    /// Met à jour EN PLACE la liste gardée du dossier parent de `chemin`, sans
+    /// la relire (sinon chaque copie relirait tout le dossier : O(n²)).
+    /// `Some(el)` ajoute l'élément ou remplace celui du même nom (un dossier
+    /// déjà présent est gardé tel quel) ; `None` le retire. Parent gardé comme
+    /// absent ou illisible : sa liste est oubliée (relue au besoin) ; parent
+    /// non gardé : rien.
+    fn noter_dans_liste(&mut self, c: CoteProfil, chemin: &str, el: Option<ElementDistant>) {
+        let (dossier, nom) = (parent(chemin), nom_simple(chemin));
+        let Some(gardee) = self.listes[rang(c)].get_mut(dossier) else {
+            return;
+        };
+        let Some(l) = gardee.as_mut() else {
+            self.listes[rang(c)].remove(dossier);
+            return;
+        };
+        let pos = l.iter().position(|e| e.nom == nom);
+        match (el, pos) {
+            (Some(e), Some(i))
+                if !(e.nature == NatureElement::Dossier
+                    && l[i].nature == NatureElement::Dossier) =>
+            {
+                l[i] = e
+            }
+            (Some(_), Some(_)) => {}
+            (Some(e), None) => l.push(e),
+            (None, Some(i)) => {
+                l.remove(i);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Fichier `chemin` écrit ou déplacé : noté dans la liste de son dossier.
+    fn noter_fichier(&mut self, c: CoteProfil, chemin: &str, taille: u64, mtime: i64) {
+        self.noter_dans_liste(
+            c,
+            chemin,
+            Some(ElementDistant {
+                nom: nom_simple(chemin).to_string(),
+                nature: NatureElement::Fichier,
+                taille,
+                mtime: Some(mtime),
+                date_approx: false,
+            }),
+        );
+    }
+
+    /// Dossier `chemin` présent (créé au besoin) : noté dans la liste de son
+    /// parent, ancêtres compris.
+    fn noter_dossier(&mut self, c: CoteProfil, chemin: &str) {
+        let mut courant = String::new();
+        for nom in chemin.split('/').filter(|s| !s.is_empty()) {
+            courant = joindre(&courant, nom);
+            // Gardé comme absent : il existe désormais (relu au besoin).
+            if matches!(self.listes[rang(c)].get(&courant), Some(None)) {
+                self.listes[rang(c)].remove(&courant);
+            }
+            self.noter_dans_liste(
+                c,
+                &courant,
+                Some(ElementDistant {
+                    nom: nom.to_string(),
+                    nature: NatureElement::Dossier,
+                    taille: 0,
+                    mtime: None,
+                    date_approx: false,
+                }),
+            );
+        }
+    }
+
+    /// Version `v` créée (ancien contenu déplacé) : notée avec son dossier.
+    fn noter_version(&mut self, c: CoteProfil, v: &str, taille: u64) {
+        self.noter_dossier(c, parent(v));
+        self.noter_fichier(c, v, taille, 0);
+    }
+
     /// Élément `chemin` d'après la liste de son dossier (nom exact, sinon
     /// insensible à la casse).
     fn element_brut(&mut self, c: CoteProfil, chemin: &str) -> Res<Option<ElementDistant>> {
@@ -559,7 +636,7 @@ impl<'p, 'e> Execution<'p, 'e> {
     /// Purge les anciennes versions de `chemin` (un échec : avertissement).
     fn purger(&mut self, c: CoteProfil, chemin: &str, j: &mut Journal) -> Res<()> {
         let dossier = versions::dossier_versions_relatif(chemin, &self.p.versions);
-        self.oublier(c, &dossier);
+        // Liste gardée, tenue à jour en place (`noter_version`).
         let noms: Vec<String> = self
             .liste(c, &dossier)?
             .unwrap_or_default()
@@ -574,7 +651,8 @@ impl<'p, 'e> Execution<'p, 'e> {
             versions::maintenant_local(),
         );
         for nom in a_purger {
-            if let Err(e) = self.e(c).supprimer(&joindre(&dossier, &nom), false) {
+            let version = joindre(&dossier, &nom);
+            if let Err(e) = self.e(c).supprimer(&version, false) {
                 if e.fatale {
                     return Err(Echec::Fatale(e.message));
                 }
@@ -584,10 +662,11 @@ impl<'p, 'e> Execution<'p, 'e> {
                     e.message
                 );
                 self.avertir(j, msg);
+                self.oublier(c, &dossier);
                 break;
             }
+            self.noter_dans_liste(c, &version, None);
         }
-        self.oublier(c, &dossier);
         Ok(())
     }
 
@@ -606,22 +685,24 @@ impl<'p, 'e> Execution<'p, 'e> {
         Ok(())
     }
 
-    /// Note dans la table des dates un fichier écrit côté distant.
+    /// Note dans la table des dates un fichier écrit côté distant ; renvoie
+    /// la date observée (relue sur ce seul fichier si elle n'a pas été posée).
     fn noter_date(
         &mut self,
         c: CoteProfil,
         chemin: &str,
         meta: &MetaSource,
         posee: bool,
-    ) -> Res<()> {
+    ) -> Res<i64> {
         let reference = secondes_systeme(meta.mtime);
         let observe = if posee {
             reference
         } else {
-            self.oublier(c, parent(chemin));
-            self.element_brut(c, chemin)?
-                .and_then(|e| e.mtime)
-                .unwrap_or(0)
+            match self.e(c).lire_element(chemin) {
+                Ok(e) => e.and_then(|e| e.mtime).unwrap_or(0),
+                Err(e) if e.fatale => return Err(Echec::Fatale(e.message)),
+                Err(_) => 0,
+            }
         };
         self.suivi.dates.noter(
             c,
@@ -631,7 +712,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             reference,
             self.p.tolerance_s,
         );
-        Ok(())
+        Ok(observe)
     }
 
     // ---------- actions ----------
@@ -660,14 +741,19 @@ impl<'p, 'e> Execution<'p, 'e> {
             autre => autre?,
         }
         let res = self.e(c).creer_dossier(chemin);
-        self.oublier(c, parent(chemin));
         match res {
-            Ok(()) => self.r.dossiers_crees += 1,
+            Ok(()) => {
+                self.noter_dossier(c, chemin);
+                self.r.dossiers_crees += 1
+            }
             Err(e) if e.fatale => return Err(Echec::Fatale(e.message)),
-            Err(e) => self.erreur(
-                j,
-                format!("Création du dossier {chemin} impossible : {}", e.message),
-            ),
+            Err(e) => {
+                self.oublier(c, parent(chemin));
+                self.erreur(
+                    j,
+                    format!("Création du dossier {chemin} impossible : {}", e.message),
+                )
+            }
         }
         Ok(())
     }
@@ -759,8 +845,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                 }
                 return Err(echec);
             }
-            self.oublier(dst, parent(&dossier));
-            self.oublier(dst, &dossier);
+            self.noter_dossier(dst, &dossier);
         }
         let version = if versionner {
             Some(self.chemin_version(dst, cible)?)
@@ -815,10 +900,6 @@ impl<'p, 'e> Execution<'p, 'e> {
                 Err(e) => Err(Echec::from(e)),
             }
         };
-        self.oublier(dst, parent(cible));
-        if let Some(v) = &version {
-            self.oublier(dst, parent(v));
-        }
         match resultat {
             Ok(e) => {
                 if inscrit {
@@ -842,7 +923,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                     );
                     self.avertir(j, msg);
                 }
-                if self.distant[rang(dst)] {
+                // Listes gardées tenues à jour en place (jamais relues après
+                // chaque copie : O(n) listes pour n fichiers).
+                let ancienne_taille = self.listes[rang(dst)]
+                    .get(parent(cible))
+                    .and_then(|l| l.as_ref())
+                    .and_then(|l| l.iter().find(|x| x.nom == nom_simple(cible)))
+                    .map(|x| x.taille);
+                let observe = if self.distant[rang(dst)] {
                     if !e.date_posee {
                         self.r.dates_non_posees += 1;
                     }
@@ -850,9 +938,17 @@ impl<'p, 'e> Execution<'p, 'e> {
                         taille: e.octets,
                         mtime: meta.mtime,
                     };
-                    self.noter_date(dst, cible, &meta_ecrite, e.date_posee)?;
-                }
+                    self.noter_date(dst, cible, &meta_ecrite, e.date_posee)?
+                } else {
+                    secondes_systeme(meta.mtime)
+                };
+                self.noter_dans_liste(dst, &tmp, None);
+                self.noter_fichier(dst, cible, e.octets, observe);
                 if let Some(v) = e.version {
+                    match &version {
+                        Some(rel) => self.noter_version(dst, rel, ancienne_taille.unwrap_or(0)),
+                        None => self.oublier(dst, parent(cible)),
+                    }
                     self.r.versions_creees += 1;
                     j.detail(&format!("Version conservée : {}", v.display()));
                     self.purger(dst, cible, j)?;
@@ -861,6 +957,11 @@ impl<'p, 'e> Execution<'p, 'e> {
             }
             Err(Echec::Fatale(m)) => Err(Echec::Fatale(format!("Copie de {chemin} : {m}"))),
             Err(echec) => {
+                // État de la destination incertain : listes relues au besoin.
+                self.oublier(dst, parent(cible));
+                if let Some(v) = &version {
+                    self.oublier(dst, parent(v));
+                }
                 match echec {
                     Echec::Verification(n) => {
                         self.r.verifications_echouees += 1;
@@ -1128,7 +1229,11 @@ impl<'p, 'e> Execution<'p, 'e> {
                 return Ok(());
             }
             let res = self.e(c).supprimer(chemin, false);
-            self.oublier(c, parent(chemin));
+            if res.is_ok() {
+                self.noter_dans_liste(c, chemin, None);
+            } else {
+                self.oublier(c, parent(chemin));
+            }
             return match res {
                 Ok(_) => {
                     self.r.suppressions += 1;
@@ -1184,12 +1289,18 @@ impl<'p, 'e> Execution<'p, 'e> {
         }
         if versionne {
             let v = self.chemin_version(c, chemin)?;
+            let taille = element.as_ref().map_or(0, |e| e.taille);
             let res = self
                 .e(c)
                 .creer_dossier(parent(&v))
                 .and_then(|_| self.e(c).renommer(chemin, &v));
-            self.oublier(c, parent(chemin));
-            self.oublier(c, parent(&v));
+            if res.is_ok() {
+                self.noter_dans_liste(c, chemin, None);
+                self.noter_version(c, &v, taille);
+            } else {
+                self.oublier(c, parent(chemin));
+                self.oublier(c, parent(&v));
+            }
             return match res {
                 Ok(()) => {
                     self.r.suppressions += 1;
@@ -1222,7 +1333,11 @@ impl<'p, 'e> Execution<'p, 'e> {
             }
         }
         let res = self.e(c).supprimer(chemin, est_dossier);
-        self.oublier(c, parent(chemin));
+        if res.is_ok() {
+            self.noter_dans_liste(c, chemin, None);
+        } else {
+            self.oublier(c, parent(chemin));
+        }
         self.oublier(c, chemin);
         match res {
             Ok(_) => {

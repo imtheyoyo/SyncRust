@@ -245,6 +245,17 @@ pub trait Emplacement {
         Err(ErreurEmplacement::non_pris_en_charge("liste d'un dossier"))
     }
 
+    /// Élément `chemin` lu seul (une requête : `stat`, `SIZE` + `MDTM`…),
+    /// `None` s'il est absent. Sert à relire la date d'un fichier écrit sans
+    /// relire tout son dossier. Défaut : liste du dossier parent
+    /// ([`element_par_liste`]).
+    fn lire_element(
+        &mut self,
+        chemin: &str,
+    ) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+        element_par_liste(self, chemin)
+    }
+
     /// La racine de l'emplacement est-elle absente ? `Ok(true)` seulement si
     /// l'absence est prouvée par le serveur (FTP 550, SFTP `NoSuchFile`) ; une
     /// autre réponse est une erreur, jamais une absence. Le moteur refuse ainsi
@@ -311,6 +322,21 @@ pub trait Emplacement {
     fn prendre_avertissements(&mut self) -> Vec<String> {
         Vec::new()
     }
+}
+
+/// Élément `chemin` d'après la liste de son dossier parent (nom exact).
+pub fn element_par_liste<E: Emplacement + ?Sized>(
+    e: &mut E,
+    chemin: &str,
+) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+    let chemin = chemin.trim_matches('/');
+    if chemin.is_empty() {
+        return Ok(None);
+    }
+    let (dossier, nom) = chemin.rsplit_once('/').unwrap_or(("", chemin));
+    Ok(e.lister_dossier(dossier)?
+        .into_iter()
+        .find(|x| x.nom == nom))
 }
 
 /// Exécute `plan` vers `dest` (lecture des sources par `lecteur`). Appelle
