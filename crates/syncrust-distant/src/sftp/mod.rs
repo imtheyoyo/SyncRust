@@ -1274,7 +1274,8 @@ impl Emplacement for EmplacementSftp {
         self.noter_nature(chemin, Some(false));
         Ok(Ecriture {
             octets,
-            version: version.map(|(v, _)| PathBuf::from(v)),
+            // Version demandée mais fichier final absent : rien de déplacé.
+            version: version.filter(|_| existe).map(|(v, _)| PathBuf::from(v)),
             repris_depuis,
             reconnexions: self.reconnexions - reconnexions_avant,
             date_posee,

@@ -674,10 +674,16 @@ impl<'p, 'e> Execution<'p, 'e> {
         let remplace = self
             .element(dst, chemin)?
             .is_some_and(|e| e.nature == NatureElement::Fichier);
-        let versionne = remplace && self.doit_versionner(dst, true, chemin);
+        // La version ne dépend pas de la liste en direct (une liste en panne
+        // ferait croire à une création et perdre l'ancien contenu) : elle est
+        // toujours proposée quand le côté est versionné, et l'emplacement
+        // l'ignore si le fichier final est absent. `remplace` ne sert qu'au
+        // compte de la simulation.
+        let versionner = self.doit_versionner(dst, true, chemin);
+        let versionne = remplace && versionner;
         let dossier_versions = versions::dossier_versions_relatif(chemin, &self.p.versions);
         let controle = self.verifier_sans_lien(dst, chemin, true).and_then(|_| {
-            if versionne {
+            if versionner {
                 self.verifier_sans_lien(dst, &dossier_versions, true)
             } else {
                 Ok(())
@@ -721,7 +727,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             self.oublier(dst, parent(&dossier));
             self.oublier(dst, &dossier);
         }
-        let version = if versionne {
+        let version = if versionner {
             Some(self.chemin_version(dst, chemin)?)
         } else {
             None

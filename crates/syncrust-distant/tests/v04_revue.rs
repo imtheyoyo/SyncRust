@@ -433,3 +433,27 @@ fn sftp_delai_depasse_permanent_fin_en_temps_borne() {
     assert!(taille.fatale, "{taille:?}");
     assert!(debut.elapsed() < Duration::from_secs(90));
 }
+
+// ------------------------------------------------------------------ 4. versions
+
+#[test]
+fn versions_comptees_seulement_pour_un_remplacement() {
+    for d in [P::Sftp, P::Ftp] {
+        let b = Banc::nouveau();
+        ecrire(&b.local("a.txt"), b"v1", T);
+        let mut p = b.profil_envoi(Mode::Miroir, d, "dst");
+        p.versions.droite = true;
+        let r = b.lancer(&p);
+        assert_eq!((r.copies, r.versions_creees), (1, 0), "{d:?} : {r:?}");
+        assert!(!b.serveur(d, "dst/$SRV$").exists(), "{d:?}");
+        ecrire(&b.local("a.txt"), b"v2 plus long", T + 100);
+        let r = b.lancer(&p);
+        assert_eq!((r.copies, r.versions_creees), (1, 1), "{d:?} : {r:?}");
+        let versions: Vec<_> = fs::read_dir(b.serveur(d, "dst/$SRV$"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(versions.len(), 1, "{d:?}");
+        assert_eq!(fs::read(versions[0].path()).unwrap(), b"v1");
+    }
+}

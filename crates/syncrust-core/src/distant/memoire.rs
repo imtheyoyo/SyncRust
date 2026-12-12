@@ -88,6 +88,10 @@ pub struct PannesMemoire {
     /// Chemins relatifs dont l'écriture ou la suppression est refusée
     /// (erreur non fatale).
     pub chemins_refuses: Vec<String>,
+    /// Les listes de dossiers (`lister_dossier`) échouent (erreur non fatale)
+    /// une fois ce nombre de listes faites : liste en direct en panne après
+    /// le scan.
+    pub refuser_listes_apres: Option<usize>,
 }
 
 /// Compteur des appels reçus.
@@ -669,6 +673,14 @@ impl Emplacement for EmplacementMemoire {
         let mut e = self.etat();
         e.appels.listes += 1;
         e.verifier_connexion()?;
+        if e.pannes
+            .refuser_listes_apres
+            .is_some_and(|n| e.appels.listes > n)
+        {
+            return Err(ErreurEmplacement::simple(format!(
+                "{chemin} : liste refusée (panne simulée)"
+            )));
+        }
         if chemin.is_empty() && !e.racine_existe {
             return Ok(Vec::new());
         }
