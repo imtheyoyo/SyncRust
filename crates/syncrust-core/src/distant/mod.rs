@@ -162,7 +162,7 @@ impl CibleDistante {
     /// se recouvrant (prudence : deux côtés sur le même dossier détruiraient
     /// des données).
     pub fn recouvre(&self, autre: &CibleDistante) -> bool {
-        if self.hote != autre.hote || self.port != autre.port {
+        if hote_canonique(&self.hote) != hote_canonique(&autre.hote) || self.port != autre.port {
             return false;
         }
         let (a, b) = (self.composants(), autre.composants());
@@ -171,6 +171,26 @@ impl CibleDistante {
         }
         let n = a.len().min(b.len());
         a[..n] == b[..n]
+    }
+}
+
+/// Hôte comparé par [`CibleDistante::recouvre`] : les alias de bouclage
+/// (`localhost`, `127.0.0.0/8`, `::1`, `::ffff:127.x.x.x`) désignent la même
+/// machine.
+fn hote_canonique(hote: &str) -> &str {
+    let h = hote.trim_end_matches('.');
+    let v4 = h.strip_prefix("::ffff:").unwrap_or(h);
+    let bouclage = h.eq_ignore_ascii_case("localhost")
+        || h == "::1"
+        || h.parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|a| a.is_loopback())
+        || v4
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|a| a.is_loopback());
+    if bouclage {
+        "localhost"
+    } else {
+        hote
     }
 }
 
@@ -683,6 +703,18 @@ mod tests {
         assert!(!a.recouvre(&ok("sftp://h/srv/b")));
         assert!(!a.recouvre(&ok("sftp://h:2222/srv/a")));
         assert!(!a.recouvre(&ok("sftp://autre/srv/a")));
+        // Alias de bouclage : même machine.
+        let l = ok("sftp://127.0.0.1/srv/a");
+        for alias in [
+            "sftp://localhost/srv",
+            "sftp://[::1]/srv/a/b",
+            "sftp://127.0.1.1/srv",
+        ] {
+            assert!(l.recouvre(&ok(alias)), "{alias}");
+            assert!(ok(alias).recouvre(&l), "{alias}");
+        }
+        assert!(!l.recouvre(&ok("sftp://localhost/srv/b")));
+        assert!(!l.recouvre(&ok("sftp://127.0.0.1:2222/srv/a")));
         assert!(a.recouvre(&ok("sftp://h/~/x")), "~ et / incomparables");
         assert!(ok("sftp://h/~/a").recouvre(&ok("sftp://h/~")));
         assert!(!ok("sftp://h/~/a").recouvre(&ok("sftp://h/~/b")));
