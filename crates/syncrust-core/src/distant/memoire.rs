@@ -724,6 +724,7 @@ impl Emplacement for EmplacementMemoire {
                     taille,
                     mtime,
                     date_approx: approx && nature != NatureElement::Lien,
+                    date_au_jour: false,
                 }
             })
             .collect())
@@ -756,6 +757,7 @@ impl Emplacement for EmplacementMemoire {
             taille,
             mtime,
             date_approx: approx && nature != NatureElement::Lien,
+            date_au_jour: false,
         }))
     }
 

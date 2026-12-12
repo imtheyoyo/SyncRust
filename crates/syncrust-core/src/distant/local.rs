@@ -688,6 +688,7 @@ impl Emplacement for EmplacementLocal<'_> {
                 },
                 mtime: (nature != NatureElement::Lien).then(|| secondes_meta(&m)),
                 date_approx: false,
+                date_au_jour: false,
             });
         }
         Ok(elements)

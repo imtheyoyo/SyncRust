@@ -127,6 +127,9 @@ pub struct ElementDistant {
     pub mtime: Option<i64>,
     /// Date peu fiable (liste FTP `LIST` à la minute ou au jour).
     pub date_approx: bool,
+    /// Date connue au jour près seulement (ligne `LIST` au format année, sans
+    /// heure) : `mtime` est le début de ce jour.
+    pub date_au_jour: bool,
 }
 
 /// Erreur d'un emplacement. `fatale` : l'emplacement est hors d'usage (connexion

@@ -15,6 +15,8 @@ pub struct LigneListe {
     pub mtime: Option<i64>,
     /// Date à la minute ou au jour (`LIST`).
     pub date_approx: bool,
+    /// Date au jour près seulement (`LIST` au format année, sans heure).
+    pub date_au_jour: bool,
 }
 
 /// Jours depuis le 1970-01-01 du calendrier grégorien proleptique
@@ -178,6 +180,7 @@ pub fn analyser_mlsd(ligne: &str) -> Option<LigneListe> {
         },
         mtime,
         date_approx: false,
+        date_au_jour: false,
     })
 }
 
@@ -289,6 +292,7 @@ fn analyser_unix(ligne: &str, maintenant: i64) -> Option<LigneListe> {
     })?;
     let taille: u64 = m[i - 1].0.parse().ok()?;
     let (heure_ou_an, fin) = m[i + 2];
+    let date_au_jour = !heure_ou_an.contains(':');
     let mtime = if let Some((h, mi)) = heure_ou_an.split_once(':') {
         let (h, mi) = (h.parse().ok()?, mi.parse().ok()?);
         let (an, ..) = unix_vers_civil(maintenant);
@@ -321,6 +325,7 @@ fn analyser_unix(ligne: &str, maintenant: i64) -> Option<LigneListe> {
         },
         mtime: Some(mtime),
         date_approx: true,
+        date_au_jour,
     })
 }
 
@@ -369,6 +374,7 @@ fn analyser_dos(ligne: &str) -> Option<LigneListe> {
         taille,
         mtime: Some(mtime),
         date_approx: true,
+        date_au_jour: false,
     })
 }
 
@@ -406,7 +412,8 @@ mod tests {
                 nature: NatureElement::Fichier,
                 taille: 12,
                 mtime: Some(T2021),
-                date_approx: false
+                date_approx: false,
+                date_au_jour: false
             }
         );
         let d = analyser_mlsd("Type=dir;Modify=20210304050607; dossier").unwrap();
@@ -436,11 +443,13 @@ mod tests {
         assert_eq!(l.taille, 12);
         assert_eq!(l.mtime, civil_vers_unix(2021, 3, 4, 5, 6, 0));
         assert!(l.date_approx);
+        assert!(!l.date_au_jour);
         // Date « future » : année précédente.
         let l = analyser_list("-rw-r--r-- 1 u g 5 Dec 24 10:00 noel", maintenant).unwrap();
         assert_eq!(l.mtime, civil_vers_unix(2020, 12, 24, 10, 0, 0));
         // Année, pas d'heure.
         let l = analyser_list("drwxr-xr-x 2 u g 4096 Jan  5  2019 dossier", maintenant).unwrap();
+        assert!(l.date_au_jour);
         assert_eq!(
             (l.nature, l.taille, l.mtime),
             (

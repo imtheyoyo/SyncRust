@@ -876,6 +876,7 @@ impl EmplacementSftp {
                 },
                 mtime: attrs.mtime.map(i64::from),
                 date_approx: false,
+                date_au_jour: false,
             });
         }
         Ok(elements)
@@ -1380,6 +1381,7 @@ impl Emplacement for EmplacementSftp {
             },
             mtime: attrs.mtime.map(i64::from),
             date_approx: false,
+            date_au_jour: false,
         }))
     }
 

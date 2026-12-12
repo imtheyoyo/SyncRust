@@ -432,6 +432,7 @@ impl EmplacementFtp {
                         if let Some(t) = reponse_mdtm(&String::from_utf8_lossy(&r.body)) {
                             l.mtime = Some(t);
                             l.date_approx = false;
+                            l.date_au_jour = false;
                         }
                     }
                     Err(e) if e.fatale => return Err(e),
@@ -952,6 +953,7 @@ impl Emplacement for EmplacementFtp {
                 taille: l.taille,
                 mtime: l.mtime.map(|t| t - decalage),
                 date_approx: l.date_approx,
+                date_au_jour: l.date_au_jour,
             });
         }
         Ok(sortie)
@@ -977,6 +979,7 @@ impl Emplacement for EmplacementFtp {
             taille,
             mtime,
             date_approx: mtime.is_none(),
+            date_au_jour: false,
         }))
     }
 

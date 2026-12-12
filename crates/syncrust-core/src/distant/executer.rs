@@ -475,6 +475,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                 taille,
                 mtime: Some(mtime),
                 date_approx: false,
+                date_au_jour: false,
             }),
         );
     }
@@ -498,6 +499,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                     taille: 0,
                     mtime: None,
                     date_approx: false,
+                    date_au_jour: false,
                 }),
             );
         }
@@ -602,6 +604,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                     taille: e.taille,
                     mtime,
                     date_approx: e.date_approx,
+                    date_au_jour: e.date_au_jour,
                     ..Entree::default()
                 },
             );

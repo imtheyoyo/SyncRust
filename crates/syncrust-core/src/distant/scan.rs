@@ -180,6 +180,7 @@ impl Parcours<'_> {
             if !est_dossier {
                 entree.date_approx =
                     el.date_approx || el.mtime.is_none() || !self.dates_exactes || depuis_mise;
+                entree.date_au_jour = el.date_au_jour && el.mtime.is_some();
             }
             self.res.entrees.insert(cle(&chemin), entree);
             if est_dossier {
