@@ -21,11 +21,10 @@ impl FabriqueDistant for Fabrique {
         ctx: &ContexteDistant,
         journal: &mut Journal,
     ) -> Result<Ouverture> {
-        let _ = (options, ctx, journal);
         let lot = match cible.protocole {
             Protocole::Sftp => "client SFTP non implémenté (lot D)",
             Protocole::Ftp | Protocole::FtpsExplicite | Protocole::FtpsImplicite => {
-                "client FTP/FTPS non implémenté (lot C)"
+                return crate::ftp::ouvrir(cible, options, ctx, journal);
             }
         };
         Err(Erreur::Distant(format!("{} : {lot}", cible.description())))
@@ -37,6 +36,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::single_element_loop)] // FTP routé vers le client du lot C
     fn ouverture_provisoire_refusee_clairement() {
         let ctx = ContexteDistant {
             simulation: true,
@@ -45,7 +45,7 @@ mod tests {
             dossier_donnees: None,
             confinement: None,
         };
-        for (url, lot) in [("sftp://h/x", "lot D"), ("ftpes://h/x", "lot C")] {
+        for (url, lot) in [("sftp://h/x", "lot D")] {
             let cible = syncrust_core::analyser_url(url).unwrap().unwrap();
             let e = Fabrique
                 .ouvrir(
