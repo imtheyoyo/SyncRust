@@ -20,3 +20,5 @@ getrandom.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Client FTP réel du lot C : essais d'interopérabilité avec le serveur de test.
+suppaftp.workspace = true
