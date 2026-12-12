@@ -20,12 +20,12 @@
 //!   la seconde), sauf `pose_date = aucune` ; un refus de `SETSTAT` ou une
 //!   relecture qui montre une autre date le rend faux pour le reste de la
 //!   connexion (avertissement, table locale des dates).
-//! - Noms traduits (`traduire_noms`, voir [`noms`]) ; liens signalés, jamais
+//! - Noms traduits (`traduire_noms`, voir [`crate::noms`]) ; liens signalés, jamais
 //!   suivis (`lstat`, attributs de `readdir`).
 
 mod connexion;
-mod noms;
 
+use crate::noms;
 use connexion::{est_coupure, Attente, Connexion, Echec, Parametres, POSIX_RENAME};
 use russh_sftp::client::error::Error as ErreurSftp;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
@@ -405,16 +405,8 @@ impl EmplacementSftp {
                 )));
             }
             if self.traduire {
-                match noms::retraduire(c) {
-                    Some(n) => composants.push(n),
-                    None => {
-                        return Err(ErreurEmplacement::simple(format!(
-                            "nom « {c} » non transposable sur le serveur : un « % » n'y est \
-                             permis que dans %25, %3A, %2A, %3F, %22, %3C, %3E, %7C et %20 \
-                             final (renommez-le ou désactivez traduire_noms)"
-                        )))
-                    }
-                }
+                composants
+                    .push(noms::composant_vers_serveur(c).map_err(ErreurEmplacement::simple)?);
             } else {
                 composants.push(c.to_string());
             }

@@ -2,7 +2,8 @@
 //! module parent pour les règles).
 
 use super::liste::{analyser_list, analyser_mlsd, formater_date, reponse_mdtm, LigneListe};
-use super::{connecter, est_coupure, noms, Flux, Fonctions, Parametres};
+use super::{connecter, est_coupure, Flux, Fonctions, Parametres};
+use crate::noms;
 use crate::tls::ConfigTls;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -869,7 +870,7 @@ impl Emplacement for EmplacementFtp {
                 continue;
             }
             let nom = if self.p.options.traduire_noms {
-                noms::vers_local(&l.nom)
+                noms::traduire(&l.nom)
             } else {
                 l.nom.clone()
             };

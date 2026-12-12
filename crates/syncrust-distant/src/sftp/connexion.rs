@@ -46,7 +46,7 @@ pub(crate) struct Parametres {
 impl Parametres {
     /// Masque le mot de passe et la phrase de passe dans un message.
     pub fn masquer(&self, texte: &str) -> String {
-        super::noms::masquer(texte, &[self.mot_de_passe.as_str(), self.phrase.as_str()])
+        crate::masque::masquer(texte, &[self.mot_de_passe.as_str(), self.phrase.as_str()])
     }
 }
 
