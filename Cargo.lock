@@ -2396,6 +2396,7 @@ dependencies = [
  "serde_json",
  "syncrust-core",
  "syncrust-distant",
+ "syncrust-serveurs-test",
  "tempfile",
  "windows-sys 0.61.2",
 ]

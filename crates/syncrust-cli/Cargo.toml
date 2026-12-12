@@ -30,3 +30,6 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+# Serveur SFTP de test pour `syncrust hote verifier` (jamais une dépendance normale :
+# contrôle de la CI).
+syncrust-serveurs-test = { path = "../syncrust-serveurs-test" }
