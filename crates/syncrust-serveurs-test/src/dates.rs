@@ -77,6 +77,22 @@ pub(crate) fn formater_liste(t: i64, maintenant: i64) -> String {
     }
 }
 
+/// Date `LIST` avec les abréviations allemandes (`Mär`, `Mai`, `Okt`, `Dez`),
+/// comme un `ls` en allemand.
+pub(crate) fn mois_allemand(date: &str) -> String {
+    for (en, de) in [
+        ("Mar", "Mär"),
+        ("May", "Mai"),
+        ("Oct", "Okt"),
+        ("Dec", "Dez"),
+    ] {
+        if let Some(reste) = date.strip_prefix(en) {
+            return format!("{de}{reste}");
+        }
+    }
+    date.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

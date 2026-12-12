@@ -457,3 +457,86 @@ fn versions_comptees_seulement_pour_un_remplacement() {
         assert_eq!(fs::read(versions[0].path()).unwrap(), b"v1");
     }
 }
+
+// ------------------------------------------------------------------ 5. lignes de liste FTP
+
+#[test]
+fn ftp_list_mois_allemands_aucune_suppression_en_synchro() {
+    let b = Banc::nouveau();
+    let fichiers = [
+        ("m03.txt", 1_678_838_400u64),
+        ("m05.txt", 1_684_108_800),
+        ("m10.txt", 1_697_328_000),
+        ("m12.txt", 1_702_598_400),
+    ];
+    for (nom, t) in fichiers {
+        ecrire(&b.local(nom), nom.as_bytes(), t);
+    }
+    let p = b.profil_envoi(Mode::Synchro, P::Ftp, "dst");
+    b.lancer(&p);
+    b.configurer(
+        P::Ftp,
+        Pannes {
+            sans_mlsd: true,
+            list_mois_allemands: true,
+            ..Pannes::default()
+        },
+    );
+    let r = b.lancer(&p);
+    assert_eq!(r.suppressions, 0, "{r:?}");
+    for (nom, _) in fichiers {
+        assert!(b.local(nom).exists(), "{nom} supprimé en local");
+        assert!(b.serveur(P::Ftp, &format!("dst/{nom}")).exists());
+    }
+}
+
+#[test]
+fn ftp_ligne_illisible_dossier_ecarte_des_deux_cotes() {
+    for sans_mlsd in [false, true] {
+        let b = Banc::nouveau();
+        ecrire(&b.local("a.txt"), b"a", T);
+        ecrire(&b.local("sous/x_illisible.txt"), b"x", T);
+        ecrire(&b.local("sous/b.txt"), b"b", T);
+        let p = b.profil_envoi(Mode::Synchro, P::Ftp, "dst");
+        b.lancer(&p);
+        assert!(b.serveur(P::Ftp, "dst/sous/x_illisible.txt").exists());
+        b.configurer(
+            P::Ftp,
+            Pannes {
+                sans_mlsd,
+                lignes_illisibles: true,
+                ..Pannes::default()
+            },
+        );
+        ecrire(&b.local("a.txt"), b"a modifie", T + 100);
+        let r = b.essayer(&p, false).unwrap();
+        assert_eq!(r.suppressions, 0, "LIST={sans_mlsd} : {r:?}");
+        assert_eq!(r.copies, 1, "LIST={sans_mlsd} : {r:?}");
+        assert!(
+            r.avertissements
+                .iter()
+                .any(|a| a.contains("ligne non reconnue")),
+            "{:?}",
+            r.avertissements
+        );
+        assert!(b.local("sous/x_illisible.txt").exists());
+        assert!(b.local("sous/b.txt").exists());
+        assert!(b.serveur(P::Ftp, "dst/sous/x_illisible.txt").exists());
+        // À la racine : scan impossible, rien n'est fait.
+        ecrire(&b.local("y_illisible.txt"), b"y", T);
+        let p2 = b.profil_envoi(Mode::Synchro, P::Ftp, "dst");
+        b.configurer(P::Ftp, Pannes::default());
+        b.lancer(&p2);
+        b.configurer(
+            P::Ftp,
+            Pannes {
+                sans_mlsd,
+                lignes_illisibles: true,
+                ..Pannes::default()
+            },
+        );
+        let e = b.essayer(&p2, false);
+        assert!(e.is_err(), "LIST={sans_mlsd} : {e:?}");
+        assert!(b.local("y_illisible.txt").exists());
+    }
+}

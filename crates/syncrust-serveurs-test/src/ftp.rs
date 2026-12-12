@@ -1034,21 +1034,29 @@ impl Session {
             match format {
                 Format::Noms => s.push_str(&format!("{}\r\n", e.nom)),
                 Format::Liste => {
-                    let (type_, perm) = match e.nature {
+                    let (mut type_, perm) = match e.nature {
                         Nature::Dossier => ('d', "rwxr-xr-x"),
                         Nature::Lien => ('l', "rwxrwxrwx"),
                         Nature::Fichier => ('-', "rw-r--r--"),
                     };
+                    if self.pannes.lignes_illisibles && e.nom.contains("illisible") {
+                        type_ = '?';
+                    }
+                    let mut date = dates::formater_liste(t, now);
+                    if self.pannes.list_mois_allemands {
+                        date = dates::mois_allemand(&date);
+                    }
                     let suite = match &e.cible {
                         Some(c) => format!(" -> {c}"),
                         None => String::new(),
                     };
                     s.push_str(&format!(
                         "{type_}{perm} 1 ftp ftp {:>12} {} {}{suite}\r\n",
-                        e.taille,
-                        dates::formater_liste(t, now),
-                        e.nom
+                        e.taille, date, e.nom
                     ));
+                }
+                Format::Mlsd if self.pannes.lignes_illisibles && e.nom.contains("illisible") => {
+                    s.push_str(&format!("perm=r; {}\r\n", e.nom))
                 }
                 Format::Mlsd => s.push_str(&format!("{}\r\n", self.faits(e, ms))),
             }

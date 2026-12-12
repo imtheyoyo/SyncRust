@@ -1,7 +1,7 @@
 //! Emplacement FTP/FTPS : implémentation du trait `Emplacement` (voir le
 //! module parent pour les règles).
 
-use super::liste::{analyser_list, analyser_mlsd, formater_date, reponse_mdtm, LigneListe};
+use super::liste::{formater_date, lire_list, lire_mlsd, reponse_mdtm, Ligne, LigneListe};
 use super::{connecter, est_coupure, Flux, Fonctions, Parametres};
 use crate::noms;
 use crate::tls::ConfigTls;
@@ -361,6 +361,31 @@ impl EmplacementFtp {
         self.avec(&format!("suppression de {chemin}"), |f| f.rm(&c))
     }
 
+    /// Éléments d'une liste. Une seule ligne non reconnue rend le dossier
+    /// illisible (erreur non fatale : le scan l'écarte des deux côtés, avec
+    /// un avertissement) : ignorer la ligne ferait passer l'élément pour
+    /// absent du serveur, donc copié par-dessus ou, en synchro, supprimé.
+    fn retenir_lignes(
+        chemin: &str,
+        brut: &[String],
+        lire: impl Fn(&str) -> Ligne,
+    ) -> Res<Vec<LigneListe>> {
+        let mut sortie = Vec::with_capacity(brut.len());
+        for l in brut {
+            match lire(l) {
+                Ligne::Element(e) => sortie.push(e),
+                Ligne::Ignoree => {}
+                Ligne::Illisible => {
+                    let ligne: String = l.trim_end().chars().take(120).collect();
+                    return Err(ErreurEmplacement::simple(format!(
+                        "liste de {chemin} : ligne non reconnue « {ligne} »"
+                    )));
+                }
+            }
+        }
+        Ok(sortie)
+    }
+
     /// Liste brute d'un dossier absolu (MLSD ou LIST).
     fn lignes(&mut self, chemin: &str) -> Res<Vec<LigneListe>> {
         let mlsd = match self.p.options.liste {
@@ -371,7 +396,7 @@ impl EmplacementFtp {
         let c = chemin.to_string();
         if mlsd {
             match self.avec(chemin, |f| f.mlsd(Some(&c))) {
-                Ok(l) => return Ok(l.iter().filter_map(|x| analyser_mlsd(x)).collect()),
+                Ok(l) => return Self::retenir_lignes(chemin, &l, lire_mlsd),
                 Err(e) if e.fatale || self.p.options.liste == ModeListe::Mlsd => return Err(e),
                 Err(e) => {
                     // MLSD annoncé mais refusé : repli sur LIST pour la suite.
@@ -394,10 +419,7 @@ impl EmplacementFtp {
             f.list(None)
         })?;
         let maintenant = secondes(SystemTime::now());
-        let mut sortie: Vec<LigneListe> = brut
-            .iter()
-            .filter_map(|l| analyser_list(l, maintenant))
-            .collect();
+        let mut sortie = Self::retenir_lignes(chemin, &brut, |l| lire_list(l, maintenant))?;
         if self.p.options.mdtm_par_fichier {
             for l in sortie
                 .iter_mut()

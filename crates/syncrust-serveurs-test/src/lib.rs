@@ -141,6 +141,11 @@ pub struct Pannes {
     /// FTP : `SIZE` répond toujours 502 (commande non disponible) : un refus
     /// qui ne prouve pas l'absence du fichier.
     pub refuser_size: bool,
+    /// FTP : `LIST` donne les mois en allemand (`Mär`, `Mai`, `Okt`, `Dez`).
+    pub list_mois_allemands: bool,
+    /// FTP : un élément dont le nom contient « illisible » est listé sur une
+    /// ligne non reconnue (`LIST` : type `?` ; `MLSD` : sans fait `type`).
+    pub lignes_illisibles: bool,
 }
 
 /// Compte de test (mot de passe en clair, effacé à la destruction).
