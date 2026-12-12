@@ -461,6 +461,33 @@ impl<'p, 'e> Execution<'p, 'e> {
         }
     }
 
+    /// Chemin sous lequel écrire `chemin` du côté `c` : chaque composant déjà
+    /// présent garde son nom réel (nom exact, sinon insensible à la casse,
+    /// comme la clé du scan) ; les composants absents gardent celui de la
+    /// source.
+    fn chemin_reel(&mut self, c: CoteProfil, chemin: &str) -> Res<String> {
+        let mut reel = String::new();
+        let mut present = true;
+        for nom in chemin.split('/').filter(|s| !s.is_empty()) {
+            let trouve = if present {
+                self.liste(c, &reel)?.and_then(|l| {
+                    l.iter()
+                        .find(|e| e.nom == nom)
+                        .or_else(|| {
+                            let bas = nom.to_lowercase();
+                            l.iter().find(|e| e.nom.to_lowercase() == bas)
+                        })
+                        .map(|e| e.nom.clone())
+                })
+            } else {
+                None
+            };
+            present = trouve.is_some();
+            reel = joindre(&reel, trouve.as_deref().unwrap_or(nom));
+        }
+        Ok(reel)
+    }
+
     /// Refuse un chemin dont un composant (le dernier compris si
     /// `avec_dernier`) est un lien.
     fn verifier_sans_lien(&mut self, c: CoteProfil, chemin: &str, avec_dernier: bool) -> Res<()> {
@@ -611,6 +638,9 @@ impl<'p, 'e> Execution<'p, 'e> {
 
     fn creer_dossier(&mut self, c: CoteProfil, chemin: &str, j: &mut Journal) -> Res<()> {
         j.detail(&format!("Création du dossier ({}) : {chemin}", c.nom()));
+        // Parents existants sous leur nom réel (voir `chemin_reel`).
+        let reel = self.chemin_reel(c, chemin)?;
+        let chemin = reel.as_str();
         match self.verifier_sans_lien(c, chemin, true) {
             Err(Echec::Simple(m)) => {
                 self.erreur(j, format!("Création du dossier {chemin} refusée : {m}"));
@@ -671,18 +701,23 @@ impl<'p, 'e> Execution<'p, 'e> {
                 return Ok(());
             }
         };
+        // Écrit sous le nom déjà présent côté destination (dossiers compris) :
+        // sur un serveur sensible à la casse, `Photo.JPG` ne doit pas créer un
+        // doublon à côté de `photo.jpg` (collision perpétuelle ensuite).
+        let cible = self.chemin_reel(dst, chemin)?;
+        let cible = cible.as_str();
         let remplace = self
-            .element(dst, chemin)?
+            .element(dst, cible)?
             .is_some_and(|e| e.nature == NatureElement::Fichier);
         // La version ne dépend pas de la liste en direct (une liste en panne
         // ferait croire à une création et perdre l'ancien contenu) : elle est
         // toujours proposée quand le côté est versionné, et l'emplacement
         // l'ignore si le fichier final est absent. `remplace` ne sert qu'au
         // compte de la simulation.
-        let versionner = self.doit_versionner(dst, true, chemin);
+        let versionner = self.doit_versionner(dst, true, cible);
         let versionne = remplace && versionner;
-        let dossier_versions = versions::dossier_versions_relatif(chemin, &self.p.versions);
-        let controle = self.verifier_sans_lien(dst, chemin, true).and_then(|_| {
+        let dossier_versions = versions::dossier_versions_relatif(cible, &self.p.versions);
+        let controle = self.verifier_sans_lien(dst, cible, true).and_then(|_| {
             if versionner {
                 self.verifier_sans_lien(dst, &dossier_versions, true)
             } else {
@@ -714,7 +749,7 @@ impl<'p, 'e> Execution<'p, 'e> {
         }
         // Dossier parent absent (ne devrait pas arriver : le plan crée les
         // dossiers d'abord) : créé sans être compté, comme en v0.3.
-        let dossier = parent(chemin).to_string();
+        let dossier = parent(cible).to_string();
         if !dossier.is_empty() && self.liste(dst, &dossier)?.is_none() {
             if let Err(e) = self.e(dst).creer_dossier(&dossier) {
                 let echec = Echec::from(e);
@@ -728,12 +763,12 @@ impl<'p, 'e> Execution<'p, 'e> {
             self.oublier(dst, &dossier);
         }
         let version = if versionner {
-            Some(self.chemin_version(dst, chemin)?)
+            Some(self.chemin_version(dst, cible)?)
         } else {
             None
         };
         // Reprise d'une exécution à l'autre (côté distant, gros fichiers).
-        let tmp = format!("{chemin}{SUFFIXE_TEMPORAIRE}");
+        let tmp = format!("{cible}{SUFFIXE_TEMPORAIRE}");
         let mut inscrit = false;
         let mut reprise_autorisee = false;
         if let Some(o) = self.options_transfert(src, dst) {
@@ -750,14 +785,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                 };
                 let mtime_s = secondes_systeme(meta.mtime);
                 reprise_autorisee = decider_reprise(
-                    self.suivi.reprise.chercher(dst, chemin),
+                    self.suivi.reprise.chercher(dst, cible),
                     meta.taille,
                     mtime_s,
                     taille_tmp,
                 );
                 self.suivi.reprise.inscrire(
                     dst,
-                    chemin,
+                    cible,
                     meta.taille,
                     mtime_s,
                     maintenant_secondes(),
@@ -766,7 +801,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             }
         }
         let resultat = if self.p.copie.verifier {
-            self.copier_verifie(src, dst, chemin, &meta, version.as_deref(), j)
+            self.copier_verifie(src, dst, chemin, cible, &meta, version.as_deref(), j)
         } else {
             let options = OptionsEcriture {
                 version: version.clone(),
@@ -775,19 +810,19 @@ impl<'p, 'e> Execution<'p, 'e> {
             let (s, d) = self.paire(src);
             match s.ouvrir_lecture(chemin, 0) {
                 Ok(mut lecture) => d
-                    .ecrire_fichier(chemin, &mut *lecture, &meta, &options)
+                    .ecrire_fichier(cible, &mut *lecture, &meta, &options)
                     .map_err(Echec::from),
                 Err(e) => Err(Echec::from(e)),
             }
         };
-        self.oublier(dst, parent(chemin));
+        self.oublier(dst, parent(cible));
         if let Some(v) = &version {
             self.oublier(dst, parent(v));
         }
         match resultat {
             Ok(e) => {
                 if inscrit {
-                    self.suivi.reprise.retirer(dst, chemin);
+                    self.suivi.reprise.retirer(dst, cible);
                 }
                 self.r.copies += 1;
                 self.r.octets += e.octets;
@@ -815,12 +850,12 @@ impl<'p, 'e> Execution<'p, 'e> {
                         taille: e.octets,
                         mtime: meta.mtime,
                     };
-                    self.noter_date(dst, chemin, &meta_ecrite, e.date_posee)?;
+                    self.noter_date(dst, cible, &meta_ecrite, e.date_posee)?;
                 }
                 if let Some(v) = e.version {
                     self.r.versions_creees += 1;
                     j.detail(&format!("Version conservée : {}", v.display()));
-                    self.purger(dst, chemin, j)?;
+                    self.purger(dst, cible, j)?;
                 }
                 Ok(())
             }
@@ -854,7 +889,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                 if reste.is_some() && !inscrit {
                     self.nettoyer(dst, &tmp)?;
                 } else if reste.is_none() && inscrit {
-                    self.suivi.reprise.retirer(dst, chemin);
+                    self.suivi.reprise.retirer(dst, cible);
                 }
                 Ok(())
             }
@@ -863,17 +898,19 @@ impl<'p, 'e> Execution<'p, 'e> {
 
     /// Copie vérifiée (§5.5) : écriture dans `<nom>.syncrust.tmp`, comparaison
     /// des hachages, puis mise en place. Recommence jusqu'à `copie.essais` fois.
+    #[allow(clippy::too_many_arguments)]
     fn copier_verifie(
         &mut self,
         src: CoteProfil,
         dst: CoteProfil,
         chemin: &str,
+        cible: &str,
         meta: &MetaSource,
         version: Option<&str>,
         j: &mut Journal,
     ) -> Res<crate::emplacement::Ecriture> {
         let copie = self.p.copie.clone();
-        let etape = format!("{chemin}{SUFFIXE_TEMPORAIRE}");
+        let etape = format!("{cible}{SUFFIXE_TEMPORAIRE}");
         let tentatives = copie.essais.saturating_add(1);
         for tentative in 1..=tentatives {
             if tentative > 1 && copie.pause_s > 0 {
@@ -892,7 +929,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             let ecriture = d.ecrire_fichier(&etape, &mut hachee, meta, &OptionsEcriture::default());
             let hache_source = hachee.valide.then(|| hachee.hacheur.finalize());
             drop(lecture);
-            self.oublier(dst, parent(chemin));
+            self.oublier(dst, parent(cible));
             let ecriture = match ecriture {
                 Ok(e) => e,
                 Err(e) => {
@@ -923,7 +960,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                         "Vérification de {chemin} réussie à la tentative {tentative}"
                     ));
                 }
-                let version = self.mettre_en_place(dst, &etape, chemin, version)?;
+                let version = self.mettre_en_place(dst, &etape, cible, version)?;
                 return Ok(crate::emplacement::Ecriture {
                     version: version.map(std::path::PathBuf::from),
                     ..ecriture

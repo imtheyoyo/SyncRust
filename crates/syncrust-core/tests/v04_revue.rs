@@ -165,3 +165,30 @@ fn lien_ou_element_special_distant_ecarte_des_deux_cotes() {
         .iter()
         .any(|a| a.contains("élément spécial distant ignoré")));
 }
+
+// ------------------------------------------------------------------ 7. casse du nom distant
+
+#[test]
+fn ecriture_sous_le_nom_distant_existant_dossiers_compris() {
+    let b = banc();
+    let p = b.profil(Mode::Miroir);
+    b.distant
+        .ajouter_fichier("Dossier/photo.jpg", b"ancien", T0);
+    b.ecrire("dossier/Photo.JPG", b"nouveau contenu", T0 + 100);
+    b.ecrire("dossier/Nouveau.txt", b"n", T0);
+    let r = b.lancer(&p, false);
+    assert!(r.erreurs.is_empty(), "{r:?}");
+    assert_eq!(r.copies, 2, "{r:?}");
+    assert_eq!(
+        b.distant.chemins(),
+        vec!["Dossier", "Dossier/Nouveau.txt", "Dossier/photo.jpg"]
+    );
+    assert_eq!(
+        b.distant.contenu("Dossier/photo.jpg").unwrap(),
+        b"nouveau contenu"
+    );
+    // Second passage : rien à faire, aucune collision de casse.
+    let r = b.lancer(&p, false);
+    assert_eq!(r.copies, 0, "{r:?}");
+    assert!(r.avertissements.is_empty(), "{:?}", r.avertissements);
+}
