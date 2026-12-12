@@ -655,6 +655,9 @@ impl SftpHandler for Sftp {
             return Err(statut(StatusCode::Failure, "la cible existe"));
         }
         std::fs::rename(&de, &vers).map_err(|e| erreur_io(&e))?;
+        if self.p.prendre_coupure_renommage() {
+            return Err(self.couper().await);
+        }
         Ok(Packet::Status(ok(id)))
     }
 }

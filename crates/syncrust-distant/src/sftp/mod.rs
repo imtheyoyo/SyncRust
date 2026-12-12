@@ -502,10 +502,12 @@ impl EmplacementSftp {
         &mut self,
         de: &str,
         vers: &str,
+        taille: u64,
     ) -> std::result::Result<bool, ErreurEmplacement> {
         let mut donnees = Vec::new();
         chaine_ssh(&mut donnees, de);
         chaine_ssh(&mut donnees, vers);
+        let reconnexions_avant = self.reconnexions;
         let r = self.requete(|s| {
             let d = donnees.clone();
             async move { s.extended(POSIX_RENAME, d).await }
@@ -513,6 +515,18 @@ impl EmplacementSftp {
         Ok(match r {
             Ok(Packet::Status(s)) if s.status_code == StatusCode::Ok => true,
             _ => {
+                // Coupure pendant la requête : le renommage a pu être fait
+                // avant (la nouvelle requête échoue alors, le temporaire
+                // ayant disparu). Temporaire absent et fichier final de la
+                // taille envoyée : réussi.
+                if self.reconnexions != reconnexions_avant
+                    && self.lstat(de)?.is_none()
+                    && self.lstat(vers)?.is_some_and(|a| {
+                        nature(&a) == Some(NatureElement::Fichier) && a.size == Some(taille)
+                    })
+                {
+                    return Ok(true);
+                }
                 self.posix_rename = false;
                 false
             }
@@ -1234,7 +1248,7 @@ impl Emplacement for EmplacementSftp {
                     return Err(x);
                 }
                 ancien = Some(v.clone());
-            } else if !(self.posix_rename && self.renommer_ecrasant(&tmp, &final_)?) {
+            } else if !(self.posix_rename && self.renommer_ecrasant(&tmp, &final_, octets)?) {
                 let m = self.chemin(&format!("{chemin}{SUFFIXE_MISE_DE_COTE}"))?;
                 if self.lstat(&m)?.is_some() {
                     self.supprimer_fichier(&m)?;

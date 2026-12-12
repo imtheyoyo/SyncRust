@@ -672,3 +672,34 @@ fn sftp_simulation_refuse_toute_ecriture() {
     restants.sort();
     assert_eq!(restants, vec!["a.txt"]);
 }
+
+// ------------------------------------------------------------------ 14. posix-rename et reconnexion
+
+#[test]
+fn sftp_posix_rename_fait_avant_une_coupure_considere_reussi() {
+    let b = Banc::nouveau();
+    ecrire(&b.local("a.txt"), b"v1", T);
+    let p = b.profil_envoi(Mode::Miroir, P::Sftp, "dst");
+    b.lancer(&p);
+    ecrire(&b.local("a.txt"), b"version 2", T + 100);
+    b.configurer(
+        P::Sftp,
+        Pannes {
+            couper_apres_renommage: true,
+            ..Pannes::default()
+        },
+    );
+    let r = b.lancer(&p);
+    assert_eq!(r.copies, 1, "{r:?}");
+    assert!(r.reconnexions >= 1, "{r:?}");
+    assert_eq!(
+        fs::read(b.serveur(P::Sftp, "dst/a.txt")).unwrap(),
+        b"version 2"
+    );
+    let restes: Vec<_> = fs::read_dir(b.serveur(P::Sftp, "dst"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(restes, vec!["a.txt"]);
+}

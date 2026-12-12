@@ -149,6 +149,9 @@ pub struct Pannes {
     /// SFTP : le mode des fichiers ordinaires n'a pas de bits de type
     /// (permissions seules, la taille reste donnée).
     pub fichiers_sans_type: bool,
+    /// SFTP : le prochain `posix-rename` est fait, puis la session est
+    /// coupée sans réponse (une seule fois).
+    pub couper_apres_renommage: bool,
 }
 
 /// Compte de test (mot de passe en clair, effacé à la destruction).
@@ -243,6 +246,11 @@ impl Partage {
         };
         let mut p = verrou(m);
         std::mem::take(&mut p.corrompre_une_ecriture)
+    }
+
+    /// Prend (et désarme) la coupure après un renommage (SFTP).
+    pub(crate) fn prendre_coupure_renommage(&self) -> bool {
+        std::mem::take(&mut verrou(&self.pannes_sftp).couper_apres_renommage)
     }
 
     /// Enregistre qu'une coupure vient d'être injectée.
