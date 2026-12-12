@@ -26,7 +26,8 @@
 //! | collision de casse (`A.txt` et `a.txt`) | **les deux** ignorés, avertissement |
 //! | dossier illisible (erreur non fatale) | ignoré avec son contenu, avertissement |
 //!
-//! Un nom invalide, une collision ou un dossier illisible sont aussi inscrits
+//! Un lien, un élément spécial, un nom invalide, une collision ou un dossier
+//! illisible sont aussi inscrits
 //! dans [`ResultatScan::ecartes_attributs`] : [`crate::scan::combiner_scans`]
 //! les retire alors **des deux côtés**. Sans cela, l'élément du côté local
 //! serait vu comme « absent à distance » : copié par-dessus un fichier
@@ -220,6 +221,9 @@ impl Parcours<'_> {
         match el.nature {
             NatureElement::Lien => {
                 // Un lien au nom réservé (copie en cours) n'est jamais un élément.
+                // Écarté des deux côtés : un fichier local homonyme ne doit
+                // être ni copié par-dessus le lien, ni supprimé (synchro).
+                self.ecarter_des_deux_cotes(&chemin);
                 if finit_par(nom, SUFFIXE_TEMPORAIRE) {
                     self.res.reserves.push(chemin);
                 } else if self.filtre.retenir(&chemin, false) {
@@ -231,6 +235,8 @@ impl Parcours<'_> {
                 Role::Ecarte
             }
             NatureElement::Autre => {
+                // Même règle que pour un lien.
+                self.ecarter_des_deux_cotes(&chemin);
                 if self.filtre.retenir(&chemin, false) {
                     self.res
                         .avertissements

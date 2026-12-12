@@ -268,10 +268,13 @@ fn secondes(t: SystemTime) -> i64 {
     }
 }
 
-/// Nature d'après le mode Unix.
+/// Nature d'après le mode Unix. Sans bits de type (mode absent ou sans
+/// `S_IFMT`), un élément qui a une taille est un fichier (serveurs qui
+/// n'envoient que les permissions) ; sinon : inconnue.
 fn nature(attrs: &FileAttributes) -> Option<NatureElement> {
-    let mode = attrs.permissions? & 0o170_000;
+    let mode = attrs.permissions.map(|p| p & 0o170_000).unwrap_or(0);
     Some(match mode {
+        0 => return attrs.size.map(|_| NatureElement::Fichier),
         0o040_000 => NatureElement::Dossier,
         0o100_000 => NatureElement::Fichier,
         0o120_000 => NatureElement::Lien,

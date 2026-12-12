@@ -540,3 +540,29 @@ fn ftp_ligne_illisible_dossier_ecarte_des_deux_cotes() {
         assert!(b.local("y_illisible.txt").exists());
     }
 }
+
+// ------------------------------------------------------------------ 6. SFTP sans bits de type
+
+#[test]
+fn sftp_mode_sans_bits_de_type_vu_comme_fichier() {
+    let b = Banc::nouveau();
+    ecrire(&b.local("a.txt"), b"un", T);
+    let p = b.profil_envoi(Mode::Synchro, P::Sftp, "dst");
+    b.lancer(&p);
+    b.configurer(
+        P::Sftp,
+        Pannes {
+            fichiers_sans_type: true,
+            ..Pannes::default()
+        },
+    );
+    let r = b.lancer(&p);
+    assert_eq!((r.copies, r.suppressions), (0, 0), "{r:?}");
+    assert!(r.avertissements.is_empty(), "{:?}", r.avertissements);
+    assert!(b.local("a.txt").exists());
+    // Remplacement d'un fichier existant sans bits de type.
+    ecrire(&b.local("a.txt"), b"deux", T + 100);
+    let r = b.lancer(&p);
+    assert_eq!(r.copies, 1, "{r:?}");
+    assert_eq!(fs::read(b.serveur(P::Sftp, "dst/a.txt")).unwrap(), b"deux");
+}

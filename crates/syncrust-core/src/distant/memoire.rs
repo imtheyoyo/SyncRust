@@ -57,6 +57,9 @@ pub enum Noeud {
     Lien {
         cible: String,
     },
+    /// Élément spécial (périphérique, tube…), listé comme
+    /// [`NatureElement::Autre`].
+    Special,
 }
 
 /// Pannes simulées. `Default` : aucune panne.
@@ -339,6 +342,14 @@ impl EmplacementMemoire {
         let _ = self.etat().creer_dossiers(&normaliser(chemin));
     }
 
+    /// Ajoute un élément spécial (parents créés).
+    pub fn ajouter_special(&self, chemin: &str) {
+        let chemin = normaliser(chemin);
+        let mut e = self.etat();
+        let _ = e.creer_dossiers(parent(&chemin));
+        e.noeuds.insert(chemin, Noeud::Special);
+    }
+
     /// Ajoute un lien symbolique (parents créés).
     pub fn ajouter_lien(&self, chemin: &str, cible: &str) {
         let chemin = normaliser(chemin);
@@ -527,7 +538,7 @@ impl Emplacement for EmplacementMemoire {
         }
         if matches!(
             e.noeuds.get(&chemin),
-            Some(Noeud::Dossier { .. } | Noeud::Lien { .. })
+            Some(Noeud::Dossier { .. } | Noeud::Lien { .. } | Noeud::Special)
         ) {
             return Err(ErreurEmplacement::simple(format!(
                 "{chemin} existe et n'est pas un fichier"
@@ -703,6 +714,7 @@ impl Emplacement for EmplacementMemoire {
                         arrondir(*mtime),
                     ),
                     Noeud::Lien { .. } => (NatureElement::Lien, 0, None),
+                    Noeud::Special => (NatureElement::Autre, 0, None),
                 };
                 ElementDistant {
                     nom: nom_simple(k).to_string(),

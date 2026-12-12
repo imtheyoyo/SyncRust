@@ -35,7 +35,7 @@ fn verrou() -> MutexGuard<'static, Option<Demarres>> {
 }
 
 /// Champs de [`Pannes`] acceptés par `syncrust_serveurs_test_configurer`.
-const CHAMPS_BOOL: [&str; 14] = [
+const CHAMPS_BOOL: [&str; 15] = [
     "une_fois",
     "refuser_connexions",
     "refuser_connexions_apres_coupure",
@@ -50,6 +50,7 @@ const CHAMPS_BOOL: [&str; 14] = [
     "refuser_size",
     "list_mois_allemands",
     "lignes_illisibles",
+    "fichiers_sans_type",
 ];
 
 /// Outils de ce module.
@@ -218,6 +219,7 @@ fn pannes_json(p: &Pannes) -> Value {
         "refuser_size": p.refuser_size,
         "list_mois_allemands": p.list_mois_allemands,
         "lignes_illisibles": p.lignes_illisibles,
+        "fichiers_sans_type": p.fichiers_sans_type,
     })
 }
 
@@ -401,6 +403,7 @@ fn lire_pannes(a: &Value) -> Result<Pannes, String> {
         refuser_size: booleen(a, "refuser_size")?,
         list_mois_allemands: booleen(a, "list_mois_allemands")?,
         lignes_illisibles: booleen(a, "lignes_illisibles")?,
+        fichiers_sans_type: booleen(a, "fichiers_sans_type")?,
     })
 }
 

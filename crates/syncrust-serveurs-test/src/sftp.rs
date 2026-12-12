@@ -265,6 +265,8 @@ impl Sftp {
             (FileMode::LNK.bits(), 0o777)
         } else if t.is_dir() {
             (FileMode::DIR.bits(), 0o755)
+        } else if self.p.pannes_sftp().fichiers_sans_type {
+            (0, 0o644)
         } else {
             (FileMode::REG.bits(), 0o644)
         };

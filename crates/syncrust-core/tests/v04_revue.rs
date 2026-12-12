@@ -125,3 +125,43 @@ fn nouvelle_copie_versionnee_ne_compte_aucune_version() {
     assert_eq!((r.copies, r.versions_creees), (1, 0), "{r:?}");
     assert!(!b.distant.chemins().iter().any(|c| c.contains("$SRV$")));
 }
+
+// ------------------------------------------------------------------ 6. liens et éléments spéciaux distants
+
+#[test]
+fn lien_ou_element_special_distant_ecarte_des_deux_cotes() {
+    let b = banc();
+    let p = b.profil(Mode::Synchro);
+    b.ecrire("lien.txt", b"local", T0);
+    b.ecrire("special.txt", b"local", T0);
+    b.ecrire("ok.txt", b"ok", T0);
+    let r = b.lancer(&p, false);
+    assert_eq!(r.copies, 3, "{r:?}");
+    // Côté serveur, les deux fichiers deviennent un lien et un élément spécial.
+    {
+        let mut e = b.distant.etat();
+        e.noeuds.remove("lien.txt");
+        e.noeuds.remove("special.txt");
+    }
+    b.distant.ajouter_lien("lien.txt", "/ailleurs");
+    b.distant.ajouter_special("special.txt");
+    let r = b.lancer(&p, false);
+    assert!(r.erreurs.is_empty(), "{r:?}");
+    assert_eq!((r.copies, r.suppressions), (0, 0), "{r:?}");
+    assert!(b.g.join("lien.txt").exists(), "fichier local supprimé");
+    assert!(b.g.join("special.txt").exists(), "fichier local supprimé");
+    // Miroir : rien n'est copié par-dessus le lien ni l'élément spécial.
+    b.ecrire("lien.txt", b"local modifie", T0 + 50);
+    b.ecrire("special.txt", b"local modifie", T0 + 50);
+    let r = b.lancer(&b.profil(Mode::Miroir), false);
+    assert!(r.erreurs.is_empty(), "{r:?}");
+    assert_eq!(r.copies, 0, "{r:?}");
+    assert!(r
+        .avertissements
+        .iter()
+        .any(|a| a.contains("lien distant ignoré")));
+    assert!(r
+        .avertissements
+        .iter()
+        .any(|a| a.contains("élément spécial distant ignoré")));
+}

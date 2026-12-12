@@ -146,6 +146,9 @@ pub struct Pannes {
     /// FTP : un élément dont le nom contient « illisible » est listé sur une
     /// ligne non reconnue (`LIST` : type `?` ; `MLSD` : sans fait `type`).
     pub lignes_illisibles: bool,
+    /// SFTP : le mode des fichiers ordinaires n'a pas de bits de type
+    /// (permissions seules, la taille reste donnée).
+    pub fichiers_sans_type: bool,
 }
 
 /// Compte de test (mot de passe en clair, effacé à la destruction).
