@@ -639,6 +639,7 @@ fn verification_apres_copie_relit_le_fichier() {
 fn noms_traduits_aller_retour() {
     let b = Banc::nouveau();
     fs::create_dir_all(b.serveur("src")).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut noms_serveur = vec!["100%.txt"];
     #[cfg(unix)]
     noms_serveur.extend(["a:b.txt", "q?\"<>|*.txt", "fin "]);
