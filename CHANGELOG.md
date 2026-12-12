@@ -1,5 +1,38 @@
 # Journal des modifications
 
+## 0.4.0 (non publiée)
+
+Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ftpes://` (TLS explicite), `ftps://` (TLS implicite) ou `sftp://`. Un profil sans URL suit exactement le chemin de la v0.3 ; toutes les options nouvelles ont une valeur par défaut.
+
+### Socle et moteur
+- Profil : sections `[distant.gauche]` et `[distant.droite]` (`identifiant`, `cle_privee`, `phrase_cle`, `cle_hote`, `premier_contact`, `empreinte_certificat`, `mode_ftp`, `liste`, `mdtm_par_fichier`, `encodage`, `pose_date`, `decalage_dates_s`, `delai_connexion_s`, `delai_operation_s`, `essais`, `pause_s`, `reprise`, `reprise_seuil_mo`, `traduire_noms`) ; `identifiant` et `phrase_cle` sont des NOMS d'entrées du coffre. Une URL avec identifiants (`user@`), un protocole inconnu, `.` ou `..` sont refusés. `Profil::verifier_coherence()` refuse les options qui ne concernent pas le protocole du côté, la compression, `[securite]`, `[reseau.*]`, `liens = copier_lien`, `liens_physiques` et `liens = suivre` (gauche distante) avec un côté distant, ainsi que deux côtés distants identiques ou imbriqués.
+- Moteur : scan et plan d'un côté distant (`distant/scan.rs`, `distant/dates.rs`), exécuteur générique entre deux emplacements (`distant/executer.rs`) avec garde-fous, versions `$SRV$`, vérification après copie et `methode_lente` ; table des dates distantes (`<profil>.dates_distantes.json`) pour les serveurs qui ne gardent pas les dates ; registre de reprise (`<profil>.reprise.json`, entrées purgées après 30 jours).
+- Trait `Emplacement` : `prendre_avertissements` (défaut : aucun) ; les avertissements d'un client distant (mise de côté non supprimée, date non posée…) vont dans le rapport (code de retour 1) en plus du journal, sans doublon avec l'avertissement agrégé des dates non posées. Les avertissements d'un scan distant (collision de casse, lien ignoré) atteignent eux aussi le rapport ; ceux d'un côté local restent au journal.
+- Rapport : `reprises`, `octets_repris`, `reconnexions`, `dates_non_posees`, `verifications_echouees`, `cles_hote_memorisees`.
+
+### Protocoles (`syncrust-distant`)
+- FTP, FTPES et FTPS (suppaftp, rustls avec `ring`, certificat validé par le système ou épinglé par `empreinte_certificat`, jamais de repli en clair) : modes passif et actif, `MLSD` ou `LIST` (+ `MDTM`), `MFMT`, `SITE UTIME` ou `MDTM` pour poser la date, encodage UTF-8 ou Latin-1, décalage horaire.
+- SFTP (russh 0.66.1, russh-sftp, tokio) : mot de passe ou clé OpenSSH/PuTTY (ed25519, RSA, ECDSA), phrase de passe prise dans le coffre, dates posées par `SETSTAT`, remplacement atomique (`posix-rename`, sinon mise de côté).
+- Écriture sûre : temporaire `<nom>.syncrust.tmp` puis renommage ; mise de côté `<nom>.ancien.syncrust.tmp` quand le serveur refuse un renommage écrasant ; jamais de fichier final tronqué. Reprise après coupure dans l'exécution (reconnexions) et d'une exécution à l'autre (fichiers d'au moins `reprise_seuil_mo` Mio).
+- Traduction des noms interdits (`: * ? " < > |`, espace final) commune au FTP et au SFTP (`noms.rs`) ; un nom invalide, en collision de casse ou qui passe par un lien est ignoré avec un avertissement.
+- Hôtes SFTP connus : `data\hotes_connus`, premier contact mémorisé seulement en exécution réelle, clé changée refusée dans tous les contextes et avant toute authentification, `cle_hote` imposée, `premier_contact = "refuser"`.
+- Dépendances : `suppaftp`, `russh`, `russh-sftp`, `tokio`, `rustls` (épinglé à 0.23.47), `rustls-platform-verifier`, `sha2`, `rcgen` (serveurs de test seulement). Version minimale de Rust : 1.89 (russh 0.66).
+
+### CLI
+- `syncrust hote lister|oublier|verifier` : `verifier <url sftp>` se connecte SANS s'authentifier, affiche l'empreinte de la clé d'hôte et propose de la mémoriser (`--oui`, `--delai`) ; `--donnees <dossier>` change le dossier `data`.
+- `syncrust run` et `syncrust plan` utilisent les clients distants ; un premier contact en simulation ou en plan n'écrit rien.
+
+### Serveur MCP et serveurs de test
+- Toute URL distante est refusée par défaut ; `--hote-distant <préfixe>` (répétable) et `--serveurs-test` l'autorisent. Une URL avec identifiants est toujours refusée.
+- Crate `syncrust-serveurs-test` : serveurs FTP, FTPS implicite et SFTP sur 127.0.0.1 (ports de recette 52121, 52990 et 52222), pannes et variantes injectables (coupure, refus de connexion, dates, `MFMT`, `SETSTAT`, corruption à l'écriture…). Jamais inclus dans `syncrust.exe` (contrôlé en CI).
+- Outils : `syncrust_serveurs_test_demarrer`, `_etat`, `_arreter`, `_configurer`, `_regenerer` ; `syncrust_hotes_lister`, `syncrust_hote_oublier`. Comptes et secrets de test déposés dans le coffre de la racine (`test-ftp`, `test-sftp`, `test-sftp-phrase`, `test-sftp-nue`).
+- `syncrust_ecrire_fichier` : paramètre `repeter` (gros fichiers, borné à 64 Mio au total) ; `syncrust_lister` : `avec_temporaires` ; `syncrust_creer_profil` : options `distant` documentées ; les refus d'URL citent « gauche » ou « droite ».
+- Test de bout en bout `stdio_v04_distant.rs` (coupures, hôtes connus, clé changée, corruption simulée…).
+
+### Documentation
+- README : emplacements distants, schéma `[distant.*]`, protocoles (`ftps` implicite, `ftpes` explicite), hôtes connus, `syncrust hote`, options MCP, limites connues ; ARCHITECTURE : modules et invariants de la v0.4 ; recette `docs/recette/RECETTE_v0.4.0.html` (38 tests, entièrement par MCP).
+- Limites connues : plage de ports du mode actif non configurable, pas de transferts parallèles, liens SFTP ignorés, lecture seule distante ignorée, ZIP vers un serveur refusé.
+
 ## 0.3.0 (non publiée)
 
 Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VSS, élévation, réseau, coffre de secrets, volumes, compression. Tout est désactivé par défaut : un profil v0.2 se lit, se réécrit et se comporte à l'identique.

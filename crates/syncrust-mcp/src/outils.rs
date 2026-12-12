@@ -9,7 +9,11 @@ use syncrust_core::{
     OptionsScan, Profil, TraitementLien, TypeFiltre,
 };
 
-use crate::{outils_ntfs, outils_secrets, outils_verrous, outils_zip};
+use crate::{
+    outils_distant, outils_ntfs, outils_secrets, outils_serveurs_test, outils_verrous, outils_zip,
+};
+use std::sync::{Arc, Mutex};
+use syncrust_core::{analyser_url, PrefixeDistant};
 
 /// Réglages du serveur (options de la ligne de commande).
 #[derive(Debug, Clone, Default)]
@@ -26,6 +30,52 @@ pub struct Config {
     /// pour `gauche`, `droite` et les sections `reseau`. Vide par défaut :
     /// tout chemin réseau est refusé.
     pub racines_reseau: Vec<String>,
+    /// `--serveurs-test` : outils des serveurs de test activés (lot E).
+    pub serveurs_test: bool,
+    /// `--hote-distant <préfixe d'URL>` (répétable) : emplacements distants
+    /// autorisés. Vide par défaut : toute URL distante est refusée.
+    pub hotes_distants: Vec<PrefixeDistant>,
+    /// URL exactes des serveurs de test démarrés (rempli par le lot E) :
+    /// seules URL locales autorisées, jamais un autre port de 127.0.0.1.
+    pub serveurs_actifs: Arc<Mutex<Vec<PrefixeDistant>>>,
+}
+
+impl Config {
+    /// Préfixes d'URL distantes autorisés : `--hote-distant` et serveurs de
+    /// test démarrés.
+    pub fn hotes_autorises(&self) -> Vec<PrefixeDistant> {
+        let mut v = self.hotes_distants.clone();
+        v.extend(
+            self.serveurs_actifs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
+        v
+    }
+}
+
+/// Message de refus d'une URL distante non autorisée (l'URL n'est pas citée :
+/// elle peut venir d'une variable).
+const REFUS_URL: &str = "est une URL distante non autorisée (option --hote-distant, ou \
+     serveurs de test démarrés avec --serveurs-test)";
+
+/// Contrôle d'un champ `gauche`/`droite` (variables développées) qui serait
+/// une URL : `Ok(None)` si ce n'est pas une URL, `Ok(Some(texte))` si l'URL est
+/// autorisée, `Err` sinon (protocole inconnu, identifiants, non autorisée).
+fn controler_url(champ: &str, valeur: &str, cfg: &Config) -> Result<Option<PathBuf>, String> {
+    match analyser_url(valeur) {
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!("« {champ} » du profil : {e}")),
+        Ok(Some(cible)) => {
+            if syncrust_core::distant::cible_autorisee(&cible, &cfg.hotes_autorises()) {
+                Ok(Some(PathBuf::from(valeur)))
+            } else {
+                Err(format!("« {champ} » du profil {REFUS_URL}"))
+            }
+        }
+    }
 }
 
 /// Message de refus d'un profil qui demande des instantanés VSS.
@@ -140,6 +190,47 @@ pub fn resoudre_sans_suivre(racine: &Path, p: &str) -> Result<PathBuf, String> {
     Ok(final_)
 }
 
+/// Taille maximale d'un fichier écrit par `syncrust_ecrire_fichier` avec `repeter`.
+const TAILLE_REPETEE_MAX: u64 = 64 * 1024 * 1024;
+
+/// Valeur de `repeter` (1 par défaut) ; refuse un total de plus de 64 Mio.
+fn repetitions(a: &Value, contenu: &str) -> Result<u64, String> {
+    let n = match a.get("repeter") {
+        None | Some(Value::Null) => return Ok(1),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n >= 1)
+            .ok_or("« repeter » doit être un entier supérieur ou égal à 1")?,
+    };
+    match (contenu.len() as u64).checked_mul(n) {
+        Some(t) if t <= TAILLE_REPETEE_MAX => Ok(n),
+        _ => Err("« repeter » : taille totale limitée à 64 Mio".into()),
+    }
+}
+
+/// Écrit `contenu` répété `n` fois, par blocs d'environ 1 Mio (jamais la
+/// chaîne entière en mémoire).
+fn ecrire_repete(chemin: &Path, contenu: &str, n: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    if n == 1 || contenu.is_empty() {
+        return std::fs::write(chemin, contenu);
+    }
+    let par_bloc = (1024 * 1024 / contenu.len().max(1)).max(1) as u64;
+    let bloc = contenu.repeat(par_bloc.min(n) as usize);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(chemin)?);
+    let mut reste = n;
+    while reste > 0 {
+        let k = reste.min(par_bloc);
+        if k == par_bloc.min(n) {
+            f.write_all(bloc.as_bytes())?;
+        } else {
+            f.write_all(contenu.repeat(k as usize).as_bytes())?;
+        }
+        reste -= k;
+    }
+    f.flush()
+}
+
 fn mode_depuis(s: &str) -> Result<Mode, String> {
     match s {
         "sauvegarde" => Ok(Mode::Sauvegarde),
@@ -158,20 +249,22 @@ pub fn liste() -> Value {
     let mut outils = json!([
         o("syncrust_version", "Version du moteur ; `racine` vaut toujours « . » (tous les chemins des réponses sont relatifs à la racine de test).", json!({}), json!([])),
         o("syncrust_ecrire_fichier",
-          "Crée ou remplace un fichier de test (avec dossiers parents), date de modification optionnelle (secondes Unix).",
-          json!({"chemin":{"type":"string"},"contenu":{"type":"string"},"mtime":{"type":"integer"}}),
+          "Crée ou remplace un fichier de test (avec dossiers parents), date de modification optionnelle (secondes Unix). \
+           `repeter` : le contenu est écrit N fois de suite (gros fichiers sans envoyer la chaîne entière ; taille totale bornée à 64 Mio).",
+          json!({"chemin":{"type":"string"},"contenu":{"type":"string"},"mtime":{"type":"integer"},
+                 "repeter":{"type":"integer","minimum":1,"description":"Nombre de répétitions du contenu (défaut 1) ; contenu × repeter ≤ 64 Mio."}}),
           json!(["chemin","contenu"])),
         o("syncrust_supprimer", "Supprime un fichier ou dossier (récursif) dans la racine de test. Un lien (symbolique ou jonction) est supprimé seul : sa cible n'est jamais touchée.",
           json!({"chemin":{"type":"string"}}), json!(["chemin"])),
-        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis.",
-          json!({"dossier":{"type":"string"}}), json!(["dossier"])),
+        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis. `avec_temporaires` : ajoute les fichiers de travail du moteur (*.syncrust.tmp, *.ancien.syncrust.tmp), marqués temporaire = true.",
+          json!({"dossier":{"type":"string"},"avec_temporaires":{"type":"boolean"}}), json!(["dossier"])),
         o("syncrust_creer_profil", "Crée un profil TOML.",
           json!({"profil":{"type":"string"},"gauche":{"type":"string"},"droite":{"type":"string"},
                  "mode":{"type":"string","enum":["sauvegarde","miroir","synchro"]},
                  "exclusions":{"type":"array","items":{"type":"string"}},
                  "garde_suppression_pct":{"type":"integer"},
                  "tolerance_s":{"type":"integer"},"tolerance_heure":{"type":"boolean"},
-                 "options":{"type":"object","description":"Autres champs du profil TOML (ex. {\"decisions\":{\"deux_cotes\":\"plus_grand\"},\"versions\":{\"droite\":true}}), fusionnés récursivement."}}),
+                 "options":{"type":"object","description":"Autres champs du profil TOML (ex. {\"decisions\":{\"deux_cotes\":\"plus_grand\"},\"versions\":{\"droite\":true}}), fusionnés récursivement. Emplacements distants : `gauche`/`droite` peuvent être une URL ftp://, ftpes://, ftps:// ou sftp://hote[:port]/chemin (sans identifiant, hôte autorisé par --hote-distant ou serveur de test démarré) ; leurs réglages vont dans `distant.gauche` / `distant.droite` (ex. {\"distant\":{\"droite\":{\"identifiant\":\"test-sftp\",\"cle_hote\":\"SHA256:…\",\"cle_privee\":\"serveurs_test/cles/client_ed25519\",\"phrase_cle\":\"test-sftp-phrase\",\"empreinte_certificat\":\"<sha256 hex>\",\"mode_ftp\":\"actif\",\"essais\":0,\"pause_s\":1}}}) ; `identifiant` et `phrase_cle` sont des NOMS d'entrées du coffre, jamais des secrets."}}),
           json!(["profil","gauche","droite","mode"])),
         o("syncrust_plan", "Calcule le plan d'actions sans rien modifier.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
@@ -199,6 +292,8 @@ pub fn liste() -> Value {
             outils_verrous::liste(),
             outils_secrets::liste(),
             outils_zip::liste(),
+            outils_serveurs_test::liste(),
+            outils_distant::liste(),
         ] {
             liste.extend(ajout);
         }
@@ -206,7 +301,7 @@ pub fn liste() -> Value {
     outils
 }
 
-fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
+fn entrees(dossier: &Path, avec_temporaires: bool) -> Result<Vec<Value>, String> {
     // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé. Les
     // liens sont listés comme éléments non parcourus (jamais suivis).
     let regles = Attributs {
@@ -231,9 +326,11 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
             cote_destination: false,
         },
     )
-    .map_err(|e| e.to_string())?
-    .entrees;
-    Ok(m.values()
+    .map_err(|e| e.to_string())?;
+    let reserves = m.reserves;
+    let m = m.entrees;
+    let mut sortie: Vec<Value> = m
+        .values()
         .map(|e| {
             let lien = e.lien.as_ref().map(|l| {
                 let nature = match l.nature {
@@ -247,7 +344,27 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
                    "lien":lien,"attributs":e.attributs,
                    "attributs_noms":crate::outils_ntfs::noms_attributs(e.attributs | u32::from(e.lecture_seule))})
         })
-        .collect())
+        .collect();
+    // Fichiers de travail du moteur (`*.syncrust.tmp`, `*.ancien.syncrust.tmp`) :
+    // jamais des éléments du scan, listés seulement sur demande.
+    if avec_temporaires {
+        for r in reserves {
+            let Ok(meta) = std::fs::symlink_metadata(dossier.join(&r)) else {
+                continue;
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            sortie.push(
+                json!({"chemin":r,"dossier":meta.is_dir(),"taille":meta.len(),"mtime":mtime,
+                               "lien":null,"attributs":0,"attributs_noms":[],"temporaire":true}),
+            );
+        }
+        sortie.sort_by(|a, b| a["chemin"].as_str().cmp(&b["chemin"].as_str()));
+    }
+    Ok(sortie)
 }
 
 /// Message de refus d'un profil qui dépend de l'environnement du serveur.
@@ -366,6 +483,29 @@ fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     p.compression.nom_archive = nom_archive;
     p.gauche = resoudre_champ_ou_reseau(racine, "gauche", &gauche, cfg)?;
     p.droite = resoudre_champ_ou_reseau(racine, "droite", &droite, cfg)?;
+    // Un côté local sous `serveurs_test/` recouvrirait la racine d'un serveur
+    // de test, ce que le contrôle « dossiers distincts » ne voit pas à travers
+    // le réseau.
+    if cfg.serveurs_test {
+        let interdit = racine.join("serveurs_test");
+        for (champ, chemin) in [("gauche", &p.gauche), ("droite", &p.droite)] {
+            if chemin.starts_with(&interdit) {
+                return Err(format!(
+                    "« {champ} » du profil est sous serveurs_test/ (racines des serveurs de test)"
+                ));
+            }
+        }
+    }
+    // Clés privées SFTP : développées sans fuite, figées et confinées à la racine.
+    for (champ, section) in [
+        ("distant.gauche.cle_privee", &mut p.distant.gauche),
+        ("distant.droite.cle_privee", &mut p.distant.droite),
+    ] {
+        if let Some(c) = section.as_mut().and_then(|x| x.cle_privee.as_mut()) {
+            let developpe = developper_sans_fuite(&s(c), &ctx, &ctx_sans)?;
+            *c = resoudre_champ(racine, champ, Path::new(&developpe))?;
+        }
+    }
     // Sections `reseau` : seulement sur un côté dont le chemin est un partage autorisé.
     for (champ, section, chemin) in [
         ("gauche", &p.reseau.gauche, &p.gauche),
@@ -420,6 +560,9 @@ fn resoudre_champ_ou_reseau(
     valeur_developpee: &str,
     cfg: &Config,
 ) -> Result<PathBuf, String> {
+    if let Some(url) = controler_url(champ, valeur_developpee, cfg)? {
+        return Ok(url);
+    }
     if racine_unc(valeur_developpee).is_some() {
         if unc_autorise(valeur_developpee, cfg) {
             return Ok(PathBuf::from(valeur_developpee));
@@ -434,7 +577,15 @@ fn resoudre_champ_ou_reseau(
 
 /// Comme [`resoudre`], mais accepte un chemin UNC sous un préfixe déclaré par
 /// `--racine-reseau` (paramètres `gauche` et `droite` de `syncrust_creer_profil`).
-fn resoudre_ou_reseau(racine: &Path, p: &str, cfg: &Config) -> Result<PathBuf, String> {
+fn resoudre_ou_reseau(
+    racine: &Path,
+    champ: &str,
+    p: &str,
+    cfg: &Config,
+) -> Result<PathBuf, String> {
+    if let Some(url) = controler_url(champ, p, cfg)? {
+        return Ok(url);
+    }
     if racine_unc(p).is_some() {
         return if unc_autorise(p, cfg) {
             Ok(PathBuf::from(p))
@@ -459,6 +610,9 @@ fn options_lancement(
         confinement: Some(racine.to_path_buf()),
         racines_reseau: cfg.racines_reseau.clone(),
         autoriser_vss: cfg.autoriser_vss,
+        distant: Some(Arc::new(syncrust_distant::Fabrique)),
+        dossier_donnees: Some(racine.join("data")),
+        hotes_autorises: Some(cfg.hotes_autorises()),
     })
 }
 
@@ -563,10 +717,20 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":"."})),
         "syncrust_ecrire_fichier" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
+            let contenu = texte(a, "contenu")?;
+            let repeter = repetitions(a, contenu)?;
+            // Un profil écrit directement ne peut pas citer une URL distante
+            // non autorisée (même contrôle que syncrust_creer_profil).
+            if repeter == 1 {
+                if let Ok(p) = Profil::depuis_texte(contenu) {
+                    controler_url("gauche", &s(&p.gauche), cfg)?;
+                    controler_url("droite", &s(&p.droite), cfg)?;
+                }
+            }
             if let Some(d) = c.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
-            std::fs::write(&c, texte(a, "contenu")?).map_err(|e| e.to_string())?;
+            ecrire_repete(&c, contenu, repeter).map_err(|e| e.to_string())?;
             if let Some(t) = a.get("mtime").and_then(Value::as_i64) {
                 let moment = if t >= 0 {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64)
@@ -598,12 +762,16 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         }
         "syncrust_lister" => {
             let d = resoudre(racine, texte(a, "dossier")?)?;
-            Ok(json!(entrees(&d)?))
+            let avec = a
+                .get("avec_temporaires")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(json!(entrees(&d, avec)?))
         }
         "syncrust_creer_profil" => {
             let c = resoudre(racine, texte(a, "profil")?)?;
-            let g = resoudre_ou_reseau(racine, texte(a, "gauche")?, cfg)?;
-            let d = resoudre_ou_reseau(racine, texte(a, "droite")?, cfg)?;
+            let g = resoudre_ou_reseau(racine, "gauche", texte(a, "gauche")?, cfg)?;
+            let d = resoudre_ou_reseau(racine, "droite", texte(a, "droite")?, cfg)?;
             let nom = c.file_stem().and_then(|x| x.to_str()).unwrap_or("profil");
             let mut p = Profil::nouveau(nom, g, d, mode_depuis(texte(a, "mode")?)?);
             if let Some(x) = a.get("exclusions").and_then(Value::as_array) {
@@ -784,6 +952,8 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             .or_else(|| outils_verrous::appeler(autre, a, racine, cfg))
             .or_else(|| outils_secrets::appeler(autre, a, racine, cfg))
             .or_else(|| outils_zip::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_serveurs_test::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_distant::appeler(autre, a, racine, cfg))
             .unwrap_or_else(|| Err(format!("outil inconnu : {autre}"))),
     }
 }

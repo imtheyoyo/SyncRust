@@ -1,6 +1,11 @@
 //! Fonction de haut niveau : scan, plan, garde, exécution, état et journal.
 
 use crate::compression;
+use crate::distant::executer::{executer_entre_emplacements, SuiviDistant};
+use crate::distant::local::{ConfigScanLocal, EmplacementLocal};
+use crate::distant::{
+    cible_autorisee, ComparateurEmplacements, ContexteDistant, CoteProfil, Racine,
+};
 use crate::elevation;
 use crate::emplacement::{executer_vers_emplacement, Emplacement};
 use crate::erreur::{Erreur, Result};
@@ -9,7 +14,7 @@ use crate::executer::{executer_session, Rapport};
 use crate::filtre::{avertissements_barre_oblique, Filtre};
 use crate::garde;
 use crate::journal::{horodatage_compact_maintenant, Journal};
-use crate::plan::{planifier, Plan};
+use crate::plan::{planifier, planifier_avec, Plan};
 use crate::profil::{message_champ_inconnu, Mode, ModeVss, Profil};
 use crate::programmes::{self, DecisionAvant};
 use crate::reseau;
@@ -190,6 +195,8 @@ impl Nommage<'_> {
 /// instantanés autorisés, élévation du processus.
 fn verifier_profil(profil: &Profil, o: &OptionsLancement) -> Result<()> {
     profil.verifier_coherence()?;
+    // Côtés distants (v0.4) : client présent, hôtes autorisés, secrets cités.
+    verifier_contexte_distant(profil, o)?;
     // Sections réseau et secrets cités : refusés ici, avant le programme « avant ».
     reseau::verifier_connexions(profil, o.coffre.as_deref(), o)?;
     if !o.autoriser_vss && profil.verrous.vss != ModeVss::Non {
@@ -200,6 +207,59 @@ fn verifier_profil(profil: &Profil, o: &OptionsLancement) -> Result<()> {
         ));
     }
     elevation::verifier(profil)
+}
+
+/// Contrôles des côtés distants SANS réseau (v0.4), avant le programme
+/// « avant » : une fabrique est injectée, chaque URL est autorisée (serveur MCP)
+/// et les secrets cités (`identifiant`, `phrase_cle`) existent dans le coffre.
+/// Sans côté distant, ne fait rien.
+fn verifier_contexte_distant(profil: &Profil, o: &OptionsLancement) -> Result<()> {
+    for c in [CoteProfil::Gauche, CoteProfil::Droite] {
+        let Racine::Distante(cible) = profil.racine(c)? else {
+            continue;
+        };
+        let nom = c.nom();
+        if o.distant.is_none() {
+            return Err(Erreur::Distant(format!(
+                "« {nom} » est un emplacement distant ({}), mais ce programme n'a pas de client \
+                 distant",
+                cible.description()
+            )));
+        }
+        if let Some(autorises) = &o.hotes_autorises {
+            if !cible_autorisee(&cible, autorises) {
+                return Err(Erreur::Distant(format!(
+                    "emplacement distant non autorisé : {} (option --hote-distant, ou serveurs \
+                     de test démarrés)",
+                    cible.description()
+                )));
+            }
+        }
+        let options = profil.options_distant(c);
+        for (cle, secret) in [
+            ("identifiant", &options.identifiant),
+            ("phrase_cle", &options.phrase_cle),
+        ] {
+            if secret.trim().is_empty() {
+                continue;
+            }
+            let coffre = o.coffre.as_deref().ok_or_else(|| {
+                Erreur::Secret(format!(
+                    "distant.{nom}.{cle} cite le secret « {secret} », mais aucun coffre de \
+                     secrets n'est disponible"
+                ))
+            })?;
+            let s = coffre.lire(secret)?;
+            if cle == "identifiant" && s.utilisateur().trim().is_empty() {
+                return Err(Erreur::Secret(format!(
+                    "le secret « {secret} » n'a pas d'identifiant utilisateur (nécessaire pour \
+                     la connexion à {})",
+                    cible.description()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Écrit l'erreur dans le journal (écriture au mieux) puis la rend à l'appelant.
@@ -249,6 +309,9 @@ pub fn calculer_plan(p: &Profil, o: &OptionsLancement) -> Result<(Plan, Vec<Stri
     let profil = developper_profil_verifie(p, &Contexte::depuis_profil(p))?;
     profil.verifier_coherence()?;
     valider_exclusions_versions(&profil)?;
+    if profil.est_distant() {
+        return calculer_plan_distant(p, &profil, o);
+    }
     // Même refus que l'exécution : pas de plan vide trompeur.
     if !profil.gauche.is_dir() {
         return Err(Erreur::Profil(format!(
@@ -288,6 +351,11 @@ fn preparer_et_executer(
     o: &OptionsLancement,
     session: &mut Session,
 ) -> Result<Rapport> {
+    // v0.4 : un côté distant emprunte la branche générique ; le chemin disque
+    // → disque ci-dessous est celui de la v0.3, inchangé.
+    if profil.est_distant() {
+        return preparer_et_executer_distant(profil_brut, profil, simulation, journal, o, session);
+    }
     // Les exclusions de versions suivent les mêmes règles que les exclusions :
     // un motif invalide ou qui exclurait tout est une erreur, pas un oubli silencieux.
     valider_exclusions_versions(profil)?;
@@ -407,6 +475,465 @@ fn preparer_et_executer(
         }
         None => executer_session(profil, &plan, simulation, journal, session),
     };
+    rapport.avertissements.extend(avertissements);
+    incrementer_compteur(profil_brut, simulation, rapport.abandon.is_some(), journal);
+    Ok(rapport)
+}
+
+/// Contexte d'ouverture des emplacements distants.
+fn contexte_distant<'a>(
+    o: &'a OptionsLancement,
+    dossier_donnees: Option<&'a Path>,
+    simulation: bool,
+    plan_seul: bool,
+) -> ContexteDistant<'a> {
+    ContexteDistant {
+        simulation,
+        plan_seul,
+        coffre: o.coffre.as_deref(),
+        dossier_donnees,
+        confinement: o.confinement.as_deref(),
+    }
+}
+
+/// Dossier `data` des données portables (fichier `hotes_connus`).
+fn dossier_donnees(o: &OptionsLancement) -> Option<PathBuf> {
+    o.dossier_donnees
+        .clone()
+        .or_else(crate::secrets::dossier_donnees)
+}
+
+/// Ce que rapportent les ouvertures des emplacements distants.
+#[derive(Default)]
+struct BilanOuverture {
+    avertissements: Vec<String>,
+    cles_memorisees: usize,
+}
+
+/// Les deux côtés listés.
+struct ScanDistant {
+    gauche: CarteEntrees,
+    droite: CarteEntrees,
+    avertissements: Vec<String>,
+    /// Parmi `avertissements`, ceux d'un côté DISTANT (collision de casse, nom
+    /// invalide, lien ou élément spécial ignoré, dossier illisible…) : ils
+    /// vont aussi au rapport. Ceux d'un côté local restent au journal, comme
+    /// pour un profil local.
+    a_signaler: Vec<String>,
+    mises_de_cote_gauche: Vec<String>,
+    mises_de_cote_droite: Vec<String>,
+}
+
+/// Ouvre l'emplacement distant d'un côté (connexion, TLS ou clé d'hôte,
+/// authentification). `None` pour un côté local. Les avertissements du rapport
+/// sont ajoutés à `avertissements`.
+fn ouvrir_distant(
+    profil: &Profil,
+    cote: CoteProfil,
+    racine: &Racine,
+    o: &OptionsLancement,
+    ctx: &ContexteDistant,
+    journal: &mut Journal,
+    bilan: &mut BilanOuverture,
+) -> Result<Option<Box<dyn Emplacement>>> {
+    let Racine::Distante(cible) = racine else {
+        return Ok(None);
+    };
+    let fabrique = o.distant.as_ref().ok_or_else(|| {
+        Erreur::Distant(format!(
+            "aucun client distant pour {} (fabrique absente)",
+            cible.description()
+        ))
+    })?;
+    let ouverture = fabrique.ouvrir(cible, &profil.options_distant(cote), ctx, journal)?;
+    bilan.avertissements.extend(ouverture.avertissements);
+    if ouverture.cle_hote_memorisee {
+        bilan.cles_memorisees += 1;
+    }
+    Ok(Some(ouverture.emplacement))
+}
+
+/// Contrôles des côtés locaux d'un profil distant, avant toute création : la
+/// gauche locale doit exister (pas de plan vide trompeur).
+fn verifier_cotes_locaux(gauche: &Racine) -> Result<()> {
+    if let Racine::Locale(g) = gauche {
+        if !g.is_dir() {
+            return Err(Erreur::Profil(format!(
+                "le dossier de gauche n'existe pas : {}",
+                g.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Liste les deux côtés à travers le trait `Emplacement` et substitue les
+/// dates connues de la table des dates (lot A), puis combine les scans.
+fn scanner_emplacements(
+    profil: &Profil,
+    gauche: &mut dyn Emplacement,
+    droite: &mut dyn Emplacement,
+    suivi: &SuiviDistant,
+    distants: [bool; 2],
+) -> Result<ScanDistant> {
+    let filtre = Filtre::depuis_profil(profil)?;
+    let mut sg = gauche.lister(&filtre)?;
+    let mut sd = droite.lister(&filtre)?;
+    suivi.dates.substituer(CoteProfil::Gauche, &mut sg.entrees);
+    suivi.dates.substituer(CoteProfil::Droite, &mut sd.entrees);
+    let mises_g = std::mem::take(&mut sg.mises_de_cote);
+    let mises_d = std::mem::take(&mut sd.mises_de_cote);
+    let mut a_signaler = Vec::new();
+    for (scan, distant) in [(&sg, distants[0]), (&sd, distants[1])] {
+        if distant {
+            a_signaler.extend(scan.avertissements.iter().cloned());
+        }
+    }
+    let (gauche, droite, avertissements) = combiner_scans(profil, sg, sd);
+    Ok(ScanDistant {
+        gauche,
+        droite,
+        avertissements,
+        a_signaler,
+        mises_de_cote_gauche: mises_g,
+        mises_de_cote_droite: mises_d,
+    })
+}
+
+/// Plan d'un profil distant (`calculer_plan`) : emplacements ouverts en mode
+/// « plan seul » (aucune écriture : ni clé d'hôte mémorisée, ni table, ni
+/// registre, ni racine créée).
+fn calculer_plan_distant(
+    brut: &Profil,
+    profil: &Profil,
+    o: &OptionsLancement,
+) -> Result<(Plan, Vec<String>)> {
+    verifier_contexte_distant(profil, o)?;
+    let rg = profil.racine(CoteProfil::Gauche)?;
+    let rd = profil.racine(CoteProfil::Droite)?;
+    verifier_cotes_locaux(&rg)?;
+    let mut journal = Journal::new();
+    let _connexions = reseau::connecter_profil(profil, o.coffre.as_deref(), o, &mut journal)?;
+    let donnees = dossier_donnees(o);
+    let ctx = contexte_distant(o, donnees.as_deref(), false, true);
+    let mut bilan = BilanOuverture::default();
+    let dg = ouvrir_distant(
+        profil,
+        CoteProfil::Gauche,
+        &rg,
+        o,
+        &ctx,
+        &mut journal,
+        &mut bilan,
+    )?;
+    let dd = ouvrir_distant(
+        profil,
+        CoteProfil::Droite,
+        &rd,
+        o,
+        &ctx,
+        &mut journal,
+        &mut bilan,
+    )?;
+    let mut gauche = emplacement_du_cote(profil, CoteProfil::Gauche, dg, &rg, &rg, o, None);
+    let mut droite = emplacement_du_cote(profil, CoteProfil::Droite, dd, &rd, &rd, o, None);
+    let suivi = SuiviDistant {
+        dates: crate::distant::dates::TableDates::charger(profil)?,
+        ..SuiviDistant::default()
+    };
+    let distants = [
+        matches!(rg, Racine::Distante(_)),
+        matches!(rd, Racine::Distante(_)),
+    ];
+    let scan = scanner_emplacements(profil, gauche.as_mut(), droite.as_mut(), &suivi, distants)?;
+    let (g, d) = (&scan.gauche, &scan.droite);
+    let mut avertissements = bilan.avertissements;
+    for m in scan
+        .mises_de_cote_gauche
+        .iter()
+        .chain(&scan.mises_de_cote_droite)
+    {
+        avertissements.push(format!(
+            "mise de côté d'une exécution interrompue : {m} (restaurée à la prochaine exécution)"
+        ));
+    }
+    let base = Etat::charger(profil)?;
+    let mut comparateur = ComparateurEmplacements {
+        gauche: gauche.as_mut(),
+        droite: droite.as_mut(),
+    };
+    let plan = planifier_avec(
+        profil,
+        g,
+        d,
+        base.as_ref(),
+        crate::plan::maintenant_secondes(),
+        &mut comparateur,
+    );
+    let mut tous: Vec<String> = brut
+        .champs_inconnus
+        .iter()
+        .map(|c| message_champ_inconnu(c))
+        .collect();
+    tous.extend(avertissements);
+    tous.extend(scan.avertissements.iter().cloned());
+    Ok((plan, tous))
+}
+
+/// Emplacement d'un côté : l'emplacement distant ouvert, ou le dossier local
+/// vu comme un emplacement (lot B), avec les réglages de scan de ce côté.
+fn emplacement_du_cote<'a>(
+    profil: &Profil,
+    cote: CoteProfil,
+    distant: Option<Box<dyn Emplacement>>,
+    racine: &Racine,
+    lecture: &Racine,
+    o: &OptionsLancement,
+    lecteur: Option<(&'a crate::profil::Verrous, &'a Instantanes)>,
+) -> Box<dyn Emplacement + 'a> {
+    let (r, l) = match (distant, racine, lecture) {
+        (Some(e), _, _) => return e,
+        (None, Racine::Locale(r), Racine::Locale(l)) => (r.clone(), l.clone()),
+        // Impossible : un côté distant a toujours son emplacement ouvert.
+        (None, r, _) => (
+            PathBuf::from(r.description()),
+            PathBuf::from(r.description()),
+        ),
+    };
+    let local = EmplacementLocal::nouveau(r, l).avec_scan(ConfigScanLocal::depuis_profil(
+        profil,
+        cote,
+        o.confinement.as_deref(),
+    ));
+    match lecteur {
+        Some((verrous, instantanes)) => Box::new(local.avec_lecteur(verrous, instantanes)),
+        None => Box::new(local),
+    }
+}
+
+/// Branche distante de [`preparer_et_executer`] (v0.4, `docs/PLAN_v0.4.md`
+/// §1.4) : ouverture des emplacements distants AVANT tout accès disque,
+/// contrôles des côtés locaux, création de la racine droite (jamais en
+/// simulation), instantanés du côté local lu, scan des deux emplacements,
+/// plan, garde-fous, exécution générique (lot B), état de base recalculé par
+/// une nouvelle liste, table des dates et registre de reprise.
+fn preparer_et_executer_distant(
+    profil_brut: &Profil,
+    profil: &Profil,
+    simulation: bool,
+    journal: &mut Journal,
+    o: &OptionsLancement,
+    session: &mut Session,
+) -> Result<Rapport> {
+    valider_exclusions_versions(profil)?;
+    for a in avertissements_barre_oblique(profil) {
+        journal.avertissement(&a);
+    }
+    let rg = profil.racine(CoteProfil::Gauche)?;
+    let rd = profil.racine(CoteProfil::Droite)?;
+    journal.info(&format!("Gauche : {}", rg.description()));
+    journal.info(&format!("Droite : {}", rd.description()));
+    Filtre::depuis_profil(profil)?;
+    // Contrôle local avant toute connexion : rien ne doit être créé.
+    verifier_cotes_locaux(&rg)?;
+
+    let mut bilan = BilanOuverture::default();
+    let donnees = dossier_donnees(o);
+    let ctx = contexte_distant(o, donnees.as_deref(), simulation, false);
+    session.distant_gauche = ouvrir_distant(
+        profil,
+        CoteProfil::Gauche,
+        &rg,
+        o,
+        &ctx,
+        journal,
+        &mut bilan,
+    )?;
+    session.distant_droite = ouvrir_distant(
+        profil,
+        CoteProfil::Droite,
+        &rd,
+        o,
+        &ctx,
+        journal,
+        &mut bilan,
+    )?;
+
+    let mut avertissements = std::mem::take(&mut bilan.avertissements);
+
+    // Racine droite : créée en exécution réelle seulement (une racine
+    // distante absente se liste vide).
+    if !simulation {
+        match (&rd, session.distant_droite.as_mut()) {
+            (Racine::Locale(d), _) => {
+                if !d.exists() {
+                    fs::create_dir_all(d).map_err(|e| Erreur::io(d, e))?;
+                }
+            }
+            // Racine distante : créée par l'exécuteur juste avant sa première
+            // écriture (un garde-fou qui abandonne ne fait ainsi aucun appel
+            // d'écriture distant).
+            (Racine::Distante(_), _) => {}
+        }
+    }
+
+    // Instantanés : côté local lu seulement (les URL sont ignorées).
+    session.instantanes = Instantanes::preparer(profil, simulation, o, journal);
+    avertissements.extend(
+        session
+            .instantanes
+            .avertissements_demarrage()
+            .iter()
+            .cloned(),
+    );
+    let lecture = |r: &Racine, lu: bool| match r {
+        Racine::Locale(p) if lu => Racine::Locale(session.instantanes.racine_lecture(p)),
+        autre => autre.clone(),
+    };
+    let lg = lecture(&rg, true);
+    let ld = lecture(&rd, profil.mode == Mode::Synchro);
+
+    let mut suivi = SuiviDistant {
+        dates: crate::distant::dates::TableDates::charger(profil)?,
+        reprise: crate::distant::reprise::RegistreReprise::charger(profil)?,
+    };
+    let mut gauche_local = None;
+    let mut droite_local = None;
+    let gauche: &mut dyn Emplacement = match session.distant_gauche.as_mut() {
+        Some(e) => e.as_mut(),
+        None => gauche_local
+            .insert(emplacement_du_cote(
+                profil,
+                CoteProfil::Gauche,
+                None,
+                &rg,
+                &lg,
+                o,
+                Some((&profil.verrous, &session.instantanes)),
+            ))
+            .as_mut(),
+    };
+    let droite: &mut dyn Emplacement = match session.distant_droite.as_mut() {
+        Some(e) => e.as_mut(),
+        None => droite_local
+            .insert(emplacement_du_cote(
+                profil,
+                CoteProfil::Droite,
+                None,
+                &rd,
+                &ld,
+                o,
+                Some((&profil.verrous, &session.instantanes)),
+            ))
+            .as_mut(),
+    };
+
+    let distants = [
+        matches!(rg, Racine::Distante(_)),
+        matches!(rd, Racine::Distante(_)),
+    ];
+    let ScanDistant {
+        gauche: g,
+        droite: d,
+        avertissements: reserves,
+        a_signaler,
+        mises_de_cote_gauche: mises_g,
+        mises_de_cote_droite: mises_d,
+    } = scanner_emplacements(profil, gauche, droite, &suivi, distants)?;
+    for r in &reserves {
+        journal.avertissement(r);
+    }
+    // Éléments d'un serveur ignorés par le scan (collision de casse, nom
+    // invalide, lien…) : au rapport aussi, donc au code de retour.
+    avertissements.extend(a_signaler);
+    // Mises de côté d'une exécution interrompue : restaurées avant toute
+    // action (exécution réelle seulement).
+    if !simulation {
+        avertissements.extend(gauche.restaurer_mises_de_cote(&mises_g, journal));
+        avertissements.extend(droite.restaurer_mises_de_cote(&mises_d, journal));
+    }
+    journal.info(&format!(
+        "Éléments analysés : {} à gauche, {} à droite",
+        g.len(),
+        d.len()
+    ));
+
+    let base = if profil.mode == Mode::Synchro {
+        match Etat::charger(profil) {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = format!("État de base illisible, traité comme première exécution : {e}");
+                journal.avertissement(&msg);
+                avertissements.push(msg);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if profil.mode == Mode::Synchro && crate::etat::chemin_etat(profil).is_none() {
+        let msg = "Aucun emplacement d'état de base : les suppressions ne seront jamais propagées";
+        journal.avertissement(msg);
+        avertissements.push(msg.to_string());
+    }
+    let plan = {
+        let mut comparateur = ComparateurEmplacements {
+            gauche: &mut *gauche,
+            droite: &mut *droite,
+        };
+        planifier_avec(
+            profil,
+            &g,
+            &d,
+            base.as_ref(),
+            crate::plan::maintenant_secondes(),
+            &mut comparateur,
+        )
+    };
+
+    if let Err(abandon) = garde::verifier_tout(profil, &plan, &g, &d) {
+        let msg = abandon.to_string();
+        journal.erreur(&msg);
+        incrementer_compteur(profil_brut, simulation, true, journal);
+        return Ok(Rapport {
+            abandon: Some(msg),
+            simulation,
+            avertissements,
+            cles_hote_memorisees: bilan.cles_memorisees,
+            ..Rapport::default()
+        });
+    }
+
+    let mut rapport = executer_entre_emplacements(
+        profil, &plan, simulation, journal, gauche, droite, &mut suivi,
+    );
+    if !simulation {
+        // État de base recalculé par une nouvelle liste des deux emplacements.
+        if profil.mode == Mode::Synchro && rapport.erreurs.is_empty() && rapport.abandon.is_none() {
+            let etat =
+                scanner_emplacements(profil, gauche, droite, &suivi, distants).and_then(|s2| {
+                    crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
+                });
+            if let Err(e) = etat {
+                let msg = format!("Mise à jour de l'état de base impossible : {e}");
+                journal.erreur(&msg);
+                rapport.erreurs.push(msg);
+            }
+        }
+        // Table des dates et registre : enregistrés même après un abandon,
+        // pour ce qui a réussi.
+        for r in [
+            suivi.dates.enregistrer(profil),
+            suivi.reprise.enregistrer(profil),
+        ] {
+            if let Err(e) = r {
+                let msg = format!("Suivi distant non enregistré : {e}");
+                journal.avertissement(&msg);
+                rapport.avertissements.push(msg);
+            }
+        }
+    }
+    rapport.cles_hote_memorisees += bilan.cles_memorisees;
     rapport.avertissements.extend(avertissements);
     incrementer_compteur(profil_brut, simulation, rapport.abandon.is_some(), journal);
     Ok(rapport)

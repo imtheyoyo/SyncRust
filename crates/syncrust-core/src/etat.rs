@@ -6,7 +6,7 @@ use crate::erreur::{Erreur, Result};
 use crate::liens::{empreinte_lien, liens_equivalents};
 use crate::plan::{Action, Plan};
 use crate::profil::Profil;
-use crate::scan::{cle, scanner_profil};
+use crate::scan::{cle, scanner_profil, CarteEntrees};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -90,11 +90,28 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
     if chemin_etat(profil).is_none() {
         return Ok(());
     }
+    let (g, d) = scanner_profil(profil)?;
+    enregistrer_depuis_cartes(profil, plan, &g, &d)
+}
+
+/// Comme [`enregistrer_apres_execution`], à partir des deux côtés déjà
+/// relistés (v0.4 : emplacements distants, dates substituées par la table des
+/// dates). Retient les éléments identiques ; les conflits non résolus et les
+/// actions sautées gardent leur ancienne entrée. Sans emplacement d'état, ne
+/// fait rien.
+pub fn enregistrer_depuis_cartes(
+    profil: &Profil,
+    plan: &Plan,
+    g: &CarteEntrees,
+    d: &CarteEntrees,
+) -> Result<()> {
+    if chemin_etat(profil).is_none() {
+        return Ok(());
+    }
     let ancien = Etat::charger(profil)?;
     let tol = Tolerance::depuis_profil(profil);
-    let (g, d) = scanner_profil(profil)?;
     let mut nouvel = Etat::vide(profil);
-    for (k, eg) in &g {
+    for (k, eg) in g {
         let Some(ed) = d.get(k) else { continue };
         if eg.est_dossier && ed.est_dossier {
             nouvel.fichiers_vus.insert(
@@ -130,12 +147,20 @@ pub fn enregistrer_apres_execution(profil: &Profil, plan: &Plan) -> Result<()> {
             && ed.lien.is_none()
             && comparer(eg, ed, &tol) == EtatComparaison::Identique
         {
+            // v0.4 : avec une date non fiable (jugée identique sur la taille), on
+            // retient la date du côté fiable ; le côté fiable reste ainsi vu
+            // « inchangé » au passage suivant.
+            let mtime = if eg.date_approx && !ed.date_approx {
+                ed.mtime
+            } else {
+                eg.mtime
+            };
             nouvel.fichiers_vus.insert(
                 k.clone(),
                 FichierVu {
                     est_dossier: false,
                     taille: eg.taille,
-                    mtime: eg.mtime,
+                    mtime,
                 },
             );
         }
