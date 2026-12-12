@@ -110,15 +110,15 @@ fn hote_non_autorise_refuse_avant_toute_connexion() {
     );
     assert!(calculer_plan(&p, &o).is_err());
     assert!(fabrique.ouvertures().is_empty(), "aucune connexion tentée");
-    // Préfixe exact : autorisé (la suite s'arrête au scan provisoire du lot A).
+    // Préfixe exact : autorisé (gauche vide, simulation sans action).
     let o = OptionsLancement {
         hotes_autorises: Some(vec![
             PrefixeDistant::analyser("ftp://127.0.0.1:2121/x").unwrap()
         ]),
         ..o
     };
-    let e = lancer_avec_options(&p, true, &t.path().join("j"), &o).unwrap_err();
-    assert!(!e.to_string().contains("non autorisé"), "{e}");
+    let r = lancer_avec_options(&p, true, &t.path().join("j"), &o).unwrap();
+    assert!(r.abandon.is_none() && r.erreurs.is_empty(), "{r:?}");
     assert_eq!(fabrique.ouvertures().len(), 1);
 }
 
@@ -189,12 +189,12 @@ fn contexte_transmis_a_la_fabrique() {
         distant: Some(fabrique.clone()),
         ..Default::default()
     };
-    // Lot 0 : le scan distant est provisoire (lot A) : erreur claire.
-    let e = lancer_avec_options(&p, true, &t.path().join("j"), &o).unwrap_err();
-    assert!(e.to_string().contains("lot"), "{e}");
+    // Gauche distante vide : simulation sans effet, plan vide.
+    let r = lancer_avec_options(&p, true, &t.path().join("j"), &o).unwrap();
+    assert!(r.simulation && r.abandon.is_none(), "{r:?}");
     assert!(!d.exists(), "simulation : rien n'est créé");
-    let e = calculer_plan(&p, &o).unwrap_err();
-    assert!(e.to_string().contains("lot"), "{e}");
+    let (plan, _) = calculer_plan(&p, &o).unwrap();
+    assert!(plan.actions.is_empty());
     let ouv = fabrique.ouvertures();
     assert_eq!(ouv.len(), 2);
     assert_eq!(ouv[0].description, "ftp://nas:21/x");
