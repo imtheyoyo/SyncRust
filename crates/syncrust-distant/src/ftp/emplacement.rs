@@ -44,8 +44,12 @@ pub struct EmplacementFtp {
     sans_ecriture: bool,
     derniere_activite: Instant,
     reconnexions: u32,
-    /// Messages pour le journal, vidés par `finaliser` et `lister`.
+    /// Détails pour le journal, vidés par `finaliser` et `lister`.
     messages: Vec<String>,
+    /// Avertissements qui comptent (rapport et code de retour), vidés par
+    /// `prendre_avertissements`. Les détails de dates restent dans `messages` :
+    /// le rapport n'en a que l'agrégat de l'exécuteur.
+    signalements: Vec<String>,
     /// Nature des éléments connus (chemin relatif traduit → dossier ?).
     natures: HashMap<String, bool>,
     /// Dossiers existants connus (chemins absolus du serveur).
@@ -132,6 +136,7 @@ impl EmplacementFtp {
             derniere_activite: Instant::now(),
             reconnexions: 0,
             messages: Vec::new(),
+            signalements: Vec::new(),
             natures: HashMap::new(),
             dossiers: HashSet::new(),
             methodes_en_echec: Vec::new(),
@@ -785,8 +790,10 @@ impl Emplacement for EmplacementFtp {
                     if e.fatale {
                         return Err(e);
                     }
-                    self.messages
-                        .push(format!("mise de côté {m_rel} non supprimée : {e}"));
+                    self.signalements.push(format!(
+                        "{} : mise de côté {m_rel} non supprimée : {e}",
+                        self.desc()
+                    ));
                 }
             }
         }
@@ -829,6 +836,10 @@ impl Emplacement for EmplacementFtp {
     }
 
     fn abandonner(&mut self) {}
+
+    fn prendre_avertissements(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.signalements)
+    }
 
     fn est_dossier(&self, chemin: &str) -> Option<bool> {
         self.natures.get(&normaliser(chemin)).copied()

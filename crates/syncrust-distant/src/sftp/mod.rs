@@ -173,6 +173,7 @@ pub fn ouvrir(
         dates_refusees: !pose_permise,
         natures: HashMap::new(),
         messages: Vec::new(),
+        signalements: Vec::new(),
         reconnexions: 0,
         perdue: false,
     };
@@ -310,8 +311,12 @@ pub struct EmplacementSftp {
     posix_rename: bool,
     /// Nature des éléments vus par la dernière liste (chemins du moteur).
     natures: HashMap<String, bool>,
-    /// Avertissements à écrire au journal par `finaliser`.
+    /// Détails à écrire au journal par `finaliser`.
     messages: Vec<String>,
+    /// Avertissements qui comptent (rapport et code de retour), vidés par
+    /// `prendre_avertissements`. Les détails de dates restent dans `messages` :
+    /// le rapport n'en a que l'agrégat de l'exécuteur.
+    signalements: Vec<String>,
     reconnexions: u32,
     perdue: bool,
 }
@@ -1144,7 +1149,17 @@ impl Emplacement for EmplacementSftp {
         // 5. Suppression de la mise de côté.
         if mise_de_cote {
             if let Some(m) = &ancien {
-                self.supprimer_fichier(m)?;
+                if let Err(e) = self.supprimer_fichier(m) {
+                    // Le nouveau contenu est en place : la mise de côté
+                    // restante sera supprimée au prochain passage.
+                    if e.fatale {
+                        return Err(e);
+                    }
+                    let desc = self.params.cible.description();
+                    self.signalements.push(format!(
+                        "{desc} : mise de côté de {chemin} non supprimée : {e}"
+                    ));
+                }
             }
         }
         self.noter_nature(chemin, Some(false));
@@ -1200,6 +1215,10 @@ impl Emplacement for EmplacementSftp {
     }
 
     fn abandonner(&mut self) {}
+
+    fn prendre_avertissements(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.signalements)
+    }
 
     fn est_dossier(&self, chemin: &str) -> Option<bool> {
         self.natures.get(chemin.trim_matches('/')).copied()

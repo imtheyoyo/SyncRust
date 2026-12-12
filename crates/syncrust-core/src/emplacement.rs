@@ -290,6 +290,17 @@ pub trait Emplacement {
         let _ = (chemins, j);
         Vec::new()
     }
+
+    /// Vide les avertissements apparus APRÈS le scan (mise de côté qui n'a pas
+    /// pu être supprimée…) qui doivent figurer au rapport et donc compter pour
+    /// le code de retour. L'exécuteur générique les appelle en fin d'exécution
+    /// et les écrit au journal : l'emplacement ne les écrit pas lui-même. Ceux
+    /// du scan sont dans `ResultatScan::avertissements`. Les détails déjà
+    /// résumés par un compteur du rapport (dates non posées) restent au journal
+    /// seul, via `finaliser` : pas de doublon. Défaut : aucun.
+    fn prendre_avertissements(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Exécute `plan` vers `dest` (lecture des sources par `lecteur`). Appelle
