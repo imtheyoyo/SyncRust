@@ -738,17 +738,9 @@ fn emplacement_ouvert_en_simulation_refuse_les_ecritures() {
     assert!(!b.serveur("z").exists());
 }
 
-/// Écart signalé à l'Orchestrateur (hors du lot C) : le serveur pose la date
-/// (relue exacte), donc aucune ligne n'entre dans la table ; au passage
-/// suivant, `Capacites::dates_exactes` est encore faux au moment du scan
-/// (nouvelle connexion, preuve pas encore refaite) : l'entrée est
-/// `date_approx`, et des tailles égales valent « identique présumé ». Une
-/// modification locale de même taille faite entre le premier et le deuxième
-/// passage est alors manquée. Correctif possible dans le cœur : noter une
-/// ligne de table pour toute écriture vers un emplacement dont les dates
-/// n'étaient pas réputées exactes au scan.
+/// Dates réputées exactes dès l'ouverture (MFMT annoncé, MLSD) : une
+/// modification locale de même taille juste après le premier passage est vue.
 #[test]
-#[ignore = "écart du cœur (table des dates / dates_exactes), voir le commentaire"]
 fn modification_de_meme_taille_juste_apres_le_premier_passage() {
     let b = banc();
     ecrire(&b.local("g/a.txt"), b"a", T0);
@@ -757,4 +749,79 @@ fn modification_de_meme_taille_juste_apres_le_premier_passage() {
     ecrire(&b.local("g/a.txt"), b"b", T0 + 100);
     let r = b.lancer(&p, false);
     assert_eq!(r.copies, 1, "modification de même taille manquée");
+}
+
+#[test]
+fn dates_exactes_a_l_ouverture_et_bascule() {
+    let b = banc();
+    ecrire(&b.serveur("e/a.txt"), b"a", T0);
+    let o = b.options_distant("ftp");
+    // Serveur complet : dates exactes dès l'ouverture, liste non approximative.
+    let mut e = b.ouvrir(&b.url("ftp", "e"), &o);
+    assert!(e.capacites().dates_exactes);
+    let l = e.lister_dossier("").unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].date_approx && l[0].mtime == Some(T0), "{l:?}");
+    drop(e);
+    // pose_date = aucune : jamais exactes.
+    let mut aucune = o.clone();
+    aucune.pose_date = PoseDate::Aucune;
+    assert!(
+        !b.ouvrir(&b.url("ftp", "e"), &aucune)
+            .capacites()
+            .dates_exactes
+    );
+    // LIST seul sans MDTM : non exactes.
+    let mut list = o.clone();
+    list.liste = ModeListe::List;
+    list.mdtm_par_fichier = false;
+    assert!(
+        !b.ouvrir(&b.url("ftp", "e"), &list)
+            .capacites()
+            .dates_exactes
+    );
+    // Sans MFMT ni SITE UTIME annoncés : non exactes.
+    b.configurer(Pannes {
+        sans_mfmt: true,
+        sans_site_utime: true,
+        ..Default::default()
+    });
+    assert!(!b.ouvrir(&b.url("ftp", "e"), &o).capacites().dates_exactes);
+
+    // Bascule : la pose échoue après l'ouverture.
+    b.configurer(Pannes::default());
+    let mut e = b.ouvrir(&b.url("ftp", "e"), &o);
+    assert!(e.capacites().dates_exactes);
+    b.configurer(Pannes {
+        sans_mfmt: true,
+        sans_site_utime: true,
+        sans_mdtm_ecriture: true,
+        ..Default::default()
+    });
+    let meta = syncrust_core::MetaSource {
+        taille: 3,
+        mtime: UNIX_EPOCH + Duration::from_secs(T0 as u64),
+    };
+    let w = e
+        .ecrire_fichier(
+            "b.txt",
+            &mut std::io::Cursor::new(b"bbb".to_vec()),
+            &meta,
+            &Default::default(),
+        )
+        .unwrap();
+    assert!(!w.date_posee);
+    assert!(
+        !e.capacites().dates_exactes,
+        "bascule pour le reste de la connexion"
+    );
+    let mut j = Journal::new();
+    e.finaliser(&mut j).unwrap();
+    assert!(j.contenu().contains("table des dates"), "{}", j.contenu());
+    // Par le moteur : dates non posées comptées, table au passage suivant.
+    ecrire(&b.local("e2/c.txt"), b"c", T0);
+    let p = b.profil("e2", Mode::Sauvegarde, "ftp", "e2");
+    let r = b.lancer(&p, false);
+    assert_eq!(r.dates_non_posees, 1);
+    assert_eq!(b.lancer(&p, false).copies, 0);
 }

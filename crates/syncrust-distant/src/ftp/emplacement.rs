@@ -51,9 +51,12 @@ pub struct EmplacementFtp {
     dossiers: HashSet<String>,
     /// Méthodes de pose qui ont échoué (non réessayées).
     methodes_en_echec: Vec<Methode>,
-    /// `None` : pas encore prouvé ; `Some(true)` : le serveur conserve les
-    /// dates posées (relecture) ; `Some(false)` : il ne les conserve pas.
-    dates: Option<bool>,
+    /// `Capacites::dates_exactes` : dates posées conservées et lues à la seconde.
+    dates_exactes: bool,
+    /// La première pose de la connexion a été relue.
+    relue: bool,
+    /// Plus aucune pose tentée (échec ou relecture différente).
+    pose_abandonnee: bool,
 }
 
 impl std::fmt::Debug for EmplacementFtp {
@@ -105,7 +108,21 @@ impl EmplacementFtp {
             }
             None => p.cible.chemin.clone(),
         };
+        let lecture_seconde = match p.options.liste {
+            ModeListe::List => fonctions.mdtm && p.options.mdtm_par_fichier,
+            ModeListe::Mlsd => true,
+            ModeListe::Auto => fonctions.mlsd || (fonctions.mdtm && p.options.mdtm_par_fichier),
+        };
+        let pose_annoncee = match p.options.pose_date {
+            PoseDate::Aucune => false,
+            PoseDate::Auto | PoseDate::Mfmt => fonctions.mfmt,
+            // SITE UTIME et MDTM ne s'annoncent pas : confirmés par la relecture.
+            PoseDate::SiteUtime | PoseDate::Mdtm => false,
+        };
         Ok(EmplacementFtp {
+            dates_exactes: pose_annoncee && lecture_seconde,
+            relue: false,
+            pose_abandonnee: p.options.pose_date == PoseDate::Aucune,
             p,
             flux: Some(flux),
             fonctions,
@@ -117,7 +134,6 @@ impl EmplacementFtp {
             natures: HashMap::new(),
             dossiers: HashSet::new(),
             methodes_en_echec: Vec::new(),
-            dates: None,
         })
     }
 
@@ -380,7 +396,7 @@ impl EmplacementFtp {
     /// Pose la date (secondes Unix UTC) sur un fichier absolu par la chaîne
     /// MFMT → SITE UTIME → MDTM en écriture. `Ok(false)` : aucune méthode.
     fn poser_date_abs(&mut self, chemin: &str, mtime: i64) -> Res<bool> {
-        if self.dates == Some(false) {
+        if self.pose_abandonnee {
             return Ok(false);
         }
         let candidates: Vec<Methode> = match self.p.options.pose_date {
@@ -424,6 +440,13 @@ impl EmplacementFtp {
             }
             self.methodes_en_echec.push(m);
         }
+        self.pose_abandonnee = true;
+        self.dates_exactes = false;
+        self.messages.push(format!(
+            "{} : le serveur n'a pas accepté la pose de la date de modification : comparaison \
+             par la table des dates pour la suite",
+            self.desc()
+        ));
         Ok(false)
     }
 
@@ -469,7 +492,13 @@ impl EmplacementFtp {
                 false
             }
         };
-        self.dates = Some(ok);
+        self.relue = true;
+        if ok {
+            self.dates_exactes = true;
+        } else {
+            self.dates_exactes = false;
+            self.pose_abandonnee = true;
+        }
         Ok(ok)
     }
 
@@ -761,7 +790,7 @@ impl Emplacement for EmplacementFtp {
             }
         }
         // 8. Contrôle par relecture à la première pose de l'exécution.
-        if date_posee && self.dates.is_none() {
+        if date_posee && !self.relue {
             date_posee = self.prouver_dates(&fin, mtime)?;
         }
         self.noter_nature(&rel, false);
@@ -807,7 +836,7 @@ impl Emplacement for EmplacementFtp {
     fn capacites(&self) -> Capacites {
         Capacites {
             lecture: true,
-            dates_exactes: self.dates == Some(true),
+            dates_exactes: self.dates_exactes,
             renommage_ecrasant: false,
             reprise: self.p.options.reprise,
             versions_internes: false,
@@ -915,7 +944,7 @@ impl Emplacement for EmplacementFtp {
         let abs = self.distant(chemin)?;
         let t = secondes(mtime);
         let posee = self.poser_date_abs(&abs, t)?;
-        if posee && self.dates.is_none() {
+        if posee && !self.relue {
             return self.prouver_dates(&abs, t);
         }
         Ok(posee)

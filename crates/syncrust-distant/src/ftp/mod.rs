@@ -12,9 +12,13 @@
 //!   `decalage_dates_s` corrige un serveur en heure locale (lecture et pose).
 //! - **Noms** : traduits pour Windows ([`noms`]), désactivable.
 //! - **Dates** : chaîne `MFMT`, `SITE UTIME`, `MDTM` en écriture ; contrôle par
-//!   relecture `MDTM` à la première pose de l'exécution. Tant que le serveur
-//!   n'a pas prouvé qu'il conserve une date posée, `Capacites::dates_exactes`
-//!   est faux (la table des dates du moteur prend le relais).
+//!   relecture `MDTM` à la première pose de l'exécution. `Capacites::dates_exactes`
+//!   (décision de l'Orchestrateur) est vrai dès l'ouverture si `FEAT` annonce
+//!   `MFMT` et que les dates se lisent à la seconde (`MLSD`, ou `MDTM`), sauf
+//!   `pose_date = aucune` ; il devient vrai aussi quand une autre méthode
+//!   (`SITE UTIME`, `MDTM`) est confirmée par la relecture. Il passe à faux
+//!   pour le reste de la connexion dès qu'une pose échoue ou que la relecture
+//!   diffère (avertissement) : la table des dates du moteur prend le relais.
 //! - **Écriture atomique** (§5.1) : `<nom>.syncrust.tmp`, contrôle de taille,
 //!   date, version ou mise de côté `<nom>.ancien.syncrust.tmp`, renommage.
 //!   FTP ne garantit pas de renommage écrasant atomique : mise de côté
@@ -77,6 +81,7 @@ pub(crate) struct Fonctions {
     pub mfmt: bool,
     pub utf8: bool,
     pub epsv: bool,
+    pub mdtm: bool,
 }
 
 /// Paramètres de connexion (secrets compris : jamais affichés).
@@ -277,6 +282,7 @@ pub(crate) fn connecter(
                     "MFMT" => fonctions.mfmt = true,
                     "UTF8" => fonctions.utf8 = true,
                     "EPSV" => fonctions.epsv = true,
+                    "MDTM" => fonctions.mdtm = true,
                     _ => {}
                 }
             }
