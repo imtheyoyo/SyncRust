@@ -147,12 +147,20 @@ pub fn enregistrer_depuis_cartes(
             && ed.lien.is_none()
             && comparer(eg, ed, &tol) == EtatComparaison::Identique
         {
+            // v0.4 : avec une date non fiable (jugée identique sur la taille), on
+            // retient la date du côté fiable ; le côté fiable reste ainsi vu
+            // « inchangé » au passage suivant.
+            let mtime = if eg.date_approx && !ed.date_approx {
+                ed.mtime
+            } else {
+                eg.mtime
+            };
             nouvel.fichiers_vus.insert(
                 k.clone(),
                 FichierVu {
                     est_dossier: false,
                     taille: eg.taille,
-                    mtime: eg.mtime,
+                    mtime,
                 },
             );
         }
