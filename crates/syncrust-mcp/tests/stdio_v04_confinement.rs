@@ -140,14 +140,18 @@ fn url_autorisee_atteint_le_client_distant() {
     );
     s.profil("p.toml", "g", "ftp://nas.local/srv/recette/a", json!({}))
         .unwrap();
-    // Lot 0 : le client FTP (lot C) n'existe pas encore.
+    // Le client FTP (lot C) est atteint : l'hôte n'existe pas, la connexion
+    // échoue (mais l'URL n'est pas refusée par le confinement).
     let e = s
         .outil(
             "syncrust_executer",
             json!({"profil":"p.toml","simulation":true}),
         )
         .unwrap_err();
-    assert!(e.contains("lot C") && !e.contains("non autorisée"), "{e}");
+    assert!(
+        e.contains("ftp://nas.local:21/srv/recette/a") && !e.contains("non autorisée"),
+        "{e}"
+    );
     // Même préfixe, autre protocole : refusé.
     let e = s
         .profil(

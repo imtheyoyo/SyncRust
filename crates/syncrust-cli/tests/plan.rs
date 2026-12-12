@@ -54,8 +54,8 @@ fn plan_refuse_une_exclusion_de_versions_qui_exclut_tout() {
 
 #[test]
 fn profil_distant_utilise_le_client_injecte() {
-    // Lot 0 : la fabrique réelle est injectée ; ses clients (lots C et D)
-    // répondent encore « non implémenté », sans rien créer.
+    // La fabrique réelle est injectée : le client FTP (lot C) tente la
+    // connexion (aucun serveur à l'écoute) et échoue sans rien créer.
     let t = tempfile::tempdir().unwrap();
     fs::create_dir_all(t.path().join("g")).unwrap();
     let profil = t.path().join("p.toml");
@@ -73,7 +73,10 @@ fn profil_distant_utilise_le_client_injecte() {
             .unwrap();
         assert_eq!(sortie.status.code(), Some(2), "{args:?}");
         let erreur = String::from_utf8_lossy(&sortie.stderr);
-        assert!(erreur.contains("lot C"), "{args:?} : {erreur}");
+        assert!(
+            erreur.contains("ftp://127.0.0.1:2121/x"),
+            "{args:?} : {erreur}"
+        );
     }
     assert!(!t.path().join("ftp:").exists());
 }

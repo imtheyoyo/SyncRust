@@ -18,6 +18,7 @@
 
 pub mod fabrique;
 pub mod ftp;
+pub mod masque;
 pub mod sftp;
 pub mod tls;
 
