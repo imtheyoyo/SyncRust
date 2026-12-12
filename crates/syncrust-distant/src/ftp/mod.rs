@@ -10,7 +10,7 @@
 //! - **Listes** : `MLSD` si `FEAT` annonce `MLST` (ou si demandé), sinon `LIST`
 //!   (date à la minute : `date_approx`), complété par `MDTM` par fichier.
 //!   `decalage_dates_s` corrige un serveur en heure locale (lecture et pose).
-//! - **Noms** : traduits pour Windows ([`noms`]), désactivable.
+//! - **Noms** : traduits pour Windows ([`crate::noms`]), désactivable.
 //! - **Dates** : chaîne `MFMT`, `SITE UTIME`, `MDTM` en écriture ; contrôle par
 //!   relecture `MDTM` à la première pose de l'exécution. `Capacites::dates_exactes`
 //!   (décision de l'Orchestrateur) est vrai dès l'ouverture si `FEAT` annonce
@@ -32,7 +32,6 @@
 
 mod emplacement;
 pub mod liste;
-pub mod noms;
 
 pub use emplacement::EmplacementFtp;
 

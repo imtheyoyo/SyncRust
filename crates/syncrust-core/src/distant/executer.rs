@@ -309,6 +309,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                 self.r.erreurs.push(msg);
             }
         }
+        // Avertissements des emplacements apparus après le scan (au rapport et
+        // au journal). Les détails de dates restent au journal seul (écrits par
+        // `finaliser`) : le rapport n'a que l'avertissement agrégé ci-dessous.
+        for c in 0..2 {
+            for a in self.cotes[c].prendre_avertissements() {
+                self.avertir(j, a);
+            }
+        }
         if self.r.dates_non_posees > 0 {
             self.avertir(
                 j,

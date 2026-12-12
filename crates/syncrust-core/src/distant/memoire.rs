@@ -131,6 +131,9 @@ pub struct EtatMemoire {
     /// Les dates listées sont arrondies à la minute et marquées `date_approx`
     /// (liste FTP `LIST`).
     pub dates_approx: bool,
+    /// Avertissements à signaler au rapport (`prendre_avertissements`), posés
+    /// par [`EmplacementMemoire::signaler`].
+    pub avertissements: Vec<String>,
     /// Coupures déjà produites (pour `une_fois`).
     coupures: usize,
     /// Écritures réussies (pour `perdre_connexion_apres`).
@@ -294,10 +297,17 @@ impl EmplacementMemoire {
                 appels: Appels::default(),
                 essais: 3,
                 dates_approx: false,
+                avertissements: Vec::new(),
                 coupures: 0,
                 ecritures_reussies: 0,
             })),
         }
+    }
+
+    /// Pose un avertissement que [`Emplacement::prendre_avertissements`] rendra
+    /// (simule un client qui signale un incident après le scan).
+    pub fn signaler(&self, message: &str) {
+        self.etat().avertissements.push(message.to_string());
     }
 
     /// Accès à l'état (réglages, pannes, inspection). Un verrou empoisonné
@@ -759,6 +769,10 @@ impl Emplacement for EmplacementMemoire {
                 "{chemin} n'est pas un fichier"
             ))),
         }
+    }
+
+    fn prendre_avertissements(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.etat().avertissements)
     }
 
     fn restaurer_mises_de_cote(&mut self, chemins: &[String], j: &mut Journal) -> Vec<String> {

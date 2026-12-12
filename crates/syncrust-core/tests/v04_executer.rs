@@ -511,3 +511,79 @@ fn synchro_suppression_propagee_vers_le_distant() {
     assert_eq!(b.distant.contenu("a.txt").unwrap(), b"droite!");
     assert_eq!(fs::read(b.g.join("a.txt")).unwrap(), b"gauche");
 }
+
+// ---------- lot F : canal d'avertissements emplacement -> rapport ----------
+
+#[test]
+fn avertissement_de_l_emplacement_au_rapport_et_au_journal() {
+    let b = banc();
+    b.ecrire("a.txt", b"a", T0);
+    b.distant
+        .signaler("nas : mise de côté a.txt non supprimée : refusée");
+    let p = b.profil(Mode::Sauvegarde);
+    let r = b.lancer(&p, false);
+    let n = |t: &str| r.avertissements.iter().filter(|a| a.contains(t)).count();
+    assert_eq!(n("mise de côté a.txt non supprimée"), 1, "{r:?}");
+    assert_eq!(code_retour(&r), 1, "{r:?}");
+    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        journal.matches("mise de côté a.txt non supprimée").count(),
+        1
+    );
+    // Vidé : le passage suivant n'a plus rien à signaler.
+    let r = b.lancer(&p, false);
+    assert_eq!(code_retour(&r), 0, "{r:?}");
+}
+
+#[test]
+fn dates_non_posees_un_seul_avertissement_agrege() {
+    let b = banc();
+    b.pannes(PannesMemoire {
+        dates_non_posables: true,
+        ..Default::default()
+    });
+    b.ecrire("a.txt", b"a", T0);
+    b.ecrire("b.txt", b"b", T0);
+    let r = b.lancer(&b.profil(Mode::Sauvegarde), false);
+    assert_eq!(r.dates_non_posees, 2, "{r:?}");
+    let dates: Vec<_> = r
+        .avertissements
+        .iter()
+        .filter(|a| a.contains("date"))
+        .collect();
+    assert_eq!(dates.len(), 1, "agrégé seul au rapport : {dates:?}");
+    assert!(dates[0].starts_with("2 date(s) non posée(s)"), "{dates:?}");
+}
+
+#[test]
+fn collision_de_casse_du_serveur_au_rapport() {
+    let b = banc();
+    b.ecrire("ok.txt", b"ok", T0);
+    b.distant.ajouter_fichier("Dup.txt", b"1", T0);
+    b.distant.ajouter_fichier("dup.txt", b"2", T0);
+    let r = b.lancer(&b.profil(Mode::Sauvegarde), false);
+    assert!(
+        r.avertissements
+            .iter()
+            .any(|a| a.contains("collision de casse")),
+        "{r:?}"
+    );
+    assert_eq!(code_retour(&r), 1, "{r:?}");
+    // Jamais supprimés ni touchés (miroir inclus).
+    let r = b.lancer(&b.profil(Mode::Miroir), false);
+    assert_eq!(r.suppressions, 0, "{r:?}");
+    assert!(b.distant.contenu("Dup.txt").is_some() && b.distant.contenu("dup.txt").is_some());
+}
+
+#[test]
+fn avertissement_de_scan_d_un_cote_local_reste_au_journal() {
+    // Un nom réservé local est ignoré comme pour un profil local : journal seul.
+    let b = banc();
+    b.ecrire("a.txt", b"a", T0);
+    b.ecrire("x.txt.syncrust.tmp", b"reste", T0);
+    let r = b.lancer(&b.profil(Mode::Sauvegarde), false);
+    assert!(
+        !r.avertissements.iter().any(|a| a.contains("réservé")),
+        "{r:?}"
+    );
+}

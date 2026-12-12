@@ -515,6 +515,11 @@ struct ScanDistant {
     gauche: CarteEntrees,
     droite: CarteEntrees,
     avertissements: Vec<String>,
+    /// Parmi `avertissements`, ceux d'un côté DISTANT (collision de casse, nom
+    /// invalide, lien ou élément spécial ignoré, dossier illisible…) : ils
+    /// vont aussi au rapport. Ceux d'un côté local restent au journal, comme
+    /// pour un profil local.
+    a_signaler: Vec<String>,
     mises_de_cote_gauche: Vec<String>,
     mises_de_cote_droite: Vec<String>,
 }
@@ -569,6 +574,7 @@ fn scanner_emplacements(
     gauche: &mut dyn Emplacement,
     droite: &mut dyn Emplacement,
     suivi: &SuiviDistant,
+    distants: [bool; 2],
 ) -> Result<ScanDistant> {
     let filtre = Filtre::depuis_profil(profil)?;
     let mut sg = gauche.lister(&filtre)?;
@@ -577,11 +583,18 @@ fn scanner_emplacements(
     suivi.dates.substituer(CoteProfil::Droite, &mut sd.entrees);
     let mises_g = std::mem::take(&mut sg.mises_de_cote);
     let mises_d = std::mem::take(&mut sd.mises_de_cote);
+    let mut a_signaler = Vec::new();
+    for (scan, distant) in [(&sg, distants[0]), (&sd, distants[1])] {
+        if distant {
+            a_signaler.extend(scan.avertissements.iter().cloned());
+        }
+    }
     let (gauche, droite, avertissements) = combiner_scans(profil, sg, sd);
     Ok(ScanDistant {
         gauche,
         droite,
         avertissements,
+        a_signaler,
         mises_de_cote_gauche: mises_g,
         mises_de_cote_droite: mises_d,
     })
@@ -628,7 +641,11 @@ fn calculer_plan_distant(
         dates: crate::distant::dates::TableDates::charger(profil)?,
         ..SuiviDistant::default()
     };
-    let scan = scanner_emplacements(profil, gauche.as_mut(), droite.as_mut(), &suivi)?;
+    let distants = [
+        matches!(rg, Racine::Distante(_)),
+        matches!(rd, Racine::Distante(_)),
+    ];
+    let scan = scanner_emplacements(profil, gauche.as_mut(), droite.as_mut(), &suivi, distants)?;
     let (g, d) = (&scan.gauche, &scan.droite);
     let mut avertissements = bilan.avertissements;
     for m in scan
@@ -811,16 +828,24 @@ fn preparer_et_executer_distant(
             .as_mut(),
     };
 
+    let distants = [
+        matches!(rg, Racine::Distante(_)),
+        matches!(rd, Racine::Distante(_)),
+    ];
     let ScanDistant {
         gauche: g,
         droite: d,
         avertissements: reserves,
+        a_signaler,
         mises_de_cote_gauche: mises_g,
         mises_de_cote_droite: mises_d,
-    } = scanner_emplacements(profil, gauche, droite, &suivi)?;
+    } = scanner_emplacements(profil, gauche, droite, &suivi, distants)?;
     for r in &reserves {
         journal.avertissement(r);
     }
+    // Éléments d'un serveur ignorés par le scan (collision de casse, nom
+    // invalide, lien…) : au rapport aussi, donc au code de retour.
+    avertissements.extend(a_signaler);
     // Mises de côté d'une exécution interrompue : restaurées avant toute
     // action (exécution réelle seulement).
     if !simulation {
@@ -885,9 +910,10 @@ fn preparer_et_executer_distant(
     if !simulation {
         // État de base recalculé par une nouvelle liste des deux emplacements.
         if profil.mode == Mode::Synchro && rapport.erreurs.is_empty() && rapport.abandon.is_none() {
-            let etat = scanner_emplacements(profil, gauche, droite, &suivi).and_then(|s2| {
-                crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
-            });
+            let etat =
+                scanner_emplacements(profil, gauche, droite, &suivi, distants).and_then(|s2| {
+                    crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
+                });
             if let Err(e) = etat {
                 let msg = format!("Mise à jour de l'état de base impossible : {e}");
                 journal.erreur(&msg);

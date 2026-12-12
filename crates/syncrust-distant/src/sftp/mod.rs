@@ -20,12 +20,12 @@
 //!   la seconde), sauf `pose_date = aucune` ; un refus de `SETSTAT` ou une
 //!   relecture qui montre une autre date le rend faux pour le reste de la
 //!   connexion (avertissement, table locale des dates).
-//! - Noms traduits (`traduire_noms`, voir [`noms`]) ; liens signalés, jamais
+//! - Noms traduits (`traduire_noms`, voir [`crate::noms`]) ; liens signalés, jamais
 //!   suivis (`lstat`, attributs de `readdir`).
 
 mod connexion;
-mod noms;
 
+use crate::noms;
 use connexion::{est_coupure, Attente, Connexion, Echec, Parametres, POSIX_RENAME};
 use russh_sftp::client::error::Error as ErreurSftp;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
@@ -173,6 +173,7 @@ pub fn ouvrir(
         dates_refusees: !pose_permise,
         natures: HashMap::new(),
         messages: Vec::new(),
+        signalements: Vec::new(),
         reconnexions: 0,
         perdue: false,
     };
@@ -310,8 +311,12 @@ pub struct EmplacementSftp {
     posix_rename: bool,
     /// Nature des éléments vus par la dernière liste (chemins du moteur).
     natures: HashMap<String, bool>,
-    /// Avertissements à écrire au journal par `finaliser`.
+    /// Détails à écrire au journal par `finaliser`.
     messages: Vec<String>,
+    /// Avertissements qui comptent (rapport et code de retour), vidés par
+    /// `prendre_avertissements`. Les détails de dates restent dans `messages` :
+    /// le rapport n'en a que l'agrégat de l'exécuteur.
+    signalements: Vec<String>,
     reconnexions: u32,
     perdue: bool,
 }
@@ -405,16 +410,8 @@ impl EmplacementSftp {
                 )));
             }
             if self.traduire {
-                match noms::retraduire(c) {
-                    Some(n) => composants.push(n),
-                    None => {
-                        return Err(ErreurEmplacement::simple(format!(
-                            "nom « {c} » non transposable sur le serveur : un « % » n'y est \
-                             permis que dans %25, %3A, %2A, %3F, %22, %3C, %3E, %7C et %20 \
-                             final (renommez-le ou désactivez traduire_noms)"
-                        )))
-                    }
-                }
+                composants
+                    .push(noms::composant_vers_serveur(c).map_err(ErreurEmplacement::simple)?);
             } else {
                 composants.push(c.to_string());
             }
@@ -1152,7 +1149,17 @@ impl Emplacement for EmplacementSftp {
         // 5. Suppression de la mise de côté.
         if mise_de_cote {
             if let Some(m) = &ancien {
-                self.supprimer_fichier(m)?;
+                if let Err(e) = self.supprimer_fichier(m) {
+                    // Le nouveau contenu est en place : la mise de côté
+                    // restante sera supprimée au prochain passage.
+                    if e.fatale {
+                        return Err(e);
+                    }
+                    let desc = self.params.cible.description();
+                    self.signalements.push(format!(
+                        "{desc} : mise de côté de {chemin} non supprimée : {e}"
+                    ));
+                }
             }
         }
         self.noter_nature(chemin, Some(false));
@@ -1208,6 +1215,10 @@ impl Emplacement for EmplacementSftp {
     }
 
     fn abandonner(&mut self) {}
+
+    fn prendre_avertissements(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.signalements)
+    }
 
     fn est_dossier(&self, chemin: &str) -> Option<bool> {
         self.natures.get(chemin.trim_matches('/')).copied()

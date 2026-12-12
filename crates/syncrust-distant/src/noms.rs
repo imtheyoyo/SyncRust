@@ -1,16 +1,22 @@
-//! Noms et chemins du client SFTP : traduction des noms interdits sous
-//! Windows (décision issue de la spécification C, `docs/PLAN_v0.4.md` §15) et
-//! masquage des secrets dans les messages.
+//! Traduction des noms entre un serveur et Windows, commune aux clients FTP et
+//! SFTP (décision du 11/12/2026, issue de la spécification C ;
+//! `docs/PLAN_v0.4.md` §15). Le masquage des secrets est dans [`crate::masque`].
 //!
 //! # Traduction (`distant.*.traduire_noms`, vrai par défaut)
 //!
-//! À la lecture du serveur, `: * ? " < > |` et les espaces finales deviennent
-//! `%3A %2A %3F %22 %3C %3E %7C %20`, et `%` devient `%25` : la traduction est
-//! réversible. À l'envoi, le nom est retraduit. Un nom local qui ne survit pas
-//! à l'aller-retour (`100%.txt` : un `%` qui n'introduit pas l'un de ces codes)
-//! est refusé : sinon il serait écrit sous un nom que la liste suivante
-//! présenterait autrement (`100%25.txt`), ce qui ferait recopier puis supprimer
-//! le fichier à chaque passage.
+//! À la lecture du serveur ([`traduire`]), `: * ? " < > |` et les espaces
+//! finales deviennent `%3A %2A %3F %22 %3C %3E %7C %20`, et `%` devient `%25` :
+//! la traduction est injective (deux noms distants distincts donnent deux noms
+//! locaux distincts) et réversible. À l'envoi ([`retraduire`]), le nom est
+//! retraduit. Un nom local qui ne survit pas à l'aller-retour (`100%.txt` : un
+//! `%` qui n'introduit pas l'un de ces codes) est refusé : sinon il serait écrit
+//! sous un nom que la liste suivante présenterait autrement (`100%25.txt`), ce
+//! qui ferait recopier puis supprimer le fichier à chaque passage.
+//!
+//! Les suffixes réservés (`.syncrust.tmp`, `.ancien.syncrust.tmp`) sont
+//! détachés avant la traduction : `fin .syncrust.tmp` (serveur) et
+//! `fin%20.syncrust.tmp` (moteur) se correspondent comme `fin ` et `fin%20`.
+//! Les codes sont reconnus sans égard à la casse (`%3a` comme `%3A`).
 
 /// Suffixes réservés (temporaire, mise de côté) : la traduction porte sur le
 /// nom qui les précède, pour que `fin .syncrust.tmp` (serveur) et
@@ -34,13 +40,13 @@ fn separer(nom: &str) -> (&str, &str) {
 }
 
 /// [`traduire_simple`] appliquée au nom sans ses suffixes réservés.
-pub(crate) fn traduire(nom: &str) -> String {
+pub fn traduire(nom: &str) -> String {
     let (base, suffixes) = separer(nom);
     format!("{}{suffixes}", traduire_simple(base))
 }
 
 /// [`retraduire_simple`] appliquée au nom sans ses suffixes réservés.
-pub(crate) fn retraduire(nom: &str) -> Option<String> {
+pub fn retraduire(nom: &str) -> Option<String> {
     let (base, suffixes) = separer(nom);
     retraduire_simple(base).map(|b| format!("{b}{suffixes}"))
 }
@@ -103,13 +109,28 @@ fn retraduire_simple(nom: &str) -> Option<String> {
         .then_some(sortie)
 }
 
-/// Remplace chaque occurrence d'un secret (non vide) par `***`.
-pub(crate) fn masquer(texte: &str, secrets: &[&str]) -> String {
-    let mut t = texte.to_string();
-    for s in secrets.iter().filter(|s| !s.is_empty()) {
-        t = t.replace(s, "***");
-    }
-    t
+/// Message de refus d'un nom local sans antécédent sur le serveur.
+pub fn refus(nom: &str) -> String {
+    format!(
+        "nom « {nom} » non transposable sur le serveur : un « % » n'y est permis que dans %25, \
+         %3A, %2A, %3F, %22, %3C, %3E, %7C et %20 final (renommez-le ou désactivez traduire_noms)"
+    )
+}
+
+/// Retraduit un composant de chemin ; `Err` : message de [`refus`].
+pub fn composant_vers_serveur(nom: &str) -> Result<String, String> {
+    retraduire(nom).ok_or_else(|| refus(nom))
+}
+
+/// Retraduit chaque composant d'un chemin relatif (`a/b`) ; les composants
+/// vides sont ignorés.
+pub fn chemin_vers_serveur(chemin: &str) -> Result<String, String> {
+    chemin
+        .split('/')
+        .filter(|c| !c.is_empty())
+        .map(composant_vers_serveur)
+        .collect::<Result<Vec<_>, _>>()
+        .map(|v| v.join("/"))
 }
 
 #[cfg(test)]
@@ -156,7 +177,17 @@ mod tests {
     }
 
     #[test]
-    fn masquage() {
-        assert_eq!(masquer("x secret y secret", &["secret", ""]), "x *** y ***");
+    fn chemins() {
+        assert_eq!(chemin_vers_serveur("a%3Ab/c%3F").unwrap(), "a:b/c?");
+        assert_eq!(chemin_vers_serveur("").unwrap(), "");
+        let e = chemin_vers_serveur("ok/100%.txt").unwrap_err();
+        assert!(
+            e.contains("traduire_noms") && e.contains("non transposable"),
+            "{e}"
+        );
+        assert_eq!(
+            chemin_vers_serveur("d%20/fin%20.syncrust.tmp").unwrap(),
+            "d /fin .syncrust.tmp"
+        );
     }
 }

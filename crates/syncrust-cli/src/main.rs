@@ -53,6 +53,9 @@ enum Commande {
     },
     /// Gère les hôtes SFTP connus (clés d'hôte mémorisées).
     Hote {
+        /// Dossier des données (défaut : `data` à côté de l'exécutable).
+        #[arg(long, global = true)]
+        donnees: Option<PathBuf>,
         #[command(subcommand)]
         action: hote::CommandeHote,
     },
@@ -105,7 +108,7 @@ fn executer() -> Result<i32, String> {
             Ok(0)
         }
         Commande::Secret { action } => secret::executer(action),
-        Commande::Hote { action } => hote::executer(action),
+        Commande::Hote { donnees, action } => hote::executer(donnees, action),
         Commande::Plan { profil } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
             let options = OptionsLancement {

@@ -9,7 +9,8 @@
 //! - [`ftp`] : client FTP/FTPS synchrone (suppaftp), lot C ;
 //! - [`sftp`] : client SFTP (russh, russh-sftp) derrière une API synchrone,
 //!   un runtime tokio `current_thread` par connexion, lot D ;
-//! - [`tls`] : configuration rustls (magasin du système ou épinglage SHA-256), lot C.
+//! - [`tls`] : configuration rustls (magasin du système ou épinglage SHA-256), lot C ;
+//! - [`noms`] et [`masque`] : traduction des noms et masquage des secrets, communs aux deux clients.
 //!
 //! Lot 0 : squelette compilable. Les corps renvoient
 //! `Erreur::Distant("… non implémenté (lot X)")`, jamais `todo!()`.
@@ -19,6 +20,7 @@
 pub mod fabrique;
 pub mod ftp;
 pub mod masque;
+pub mod noms;
 pub mod sftp;
 pub mod tls;
 
