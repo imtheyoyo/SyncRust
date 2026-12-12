@@ -980,6 +980,11 @@ impl Emplacement for EmplacementFtp {
         }))
     }
 
+    fn nom_intransposable(&self, nom: &str) -> Option<(String, String)> {
+        (self.p.options.traduire_noms && noms::retraduire(nom).is_none())
+            .then(|| (noms::refus(nom), noms::traduire(nom)))
+    }
+
     fn racine_absente(&mut self) -> Res<bool> {
         let racine = self.racine.clone();
         Ok(!self.dossier_existe_abs(&racine)?)

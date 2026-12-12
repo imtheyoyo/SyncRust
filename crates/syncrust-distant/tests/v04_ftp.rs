@@ -609,11 +609,17 @@ fn noms_traduits_aller_retour() {
         assert!(b.serveur(&format!("n2/{nom}")).exists(), "{nom}");
     }
     assert_eq!(b.lancer(&p, false).copies, 0);
-    // Un nom local sans antécédent est refusé (erreur claire, rien d'écrit).
+    // Un nom local sans antécédent est écarté des deux côtés (avertissement
+    // clair, rien d'écrit).
     ecrire(&b.local("n/brut%.txt"), b"4", T0);
     let r = b.essayer(&p, false).unwrap();
-    assert_eq!(r.erreurs.len(), 1, "{r:?}");
-    assert!(r.erreurs[0].contains("traduire_noms"), "{:?}", r.erreurs);
+    assert!(r.erreurs.is_empty(), "{r:?}");
+    assert!(
+        r.avertissements.iter().any(|a| a.contains("traduire_noms")),
+        "{:?}",
+        r.avertissements
+    );
+    assert!(!b.serveur("n2/brut%.txt").exists());
     // Traduction désactivée : noms tels quels.
     let mut p = b.profil("n", Mode::Sauvegarde, "ftp", "n3");
     p.distant.droite.as_mut().unwrap().traduire_noms = false;

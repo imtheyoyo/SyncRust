@@ -1383,6 +1383,11 @@ impl Emplacement for EmplacementSftp {
         }))
     }
 
+    fn nom_intransposable(&self, nom: &str) -> Option<(String, String)> {
+        (self.traduire && noms::retraduire(nom).is_none())
+            .then(|| (noms::refus(nom), noms::traduire(nom)))
+    }
+
     fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
         // `stat` : la racine peut être un lien ; seul `NoSuchFile` prouve
         // l'absence (une autre erreur est rendue telle quelle).

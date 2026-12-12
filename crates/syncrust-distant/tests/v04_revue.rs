@@ -566,3 +566,32 @@ fn sftp_mode_sans_bits_de_type_vu_comme_fichier() {
     assert_eq!(r.copies, 1, "{r:?}");
     assert_eq!(fs::read(b.serveur(P::Sftp, "dst/a.txt")).unwrap(), b"deux");
 }
+
+// ------------------------------------------------------------------ 9. noms non transposables
+
+#[test]
+fn nom_local_non_transposable_et_son_equivalent_serveur_ecartes() {
+    for d in [P::Sftp, P::Ftp] {
+        let b = Banc::nouveau();
+        ecrire(&b.local("100%.txt"), b"local", T);
+        ecrire(&b.local("ok.txt"), b"ok", T);
+        // Sur le serveur, le fichier au nom brut (listé « 100%25.txt »).
+        ecrire(&b.serveur(d, "dst/100%.txt"), b"serveur", T);
+        let p = b.profil_envoi(Mode::Miroir, d, "dst");
+        let r = b.lancer(&p);
+        assert_eq!((r.copies, r.suppressions), (1, 0), "{d:?} : {r:?}");
+        assert!(
+            r.avertissements
+                .iter()
+                .any(|a| a.contains("100%.txt") && a.contains("non transposable")),
+            "{d:?} : {:?}",
+            r.avertissements
+        );
+        assert_eq!(
+            fs::read(b.serveur(d, "dst/100%.txt")).unwrap(),
+            b"serveur",
+            "{d:?}"
+        );
+        assert_eq!(fs::read(b.local("100%.txt")).unwrap(), b"local");
+    }
+}

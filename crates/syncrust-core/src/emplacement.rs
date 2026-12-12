@@ -256,6 +256,18 @@ pub trait Emplacement {
         element_par_liste(self, chemin)
     }
 
+    /// Nom simple venu de l'autre côté qui ne peut pas être écrit ici sous le
+    /// même nom (traduction des noms : `100%.txt`). `Some((raison,
+    /// nom_liste))` : `nom_liste` est le nom sous lequel cet emplacement liste
+    /// l'élément qui porte ce nom brut sur le serveur (`100%25.txt`). Le
+    /// moteur écarte les deux des deux côtés avant le plan (sinon l'élément
+    /// local serait refusé à la copie tandis que son équivalent serveur
+    /// serait supprimé en miroir). Défaut : `None`.
+    fn nom_intransposable(&self, nom: &str) -> Option<(String, String)> {
+        let _ = nom;
+        None
+    }
+
     /// La racine de l'emplacement est-elle absente ? `Ok(true)` seulement si
     /// l'absence est prouvée par le serveur (FTP 550, SFTP `NoSuchFile`) ; une
     /// autre réponse est une erreur, jamais une absence. Le moteur refuse ainsi

@@ -607,6 +607,34 @@ fn verifier_racines_distantes(
     Ok(())
 }
 
+/// Éléments de `source` qu'on ne peut pas écrire sous le même nom dans
+/// `dest` (voir [`Emplacement::nom_intransposable`]) : clés à écarter des deux
+/// côtés (l'élément et l'équivalent listé par `dest`) et avertissements.
+fn noms_intransposables(
+    source: &crate::scan::ResultatScan,
+    dest: &dyn Emplacement,
+) -> (Vec<String>, Vec<String>) {
+    let mut cles = Vec::new();
+    let mut avertissements = Vec::new();
+    for e in source.entrees.values() {
+        let chemin = e.chemin_relatif.as_str();
+        let (dossier, nom) = chemin.rsplit_once('/').unwrap_or(("", chemin));
+        if let Some((raison, equivalent)) = dest.nom_intransposable(nom) {
+            cles.push(crate::scan::cle(chemin));
+            let autre = if dossier.is_empty() {
+                equivalent
+            } else {
+                format!("{dossier}/{equivalent}")
+            };
+            cles.push(crate::scan::cle(&autre));
+            avertissements.push(format!(
+                "élément ignoré des deux côtés : {chemin} ({raison})"
+            ));
+        }
+    }
+    (cles, avertissements)
+}
+
 /// Liste les deux côtés à travers le trait `Emplacement` et substitue les
 /// dates connues de la table des dates (lot A), puis combine les scans.
 fn scanner_emplacements(
@@ -629,6 +657,18 @@ fn scanner_emplacements(
             a_signaler.extend(scan.avertissements.iter().cloned());
         }
     }
+    let nb_scan = a_signaler.len();
+    let mut ecartes = Vec::new();
+    // Noms d'un côté non transposables de l'autre (traduction des noms) :
+    // écartés des deux côtés, avec leur équivalent serveur.
+    for (de, vers) in [(&sg, &*droite), (&sd, &*gauche)] {
+        let (cles, avertissements) = noms_intransposables(de, vers);
+        ecartes.extend(cles);
+        a_signaler.extend(avertissements);
+    }
+    sg.ecartes_attributs.append(&mut ecartes);
+    sg.avertissements
+        .extend(a_signaler[nb_scan..].iter().cloned());
     let (gauche, droite, avertissements) = combiner_scans(profil, sg, sd);
     Ok(ScanDistant {
         gauche,
