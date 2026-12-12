@@ -29,6 +29,21 @@ profil TOML
 
 Dans l'état actuel du socle (lot 0), les étapes 4, 7, 8 et les accroches de `executer_session` appellent des fonctions dont le corps est un module documenté à compléter dans les lots A à D (voir « Modules v0.3 »). Les signatures sont figées.
 
+**v0.4 : côté distant.** Si `gauche` ou `droite` est une URL (`ftp://`, `ftpes://`, `ftps://`, `sftp://`), les étapes 5, 9, 10 et 12 changent de chemin ; tout le reste (variables, programmes, garde-fous, état, journal, code de retour) est inchangé. Un profil sans URL ne passe jamais par ce code : il suit exactement l'enchaînement ci-dessus.
+
+```
+  │  5'. URL analysée (analyser_url) ; options [distant.*] vérifiées ; un côté distant est
+  │      ouvert par la fabrique injectée (FabriqueDistant) : connexion, clé d'hôte,
+  │      authentification ; échec avant le scan = erreur claire, journal écrit  moteur.rs : ouvrir_distant
+  │  9'. scan de chaque côté en `Emplacement` (parcourir_arborescence pour un côté
+  │      distant) ; table des dates distantes chargée                          distant/scan.rs, distant/dates.rs
+  │ 10'. plan : dates approximatives (`date_approx`) → règles conservatrices    moteur.rs : calculer_plan_distant
+  │ 12'. exécution générique entre deux `Emplacement`                           distant/executer.rs
+  │      (reprise, vérification, versions, mise de côté, avertissements
+  │      des emplacements vers le rapport) ; table des dates et registre de
+  │      reprise enregistrés (jamais en simulation)
+```
+
 Règles invariantes :
 - Aucune écriture disque avant l'étape 6 ; en simulation, aucune écriture du tout (seul le journal est écrit), à DEUX exceptions voulues et explicites dans le profil : un programme « avant » ou « après » dont `executer_en_simulation` est vrai (il s'exécute, donc peut écrire), et le compteur `%AUTOINC%` si `autoinc.incrementer_en_simulation` est vrai (le fichier `.autoinc` est mis à jour).
 - Les dossiers gauche et droite ne sont ni identiques ni imbriqués : contrôle fait AVANT toute création de dossier, même si la droite n'existe pas encore (chemins absolus normalisés).
@@ -48,7 +63,9 @@ Règles invariantes :
 | Crate | Rôle |
 |---|---|
 | `syncrust-core` | moteur, sans interface |
-| `syncrust-cli` | binaire `syncrust` (`run`, `plan`, `init`, relance élevée, commande de secrets) ; `plan` utilise `developper_profil_verifie` comme le lancement réel (erreur claire si le développement est trop profond) |
+| `syncrust-cli` | binaire `syncrust` (`run`, `plan`, `init`, `secret`, `hote`, relance élevée) ; `plan` utilise `developper_profil_verifie` comme le lancement réel (erreur claire si le développement est trop profond) |
+| `syncrust-distant` | clients FTP/FTPS (suppaftp, rustls) et SFTP (russh, russh-sftp, tokio) derrière le trait `Emplacement`, injectés dans le moteur par `Fabrique` (CLI et MCP) ; le cœur n'a aucune dépendance réseau |
+| `syncrust-serveurs-test` | serveurs FTP, FTPS implicite et SFTP de test sur 127.0.0.1, avec pannes injectables ; dépendance de test de `syncrust-distant` et `syncrust-cli`, dépendance normale de `syncrust-mcp` seulement ; JAMAIS dans `syncrust-cli` (contrôle `cargo tree -e normal` en CI) |
 | `syncrust-mcp` | serveur MCP de test, confiné à `--racine` ; profils avec programmes refusés sauf `--autoriser-programmes` ; instantanés VSS refusés sauf `--autoriser-vss` ; chemins réseau refusés sauf préfixe `--racine-reseau \\hote\partage` (contrôle lexical) ; liens : le dernier composant n'est pas suivi par `syncrust_supprimer`, cibles confinées à la racine ; coffre toujours sous `<racine>` ; réponses et erreurs de TOUS les outils sans chemin absolu de la racine (chemins explicites via `relatif`, puis filet `assainir_valeur` qui remplace toute occurrence de la racine, y compris `\\?\`, dans les chaînes renvoyées ; `syncrust_version` renvoie `racine = "."` ; journaux sur disque inchangés) ; `nom_archive` développé, figé, nom simple ; `gauche`, `droite` et `dossier_etat` sont développés puis FIGÉS (chemins résolus, aucun `%` restant) ; `inclusions`, `exclusions` et `versions.exclusions` sont développées puis figées elles aussi (valeurs développées sans environnement) ; un profil dont un chemin, un filtre ou un argument de programme se développe différemment avec et sans environnement est refusé (« variables d'environnement interdites dans un profil MCP ») |
 
 ## Profil v0.2 (`profil.rs`)
@@ -173,6 +190,48 @@ Chaque module garde un noyau pur, testé sous Linux, et isole l'accès à l'API 
 - **`emplacement.rs`** : trait synchrone `Emplacement` pour une destination qui n'est pas un dossier ordinaire (archive ZIP en v0.3, FTP/SFTP en v0.4) et `executer_vers_emplacement` ; seules les copies, créations de dossier et suppressions à droite y sont possibles.
 - **`compression/`** : deux destinations ZIP, `par_fichier` (`x.ext.zip`) et `unique` (une archive dans `droite`), chiffrement AES-256 (format AE-2), marqueur SyncRust dans le commentaire d'archive, dates conservées exactement (`horodatage`). Lecture de l'archive : `lister_archive` et `lire_marqueur` (outil MCP `syncrust_lister_zip`).
 
+## Profil v0.4 (`profil.rs`, `distant/mod.rs`)
+
+Aucun champ n'est ajouté hors des sections `[distant.gauche]` et `[distant.droite]`, absentes (donc non réécrites) tant que le côté est local. `gauche` et `droite` sont analysés par `analyser_url` : `Racine::Locale` ou `Racine::Distante(CibleDistante)` ; l'URL ne contient jamais d'identifiant (`user@` refusé), ni `.`/`..`, `?`, `#`, `\` ; port par défaut 21 (`ftp`, `ftpes`), 990 (`ftps`), 22 (`sftp`) ; `/~/` désigne le dossier de connexion.
+
+| Option (`[distant.*]`) | Défaut | Protocole | Rôle |
+|---|---|---|---|
+| `identifiant` | vide | tous | NOM d'une entrée du coffre ; vide : FTP anonyme, refusé en SFTP |
+| `cle_privee`, `phrase_cle` | absents | SFTP | clé privée (OpenSSH, PuTTY) ; NOM de l'entrée du coffre qui contient la phrase |
+| `cle_hote`, `premier_contact` | vide, `memoriser` | SFTP | empreinte imposée `SHA256:…` ; `refuser` interdit un hôte inconnu |
+| `empreinte_certificat` | vide | FTP chiffré | SHA-256 du certificat, seul moyen d'accepter un certificat auto-signé |
+| `mode_ftp`, `liste`, `mdtm_par_fichier`, `encodage` | `passif`, `auto`, vrai, `auto` | FTP | connexion des données, commande de liste, dates exactes par `MDTM`, noms |
+| `pose_date` | `auto` | FTP ; SFTP : `auto` ou `aucune` | pose de la date de modification |
+| `decalage_dates_s` | 0 | FTP | correction d'un serveur qui donne l'heure locale |
+| `delai_connexion_s`, `delai_operation_s`, `essais`, `pause_s` | 15, 60, 3, 5 | tous | délais, reconnexions |
+| `reprise`, `reprise_seuil_mo` | vrai, 8 | tous | reprise des transferts coupés, taille minimale du registre inter-exécutions |
+| `traduire_noms` | vrai | tous | traduction des noms interdits (`noms.rs`) |
+
+`Profil::verifier_coherence()` refuse, avant tout effet : une section `[distant.x]` sur un côté local ; `[reseau.x]`, `[securite]` (copier, comparer), `[compression]`, `liens = copier_lien`, `liens_physiques` avec un côté distant ; `liens = suivre` avec une gauche distante ; `verrous.vss` sans côté local lu ; deux côtés distants du même serveur identiques ou imbriqués ; toute option qui ne concerne pas le protocole du côté.
+
+## Modules v0.4
+
+- **`syncrust-core/src/distant/`** : `mod.rs` (protocole, `CibleDistante`, `analyser_url`, `PrefixeDistant` pour le confinement MCP, `FabriqueDistant`, `ContexteDistant`) ; `scan.rs` (`parcourir_arborescence` : liens, noms invalides et collisions de casse ignorés avec avertissement) ; `dates.rs` (table `<profil>.dates_distantes.json`, règles `date_approx`) ; `executer.rs` (exécuteur générique) ; `reprise.rs` (registre `<profil>.reprise.json`, `decider_reprise`) ; `hotes_connus.rs` (fichier `data\hotes_connus`, `decider_cle_hote`) ; `local.rs` (`EmplacementLocal`, parité avec le chemin disque) ; `memoire.rs` (`EmplacementMemoire` des tests).
+- **`emplacement.rs`** : trait `Emplacement` étendu (`lister_dossier`, `ouvrir_lecture` repositionnable, `renommer`, `poser_date`, `taille`, `capacites`, `restaurer_mises_de_cote`, `prendre_avertissements`). Chaque client ne parle qu'à son serveur ; toute la logique de décision est dans le moteur.
+- **`syncrust-distant/src/`** : `ftp/` (connexion, `MLSD`/`LIST`, dates, reprise `REST`, mise de côté), `sftp/` (runtime tokio propre à chaque connexion, appelé hors de tout runtime ; clé d'hôte contrôlée dans `check_server_key` AVANT l'authentification ; pipeline de lecture et d'écriture), `tls.rs` (vérificateur rustls : système ou empreinte épinglée), `noms.rs` (traduction commune des noms), `masque.rs` (masquage des secrets dans les messages), `fabrique.rs`.
+- **`syncrust-serveurs-test`** : serveurs minimaux testés par les clients ; matériel (clé d'hôte, certificat, clés clientes) sous `serveurs_test/etat` de la racine.
+- **Canal d'avertissements** : un client range ses avertissements (mise de côté non supprimée, date non posée, MLSD refusé…) dans une liste vidée par `prendre_avertissements` après la finalisation ; l'exécuteur les ajoute au rapport et au journal (une fois). Le détail des dates non posées reste au journal, le rapport ne porte que l'avertissement agrégé. Les avertissements du scan d'un côté distant (collision de casse, lien ignoré) vont au rapport ; ceux d'un côté local restent au journal comme en v0.3.
+
+## Invariants v0.4
+
+- Un profil sans URL suit exactement le chemin v0.3 : ni `distant/executer.rs`, ni client réseau, ni nouvelle écriture.
+- Aucun mot de passe ni phrase de passe dans une URL, le journal, le rapport, un message d'erreur ou une sortie MCP. Une URL avec identifiants est refusée (message sans l'URL). `masque.rs` retire les secrets des erreurs des bibliothèques.
+- Côté distant, le fichier final n'est jamais tronqué : temporaire `.syncrust.tmp` (ou mise de côté `.ancien.syncrust.tmp`, ou version), puis renommage. Une mise de côté orpheline est vue comme le fichier lui-même, et restaurée en exécution réelle seulement.
+- Clé d'hôte : mémorisée au premier contact en exécution réelle seulement ; une clé changée est refusée dans tous les contextes (exécution, simulation, plan), avant toute authentification. `syncrust hote verifier` ne s'authentifie jamais.
+- FTPS : certificat validé par le système, ou épinglé ; jamais « tout accepter » ; jamais de repli en clair après `AUTH TLS` ou `PROT P`.
+- Simulation et plan : connexion et lecture seulement. Aucune écriture distante ; aucune écriture locale hors du journal (ni hôtes connus, ni table des dates, ni registre de reprise, ni état).
+- Les noms distants invalides, en collision de casse ou passant par un lien sont ignorés avec un avertissement ; leur dossier parent n'est jamais supprimé comme orphelin.
+- Une erreur fatale d'un emplacement (connexion perdue sans reconnexion possible) abandonne l'exécution (code 3) : actions restantes non exécutées, état de base non enregistré.
+- MCP : seuls les serveurs de test (ports exacts) et les préfixes `--hote-distant` sont joignables ; `cle_privee` reste dans la racine ; les serveurs de test n'écoutent que sur 127.0.0.1.
+- `syncrust.exe` ne contient aucun serveur (`syncrust-serveurs-test` et `rcgen` absents de `cargo tree -p syncrust-cli -e normal`, contrôlé en CI).
+- Le moteur doit être appelé hors de tout runtime asynchrone (un runtime tokio est créé par connexion SFTP) : une future interface devra l'appeler dans `spawn_blocking`.
+
 ## Reporté
 - DPAPI pour la protection du coffre ; numéro de série matériel (`HWSERIAL`) ; copie des flux de données alternatifs en lecture de sauvegarde.
+- v0.4 reportés : plage de ports du mode actif, transferts parallèles, liens SFTP, lecture seule distante, ZIP vers un serveur, commandes de hachage des serveurs (`HASH`, `XSHA256`).
 - Plus tard : base d'intégrité, delta, sauvegarde rapide, arbre de sélection, filtres temporels.
