@@ -317,7 +317,8 @@ fn ftps_explicite_et_implicite() {
     f.prot_p = true;
     f.connecter(&u, &m);
     f.proteger();
-    assert_eq!(f.televerser("STOR tls.txt", b"chiffre").0, 226);
+    let r = f.televerser("STOR tls.txt", b"chiffre");
+    assert_eq!(r.0, 226, "STOR en FTPES/PROT P : {r:?}");
     let (_, lu, fin) = f.telecharger("RETR tls.txt");
     assert_eq!((lu.as_slice(), fin.0), (&b"chiffre"[..], 226));
     assert!(f.liste("MLSD").contains("tls.txt"));
