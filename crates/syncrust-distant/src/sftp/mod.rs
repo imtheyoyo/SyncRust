@@ -378,13 +378,17 @@ impl EmplacementSftp {
         Err(self.perte())
     }
 
-    /// Exécute une requête ; une coupure déclenche une reconnexion puis une
-    /// nouvelle tentative. Une réponse du serveur (même un refus) est rendue.
+    /// Exécute une requête ; une coupure (délai dépassé compris) déclenche
+    /// une reconnexion puis une nouvelle tentative, au plus `essais` fois :
+    /// au-delà, l'emplacement est hors d'usage (erreur fatale), même si le
+    /// serveur accepte encore les connexions. Une réponse du serveur (même un
+    /// refus) est rendue.
     fn requete<T, F, Fut>(&mut self, f: F) -> Reponse<T>
     where
         F: Fn(Arc<russh_sftp::client::RawSftpSession>) -> Fut,
         Fut: std::future::Future<Output = std::result::Result<T, ErreurSftp>>,
     {
+        let mut coupures = 0u32;
         loop {
             let cnx = match &self.cnx {
                 Some(c) => c,
@@ -394,10 +398,33 @@ impl EmplacementSftp {
                 }
             };
             match cnx.executer(&f) {
-                Err(e) if est_coupure(&e) => self.reconnecter()?,
+                Err(e) if est_coupure(&e) => {
+                    coupures += 1;
+                    self.coupure_de_trop(coupures, &e)?;
+                    self.reconnecter()?;
+                }
                 r => return Ok(r),
             }
         }
+    }
+
+    /// Erreur fatale quand une même opération a été coupée plus de `essais`
+    /// fois (la connexion est alors abandonnée).
+    fn coupure_de_trop(
+        &mut self,
+        coupures: u32,
+        e: &ErreurSftp,
+    ) -> std::result::Result<(), ErreurEmplacement> {
+        if coupures <= self.params.essais {
+            return Ok(());
+        }
+        self.cnx = None;
+        self.perdue = true;
+        Err(ErreurEmplacement::fatale(format!(
+            "connexion perdue avec {} : {} : exécution interrompue",
+            self.params.cible.description(),
+            self.masquer(&e.to_string())
+        )))
     }
 
     /// Chemin sur le serveur d'un chemin du moteur (noms retraduits).
@@ -767,6 +794,88 @@ impl EmplacementSftp {
             self.refuser_dates(m);
             false
         }
+    }
+
+    /// Liste d'un dossier ; `coupures` : coupures déjà subies par cette liste
+    /// (bornées par `essais`, voir [`Self::coupure_de_trop`]).
+    fn lister_dossier_essai(
+        &mut self,
+        chemin: &str,
+        coupures: u32,
+    ) -> std::result::Result<Vec<ElementDistant>, ErreurEmplacement> {
+        let relatif = chemin.trim_matches('/').to_string();
+        let p = self.chemin(&relatif)?;
+        let q = p.clone();
+        let handle = match self.requete(|s| {
+            let q = q.clone();
+            async move { s.opendir(q).await }
+        })? {
+            Ok(h) => h.handle,
+            Err(e) if introuvable(&e) && relatif.is_empty() => return Ok(Vec::new()),
+            Err(e) => return Err(self.erreur(&format!("liste de {p}"), &e)),
+        };
+        let mut brutes = Vec::new();
+        loop {
+            let Some(c) = &self.cnx else {
+                return Err(self.perte());
+            };
+            let h = handle.clone();
+            match c.executer(|s| async move { s.readdir(h).await }) {
+                Ok(n) => brutes.extend(n.files),
+                Err(e) if code(&e) == Some(StatusCode::Eof) => break,
+                Err(e) if est_coupure(&e) => {
+                    // Liste recommencée après la reconnexion (bornée).
+                    self.coupure_de_trop(coupures + 1, &e)?;
+                    self.reconnecter()?;
+                    return self.lister_dossier_essai(chemin, coupures + 1);
+                }
+                Err(e) => {
+                    let _ = self.fermer(&handle);
+                    return Err(self.erreur(&format!("liste de {p}"), &e));
+                }
+            }
+        }
+        let _ = self.fermer(&handle);
+        let mut elements = Vec::with_capacity(brutes.len());
+        for f in brutes {
+            if f.filename == "." || f.filename == ".." {
+                continue;
+            }
+            let mut attrs = f.attrs;
+            if attrs.permissions.is_none() {
+                if let Some(a) = self.lstat(&joindre(&p, &f.filename))? {
+                    attrs = a;
+                }
+            }
+            let nature = nature(&attrs).unwrap_or(NatureElement::Autre);
+            let nom = if self.traduire {
+                noms::traduire(&f.filename)
+            } else {
+                f.filename
+            };
+            let rel = joindre(&relatif, &nom);
+            match nature {
+                NatureElement::Dossier => {
+                    self.noter_nature(rel.trim_start_matches('/'), Some(true))
+                }
+                NatureElement::Fichier => {
+                    self.noter_nature(rel.trim_start_matches('/'), Some(false))
+                }
+                _ => {}
+            }
+            elements.push(ElementDistant {
+                nom,
+                nature,
+                taille: if nature == NatureElement::Fichier {
+                    attrs.size.unwrap_or(0)
+                } else {
+                    0
+                },
+                mtime: attrs.mtime.map(i64::from),
+                date_approx: false,
+            });
+        }
+        Ok(elements)
     }
 
     fn noter_nature(&mut self, relatif: &str, dossier: Option<bool>) {
@@ -1238,78 +1347,7 @@ impl Emplacement for EmplacementSftp {
         &mut self,
         chemin: &str,
     ) -> std::result::Result<Vec<ElementDistant>, ErreurEmplacement> {
-        let relatif = chemin.trim_matches('/').to_string();
-        let p = self.chemin(&relatif)?;
-        let q = p.clone();
-        let handle = match self.requete(|s| {
-            let q = q.clone();
-            async move { s.opendir(q).await }
-        })? {
-            Ok(h) => h.handle,
-            Err(e) if introuvable(&e) && relatif.is_empty() => return Ok(Vec::new()),
-            Err(e) => return Err(self.erreur(&format!("liste de {p}"), &e)),
-        };
-        let mut brutes = Vec::new();
-        loop {
-            let Some(c) = &self.cnx else {
-                return Err(self.perte());
-            };
-            let h = handle.clone();
-            match c.executer(|s| async move { s.readdir(h).await }) {
-                Ok(n) => brutes.extend(n.files),
-                Err(e) if code(&e) == Some(StatusCode::Eof) => break,
-                Err(e) if est_coupure(&e) => {
-                    // Liste recommencée après la reconnexion.
-                    self.reconnecter()?;
-                    return self.lister_dossier(chemin);
-                }
-                Err(e) => {
-                    let _ = self.fermer(&handle);
-                    return Err(self.erreur(&format!("liste de {p}"), &e));
-                }
-            }
-        }
-        let _ = self.fermer(&handle);
-        let mut elements = Vec::with_capacity(brutes.len());
-        for f in brutes {
-            if f.filename == "." || f.filename == ".." {
-                continue;
-            }
-            let mut attrs = f.attrs;
-            if attrs.permissions.is_none() {
-                if let Some(a) = self.lstat(&joindre(&p, &f.filename))? {
-                    attrs = a;
-                }
-            }
-            let nature = nature(&attrs).unwrap_or(NatureElement::Autre);
-            let nom = if self.traduire {
-                noms::traduire(&f.filename)
-            } else {
-                f.filename
-            };
-            let rel = joindre(&relatif, &nom);
-            match nature {
-                NatureElement::Dossier => {
-                    self.noter_nature(rel.trim_start_matches('/'), Some(true))
-                }
-                NatureElement::Fichier => {
-                    self.noter_nature(rel.trim_start_matches('/'), Some(false))
-                }
-                _ => {}
-            }
-            elements.push(ElementDistant {
-                nom,
-                nature,
-                taille: if nature == NatureElement::Fichier {
-                    attrs.size.unwrap_or(0)
-                } else {
-                    0
-                },
-                mtime: attrs.mtime.map(i64::from),
-                date_approx: false,
-            });
-        }
-        Ok(elements)
+        self.lister_dossier_essai(chemin, 0)
     }
 
     fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {

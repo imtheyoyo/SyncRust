@@ -346,28 +346,7 @@ fn ftp_restauration_jamais_vers_un_fichier_dont_l_absence_n_est_pas_prouvee() {
 fn ftp_size_refuse_n_est_pas_une_absence() {
     let b = Banc::nouveau();
     ecrire(&b.serveur(P::Ftp, "dst/a.txt"), b"serveur", T);
-    let mut e = {
-        let cible = syncrust_core::analyser_url(&b.url(P::Ftp, "dst"))
-            .unwrap()
-            .unwrap();
-        let ctx = syncrust_core::distant::ContexteDistant {
-            simulation: false,
-            plan_seul: false,
-            coffre: Some(&b.coffre),
-            dossier_donnees: None,
-            confinement: None,
-        };
-        use syncrust_core::FabriqueDistant;
-        Fabrique
-            .ouvrir(
-                &cible,
-                &b.options(P::Ftp),
-                &ctx,
-                &mut syncrust_core::Journal::new(),
-            )
-            .unwrap()
-            .emplacement
-    };
+    let mut e = ouvrir(&b, P::Ftp, "dst", &b.options(P::Ftp));
     assert_eq!(e.taille("a.txt").unwrap(), Some(7));
     assert_eq!(e.taille("absent.txt").unwrap(), None);
     b.configurer(
@@ -379,4 +358,78 @@ fn ftp_size_refuse_n_est_pas_une_absence() {
     );
     assert!(e.taille("a.txt").is_err());
     assert!(e.taille("absent.txt").is_err());
+}
+
+// ------------------------------------------------------------------ 3. reconnexions SFTP bornées
+
+/// Emplacement ouvert directement par la fabrique.
+fn ouvrir(
+    b: &Banc,
+    p: P,
+    chemin: &str,
+    options: &OptionsDistant,
+) -> Box<dyn syncrust_core::Emplacement> {
+    ouvrir_url(&b.url(p, chemin), &b.coffre, options)
+}
+
+fn ouvrir_url(
+    url: &str,
+    coffre: &Coffre,
+    options: &OptionsDistant,
+) -> Box<dyn syncrust_core::Emplacement> {
+    let cible = syncrust_core::analyser_url(url).unwrap().unwrap();
+    let ctx = syncrust_core::distant::ContexteDistant {
+        simulation: false,
+        plan_seul: false,
+        coffre: Some(coffre),
+        dossier_donnees: None,
+        confinement: None,
+    };
+    use syncrust_core::FabriqueDistant;
+    Fabrique
+        .ouvrir(&cible, options, &ctx, &mut syncrust_core::Journal::new())
+        .unwrap()
+        .emplacement
+}
+
+#[test]
+fn sftp_delai_depasse_permanent_fin_en_temps_borne() {
+    let b = Banc::nouveau();
+    ecrire(&b.serveur(P::Sftp, "dst/a.txt"), b"un", T);
+    let mut o = b.options(P::Sftp);
+    o.essais = 1;
+    o.delai_operation_s = 1;
+    o.delai_connexion_s = 5;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (pret_tx, pret_rx) = std::sync::mpsc::channel();
+    let (url, coffre) = (b.url(P::Sftp, "dst"), b.coffre.clone());
+    let debut = Instant::now();
+    // Fil détaché : avant le correctif, il bouclait sans fin.
+    std::thread::spawn(move || {
+        let mut e = ouvrir_url(&url, &coffre, &o);
+        pret_tx.send(()).unwrap();
+        // Laisse le temps au fil principal de poser la latence.
+        std::thread::sleep(Duration::from_millis(300));
+        let liste = e.lister_dossier("").map(|_| ());
+        let taille = e.taille("a.txt").map(|_| ());
+        let _ = tx.send((liste, taille));
+    });
+    pret_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    // Ouvert sans panne ; désormais chaque requête dépasse le délai.
+    b.configurer(
+        P::Sftp,
+        Pannes {
+            latence_ms: 2_500,
+            ..Pannes::default()
+        },
+    );
+    let (liste, taille) = rx
+        .recv_timeout(Duration::from_secs(90))
+        .expect("reconnexions sans fin");
+    b.configurer(P::Sftp, Pannes::default());
+    let liste = liste.unwrap_err();
+    assert!(liste.fatale, "{liste:?}");
+    let taille = taille.unwrap_err();
+    assert!(taille.fatale, "{taille:?}");
+    assert!(debut.elapsed() < Duration::from_secs(90));
 }
