@@ -2,7 +2,7 @@
 //! `ftpes://` et implicite `ftps://`) et SFTP (`sftp://`).
 //!
 //! Ce crate est branché sur le moteur par injection : la CLI et le serveur MCP
-//! passent une `Fabrique` dans `OptionsLancement::distant` ; le cœur
+//! passent une [`Fabrique`] dans `OptionsLancement::distant` ; le cœur
 //! (`syncrust-core`) ne dépend ni du réseau, ni de tokio, ni de rustls, ni de
 //! russh. Voir `docs/PLAN_v0.4.md` §1.
 //!
@@ -20,3 +20,5 @@ pub mod fabrique;
 pub mod ftp;
 pub mod sftp;
 pub mod tls;
+
+pub use fabrique::Fabrique;

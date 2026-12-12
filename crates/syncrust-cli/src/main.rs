@@ -1,12 +1,14 @@
 //! Ligne de commande de SyncRust.
 
 mod elevation;
+mod hote;
 mod secret;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use syncrust_core::{
     calculer_plan, code_retour, lancer_avec_options, Action, Erreur, Mode, OptionsLancement, Profil,
 };
@@ -48,6 +50,11 @@ enum Commande {
     Secret {
         #[command(subcommand)]
         action: secret::CommandeSecret,
+    },
+    /// Gère les hôtes SFTP connus (clés d'hôte mémorisées).
+    Hote {
+        #[command(subcommand)]
+        action: hote::CommandeHote,
     },
     /// Affiche le plan d'actions sans rien exécuter.
     Plan { profil: PathBuf },
@@ -98,11 +105,13 @@ fn executer() -> Result<i32, String> {
             Ok(0)
         }
         Commande::Secret { action } => secret::executer(action),
+        Commande::Hote { action } => hote::executer(action),
         Commande::Plan { profil } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
             let options = OptionsLancement {
                 coffre: secret::coffre_pour_profil(&p)?,
                 autoriser_vss: true,
+                distant: Some(Arc::new(syncrust_distant::Fabrique)),
                 ..OptionsLancement::default()
             };
             let (plan, avert_scan) = calculer_plan(&p, &options).map_err(|e| e.to_string())?;
@@ -147,6 +156,7 @@ fn executer() -> Result<i32, String> {
                 interactif,
                 coffre: secret::coffre_pour_profil(&p)?,
                 autoriser_vss: true,
+                distant: Some(Arc::new(syncrust_distant::Fabrique)),
                 ..OptionsLancement::default()
             };
             let r = match lancer_avec_options(&p, simulation, &dossier, &options) {
@@ -164,6 +174,12 @@ fn executer() -> Result<i32, String> {
                 r.copies, r.suppressions, r.dossiers_crees, r.versions_creees, r.erreurs.len(), r.conflits.len(),
                 if simulation { "  (simulation)" } else { "" }
             );
+            if r.reprises + r.reconnexions + r.dates_non_posees + r.cles_hote_memorisees > 0 {
+                println!(
+                    "Distant : {} reprise(s) ({} octet(s) repris), {} reconnexion(s), {} date(s) non posée(s), {} clé(s) d'hôte mémorisée(s)",
+                    r.reprises, r.octets_repris, r.reconnexions, r.dates_non_posees, r.cles_hote_memorisees
+                );
+            }
             if let Some(a) = &r.abandon {
                 eprintln!("{a}");
             }
