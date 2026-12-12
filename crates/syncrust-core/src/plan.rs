@@ -299,7 +299,7 @@ impl Contexte<'_> {
 }
 
 /// Secondes Unix actuelles.
-fn maintenant_secondes() -> i64 {
+pub(crate) fn maintenant_secondes() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
         Err(_) => 0,

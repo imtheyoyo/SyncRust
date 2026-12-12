@@ -459,6 +459,7 @@ fn options_lancement(
         confinement: Some(racine.to_path_buf()),
         racines_reseau: cfg.racines_reseau.clone(),
         autoriser_vss: cfg.autoriser_vss,
+        ..OptionsLancement::default()
     })
 }
 

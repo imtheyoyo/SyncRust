@@ -460,7 +460,7 @@ fn developper_programme(
 }
 
 /// Copie du profil avec les variables développées dans `gauche`, `droite`,
-/// `dossier_etat`, `compression.nom_archive`, les filtres (inclusions,
+/// `dossier_etat`, `compression.nom_archive`, `distant.*.cle_privee`, les filtres (inclusions,
 /// exclusions, exclusions de versions) et les programmes. Échoue si une limite de développement est atteinte : le
 /// moteur et le serveur MCP n'utilisent que cette version.
 pub fn developper_profil_verifie(profil: &Profil, ctx: &Contexte) -> Result<Profil> {
@@ -493,6 +493,15 @@ fn developper_profil_interne(
     p.versions.exclusions = developper_liste(&profil.versions.exclusions, ctx, v)?;
     p.compression.nom_archive =
         developper_verifie_interne(&profil.compression.nom_archive, ctx, v)?;
+    // v0.4 : clés privées SFTP des sections distantes.
+    for section in [&mut p.distant.gauche, &mut p.distant.droite]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(c) = &section.cle_privee {
+            section.cle_privee = Some(developper_chemin(c, ctx, v)?);
+        }
+    }
     p.programme_avant = profil
         .programme_avant
         .as_ref()
