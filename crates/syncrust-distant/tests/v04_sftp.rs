@@ -510,7 +510,16 @@ fn sans_setstat_la_table_des_dates_prend_le_relais() {
     let r = b.lancer(&p, false).unwrap();
     assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
     assert_eq!((r.copies, r.dates_non_posees), (2, 2), "{r:?}");
-    assert!(b.texte_journaux().contains("table des dates"));
+    assert!(b
+        .texte_journaux()
+        .contains("le serveur refuse la pose des dates"));
+    assert!(
+        r.avertissements
+            .iter()
+            .any(|a| a.contains("table des dates")),
+        "{:?}",
+        r.avertissements
+    );
     assert!(b.t.path().join("etat/essai.dates_distantes.json").exists());
     let r = b.lancer(&p, false).unwrap();
     assert_eq!(r.copies, 0, "deuxième passage vide : {r:?}");
@@ -588,7 +597,10 @@ fn renommer_n_ecrase_jamais_et_liens_ignores() {
     // Racine absente : liste vide.
     let mut vide = ouvrir(&b, "absente");
     assert!(vide.lister_dossier("").unwrap().is_empty());
-    assert!(!vide.capacites().dates_exactes, "rien de prouvé");
+    assert!(
+        vide.capacites().dates_exactes,
+        "dates exactes dès l'ouverture"
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(b.serveur("r/b"), b.serveur("r/lien")).unwrap();
@@ -768,4 +780,40 @@ fn envoi_repris_d_une_execution_a_l_autre() {
     );
     assert_eq!(fs::read(b.serveur("dst/gros.bin")).unwrap(), donnees);
     assert!(temporaires(&b.serveur("dst")).is_empty());
+}
+
+#[test]
+fn dates_exactes_des_l_ouverture_puis_bascule_si_setstat_refuse() {
+    let b = Banc::nouveau();
+    fs::create_dir_all(b.serveur("r")).unwrap();
+    fs::write(b.serveur("r/a.txt"), b"a").unwrap();
+    fixer_date(&b.serveur("r/a.txt"), T);
+    // Scan juste après l'ouverture : dates fiables.
+    let mut e = ouvrir(&b, "r");
+    assert!(e.capacites().dates_exactes);
+    let s = e.lister(&syncrust_core::Filtre::aucun()).unwrap();
+    let a = &s.entrees["a.txt"];
+    assert!(!a.date_approx, "{a:?}");
+    assert_eq!(a.mtime, T as i64);
+    // SETSTAT refusé : bascule pour le reste de la connexion.
+    b.serveurs
+        .configurer(Protocoles::Sftp, pannes(|x| x.sans_setstat = true));
+    let meta = syncrust_core::MetaSource {
+        taille: 3,
+        mtime: UNIX_EPOCH + Duration::from_secs(T + 9),
+    };
+    let ecr = e
+        .ecrire_fichier(
+            "b.txt",
+            &mut std::io::Cursor::new(b"bbb".to_vec()),
+            &meta,
+            &syncrust_core::OptionsEcriture::default(),
+        )
+        .unwrap();
+    assert!(!ecr.date_posee);
+    assert!(!e.capacites().dates_exactes);
+    let s = e.lister(&syncrust_core::Filtre::aucun()).unwrap();
+    assert!(s.entrees["a.txt"].date_approx);
+    let mut j = Journal::new();
+    e.finaliser(&mut j).unwrap();
 }

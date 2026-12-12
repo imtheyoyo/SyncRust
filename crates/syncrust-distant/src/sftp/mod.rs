@@ -16,10 +16,10 @@
 //!   `SETSTAT` et relue, puis version, `posix-rename@openssh.com` ou mise de
 //!   côté `<nom>.ancien.syncrust.tmp`, renommage final. Le fichier final n'est
 //!   jamais tronqué.
-//! - [`Capacites::dates_exactes`] reste faux tant que le serveur n'a pas
-//!   prouvé, dans cette connexion, qu'il conserve une date posée (relecture
-//!   après `SETSTAT`) ; un refus de `SETSTAT` ou une date non conservée le
-//!   rend faux pour le reste de l'exécution (table locale des dates).
+//! - [`Capacites::dates_exactes`] est vrai à l'ouverture (`SETSTAT`, `stat` à
+//!   la seconde), sauf `pose_date = aucune` ; un refus de `SETSTAT` ou une
+//!   relecture qui montre une autre date le rend faux pour le reste de la
+//!   connexion (avertissement, table locale des dates).
 //! - Noms traduits (`traduire_noms`, voir [`noms`]) ; liens signalés, jamais
 //!   suivis (`lstat`, attributs de `readdir`).
 
@@ -42,7 +42,7 @@ use syncrust_core::emplacement::{
     OptionsEcriture, Source,
 };
 use syncrust_core::scan::ResultatScan;
-use syncrust_core::{Erreur, Filtre, Journal, OptionsDistant, Result};
+use syncrust_core::{Erreur, Filtre, Journal, OptionsDistant, PoseDate, Result};
 use zeroize::Zeroizing;
 
 /// Taille d'une requête de lecture ou d'écriture.
@@ -158,6 +158,9 @@ pub fn ouvrir(
     ));
 
     let base = calculer_base(&cnx, cible);
+    // SFTP : SETSTAT et `stat` à la seconde ; dates exactes jusqu'à preuve du
+    // contraire (décision de l'Orchestrateur), sauf pose désactivée.
+    let pose_permise = options.pose_date != PoseDate::Aucune;
     let e = EmplacementSftp {
         posix_rename: cnx.posix_rename,
         cnx: Some(cnx),
@@ -166,8 +169,8 @@ pub fn ouvrir(
         base,
         traduire: options.traduire_noms,
         reprise: options.reprise,
-        dates_exactes: false,
-        dates_refusees: false,
+        dates_exactes: pose_permise,
+        dates_refusees: !pose_permise,
         natures: HashMap::new(),
         messages: Vec::new(),
         reconnexions: 0,
