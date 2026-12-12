@@ -577,8 +577,13 @@ fn resoudre_champ_ou_reseau(
 
 /// Comme [`resoudre`], mais accepte un chemin UNC sous un préfixe déclaré par
 /// `--racine-reseau` (paramètres `gauche` et `droite` de `syncrust_creer_profil`).
-fn resoudre_ou_reseau(racine: &Path, p: &str, cfg: &Config) -> Result<PathBuf, String> {
-    if let Some(url) = controler_url("chemin", p, cfg)? {
+fn resoudre_ou_reseau(
+    racine: &Path,
+    champ: &str,
+    p: &str,
+    cfg: &Config,
+) -> Result<PathBuf, String> {
+    if let Some(url) = controler_url(champ, p, cfg)? {
         return Ok(url);
     }
     if racine_unc(p).is_some() {
@@ -765,8 +770,8 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         }
         "syncrust_creer_profil" => {
             let c = resoudre(racine, texte(a, "profil")?)?;
-            let g = resoudre_ou_reseau(racine, texte(a, "gauche")?, cfg)?;
-            let d = resoudre_ou_reseau(racine, texte(a, "droite")?, cfg)?;
+            let g = resoudre_ou_reseau(racine, "gauche", texte(a, "gauche")?, cfg)?;
+            let d = resoudre_ou_reseau(racine, "droite", texte(a, "droite")?, cfg)?;
             let nom = c.file_stem().and_then(|x| x.to_str()).unwrap_or("profil");
             let mut p = Profil::nouveau(nom, g, d, mode_depuis(texte(a, "mode")?)?);
             if let Some(x) = a.get("exclusions").and_then(Value::as_array) {
