@@ -1006,6 +1006,11 @@ impl Profil {
         Ok(profil)
     }
 
+    /// Lit un profil depuis un texte TOML (sans fichier : `chemin_fichier` vide).
+    pub fn depuis_texte(texte: &str) -> Result<Profil> {
+        Ok(toml::from_str(texte)?)
+    }
+
     /// Enregistre le profil dans un fichier TOML.
     pub fn sauver(&self, chemin: &Path) -> Result<()> {
         let texte = toml::to_string_pretty(self)?;

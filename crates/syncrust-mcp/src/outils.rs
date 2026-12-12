@@ -9,7 +9,11 @@ use syncrust_core::{
     OptionsScan, Profil, TraitementLien, TypeFiltre,
 };
 
-use crate::{outils_ntfs, outils_secrets, outils_verrous, outils_zip};
+use crate::{
+    outils_distant, outils_ntfs, outils_secrets, outils_serveurs_test, outils_verrous, outils_zip,
+};
+use std::sync::{Arc, Mutex};
+use syncrust_core::{analyser_url, PrefixeDistant};
 
 /// Réglages du serveur (options de la ligne de commande).
 #[derive(Debug, Clone, Default)]
@@ -26,6 +30,52 @@ pub struct Config {
     /// pour `gauche`, `droite` et les sections `reseau`. Vide par défaut :
     /// tout chemin réseau est refusé.
     pub racines_reseau: Vec<String>,
+    /// `--serveurs-test` : outils des serveurs de test activés (lot E).
+    pub serveurs_test: bool,
+    /// `--hote-distant <préfixe d'URL>` (répétable) : emplacements distants
+    /// autorisés. Vide par défaut : toute URL distante est refusée.
+    pub hotes_distants: Vec<PrefixeDistant>,
+    /// URL exactes des serveurs de test démarrés (rempli par le lot E) :
+    /// seules URL locales autorisées, jamais un autre port de 127.0.0.1.
+    pub serveurs_actifs: Arc<Mutex<Vec<PrefixeDistant>>>,
+}
+
+impl Config {
+    /// Préfixes d'URL distantes autorisés : `--hote-distant` et serveurs de
+    /// test démarrés.
+    pub fn hotes_autorises(&self) -> Vec<PrefixeDistant> {
+        let mut v = self.hotes_distants.clone();
+        v.extend(
+            self.serveurs_actifs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
+        v
+    }
+}
+
+/// Message de refus d'une URL distante non autorisée (l'URL n'est pas citée :
+/// elle peut venir d'une variable).
+const REFUS_URL: &str = "est une URL distante non autorisée (option --hote-distant, ou \
+     serveurs de test démarrés avec --serveurs-test)";
+
+/// Contrôle d'un champ `gauche`/`droite` (variables développées) qui serait
+/// une URL : `Ok(None)` si ce n'est pas une URL, `Ok(Some(texte))` si l'URL est
+/// autorisée, `Err` sinon (protocole inconnu, identifiants, non autorisée).
+fn controler_url(champ: &str, valeur: &str, cfg: &Config) -> Result<Option<PathBuf>, String> {
+    match analyser_url(valeur) {
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!("« {champ} » du profil : {e}")),
+        Ok(Some(cible)) => {
+            if syncrust_core::distant::cible_autorisee(&cible, &cfg.hotes_autorises()) {
+                Ok(Some(PathBuf::from(valeur)))
+            } else {
+                Err(format!("« {champ} » du profil {REFUS_URL}"))
+            }
+        }
+    }
 }
 
 /// Message de refus d'un profil qui demande des instantanés VSS.
@@ -199,6 +249,8 @@ pub fn liste() -> Value {
             outils_verrous::liste(),
             outils_secrets::liste(),
             outils_zip::liste(),
+            outils_serveurs_test::liste(),
+            outils_distant::liste(),
         ] {
             liste.extend(ajout);
         }
@@ -366,6 +418,29 @@ fn confiner(racine: &Path, p: &mut Profil, cfg: &Config) -> Result<(), String> {
     p.compression.nom_archive = nom_archive;
     p.gauche = resoudre_champ_ou_reseau(racine, "gauche", &gauche, cfg)?;
     p.droite = resoudre_champ_ou_reseau(racine, "droite", &droite, cfg)?;
+    // Un côté local sous `serveurs_test/` recouvrirait la racine d'un serveur
+    // de test, ce que le contrôle « dossiers distincts » ne voit pas à travers
+    // le réseau.
+    if cfg.serveurs_test {
+        let interdit = racine.join("serveurs_test");
+        for (champ, chemin) in [("gauche", &p.gauche), ("droite", &p.droite)] {
+            if chemin.starts_with(&interdit) {
+                return Err(format!(
+                    "« {champ} » du profil est sous serveurs_test/ (racines des serveurs de test)"
+                ));
+            }
+        }
+    }
+    // Clés privées SFTP : développées sans fuite, figées et confinées à la racine.
+    for (champ, section) in [
+        ("distant.gauche.cle_privee", &mut p.distant.gauche),
+        ("distant.droite.cle_privee", &mut p.distant.droite),
+    ] {
+        if let Some(c) = section.as_mut().and_then(|x| x.cle_privee.as_mut()) {
+            let developpe = developper_sans_fuite(&s(c), &ctx, &ctx_sans)?;
+            *c = resoudre_champ(racine, champ, Path::new(&developpe))?;
+        }
+    }
     // Sections `reseau` : seulement sur un côté dont le chemin est un partage autorisé.
     for (champ, section, chemin) in [
         ("gauche", &p.reseau.gauche, &p.gauche),
@@ -420,6 +495,9 @@ fn resoudre_champ_ou_reseau(
     valeur_developpee: &str,
     cfg: &Config,
 ) -> Result<PathBuf, String> {
+    if let Some(url) = controler_url(champ, valeur_developpee, cfg)? {
+        return Ok(url);
+    }
     if racine_unc(valeur_developpee).is_some() {
         if unc_autorise(valeur_developpee, cfg) {
             return Ok(PathBuf::from(valeur_developpee));
@@ -435,6 +513,9 @@ fn resoudre_champ_ou_reseau(
 /// Comme [`resoudre`], mais accepte un chemin UNC sous un préfixe déclaré par
 /// `--racine-reseau` (paramètres `gauche` et `droite` de `syncrust_creer_profil`).
 fn resoudre_ou_reseau(racine: &Path, p: &str, cfg: &Config) -> Result<PathBuf, String> {
+    if let Some(url) = controler_url("chemin", p, cfg)? {
+        return Ok(url);
+    }
     if racine_unc(p).is_some() {
         return if unc_autorise(p, cfg) {
             Ok(PathBuf::from(p))
@@ -459,7 +540,9 @@ fn options_lancement(
         confinement: Some(racine.to_path_buf()),
         racines_reseau: cfg.racines_reseau.clone(),
         autoriser_vss: cfg.autoriser_vss,
-        ..OptionsLancement::default()
+        distant: Some(Arc::new(syncrust_distant::Fabrique)),
+        dossier_donnees: Some(racine.join("data")),
+        hotes_autorises: Some(cfg.hotes_autorises()),
     })
 }
 
@@ -564,6 +647,12 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":"."})),
         "syncrust_ecrire_fichier" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
+            // Un profil écrit directement ne peut pas citer une URL distante
+            // non autorisée (même contrôle que syncrust_creer_profil).
+            if let Ok(p) = Profil::depuis_texte(texte(a, "contenu")?) {
+                controler_url("gauche", &s(&p.gauche), cfg)?;
+                controler_url("droite", &s(&p.droite), cfg)?;
+            }
             if let Some(d) = c.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
@@ -785,6 +874,8 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             .or_else(|| outils_verrous::appeler(autre, a, racine, cfg))
             .or_else(|| outils_secrets::appeler(autre, a, racine, cfg))
             .or_else(|| outils_zip::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_serveurs_test::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_distant::appeler(autre, a, racine, cfg))
             .unwrap_or_else(|| Err(format!("outil inconnu : {autre}"))),
     }
 }

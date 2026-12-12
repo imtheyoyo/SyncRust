@@ -152,6 +152,7 @@ Confinement :
 - Les profils qui définissent `programme_avant` ou `programme_apres` sont refusés par tous les outils (y compris `syncrust_creer_profil` et un profil écrit avec `syncrust_ecrire_fichier`), car ils exécuteraient des commandes sur la machine. L'option `--autoriser-programmes` lève ce refus : à n'activer qu'en connaissance de cause.
 - Le coffre de secrets du serveur est toujours dans `<racine>\data\secrets` ; ses outils n'affichent jamais une valeur. Les chemins renvoyés par TOUS les outils (réponses et messages d'erreur, rapport et journal de `syncrust_executer` compris) sont relatifs à la racine, avec `/` (`.` pour la racine elle-même) : le chemin absolu de la racine, qui révélerait le nom de l'utilisateur, n'est jamais renvoyé. `syncrust_version` renvoie `"racine": "."`. Les journaux écrits sur disque ne sont pas modifiés. Un partage `--racine-reseau` reste tel quel.
 - `syncrust_developper` ne développe ni les variables d'environnement du serveur ni `THISPATH` / `THISDRIVE`.
+- v0.4 (en cours) : toute URL distante (`ftp://`, `ftpes://`, `ftps://`, `sftp://`) est refusée par défaut, dans `syncrust_creer_profil`, dans un profil écrit avec `syncrust_ecrire_fichier` et à l'exécution. `--hote-distant <préfixe d'URL>` (répétable) autorise un préfixe (protocole, hôte et port égaux) ; `--serveurs-test` autorisera les URL exactes des serveurs de test démarrés. Une URL avec identifiants (`user@`) est toujours refusée ; `distant.*.cle_privee` doit rester dans la racine.
 
 ## Architecture
 
