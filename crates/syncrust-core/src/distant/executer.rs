@@ -272,13 +272,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                         continue;
                     }
                 };
-                // Emplacement hors d'usage : exécution interrompue.
-                self.erreur(j, message.clone());
+                // Emplacement hors d'usage : exécution interrompue. Une seule
+                // ligne au journal (le message d'abandon reprend l'erreur).
                 let abandon = if message.contains("exécution interrompue") {
-                    message
+                    message.clone()
                 } else {
                     format!("{message} : exécution interrompue")
                 };
+                self.r.erreurs.push(message);
                 j.erreur(&abandon);
                 j.info(&format!("{restantes} action(s) non exécutée(s)"));
                 self.r.abandon = Some(abandon);

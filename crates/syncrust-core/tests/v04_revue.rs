@@ -240,3 +240,25 @@ fn nombre_de_listes_independant_du_nombre_de_fichiers() {
         assert_eq!(petit, grand, "dates_exactes = {dates_exactes}");
     }
 }
+
+// ------------------------------------------------------------------ 18. journal
+
+#[test]
+fn connexion_perdue_une_seule_ligne_d_erreur_au_journal() {
+    let b = banc();
+    b.ecrire("a.txt", b"a", T0);
+    b.ecrire("b.txt", b"b", T0);
+    b.pannes(PannesMemoire {
+        perdre_connexion_apres: Some(0),
+        ..Default::default()
+    });
+    let r = b.lancer(&b.profil(Mode::Miroir), false);
+    assert!(r.abandon.is_some(), "{r:?}");
+    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let lignes: Vec<&str> = journal
+        .lines()
+        .filter(|l| l.contains("ERREUR") && l.contains("connexion perdue"))
+        .collect();
+    assert_eq!(lignes.len(), 1, "{journal}");
+    assert_eq!(r.erreurs.len(), 1, "{r:?}");
+}
