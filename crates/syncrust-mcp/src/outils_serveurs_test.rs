@@ -16,7 +16,8 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use syncrust_core::{Coffre, PrefixeDistant, Protection, Secret};
 use syncrust_serveurs_test::{
-    InfosServeurs, OptionsServeurs, Pannes, Protocoles, Regeneration, Serveurs, PORTS_RECETTE,
+    InfosServeurs, OptionsServeurs, Pannes, PortsPreferes, Protocoles, Regeneration, Serveurs,
+    PORTS_RECETTE,
 };
 
 /// Serveurs démarrés par ce processus et préfixe des secrets déposés.
@@ -79,6 +80,7 @@ pub fn liste() -> Vec<Value> {
              les comptes, avec les NOMS de secrets du coffre (<racine>/data/secrets) où leurs identifiants sont \
              déposés : aucun mot de passe n'est renvoyé.",
             json!({"deposer_secrets":{"type":"boolean","description":"Dépose les comptes dans le coffre MCP (défaut : vrai)."},
+                   "ports_libres":{"type":"boolean","description":"Ports libres choisis par le système au lieu des ports de la recette 52121, 52990 et 52222 (tests en parallèle). Sans effet si les serveurs tournent déjà."},
                    "prefixe_secrets":{"type":"string","description":"Préfixe des noms de secrets (défaut : test) : <préfixe>-ftp, <préfixe>-sftp, <préfixe>-sftp-phrase, <préfixe>-sftp-nue."}}),
             json!([]),
         ),
@@ -267,6 +269,10 @@ fn demarrer(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
         None | Some(Value::Null) => "test",
         Some(v) => v.as_str().ok_or("« prefixe_secrets » doit être un texte")?,
     };
+    let ports_libres = match a.get("ports_libres") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("« ports_libres » doit être un booléen")?,
+    };
     if !prefixe_valide(prefixe) {
         return Err(
             "« prefixe_secrets » : 1 à 40 caractères parmi lettres, chiffres, « - », « _ » et « . »"
@@ -279,7 +285,11 @@ fn demarrer(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     if g.is_none() {
         let s = Serveurs::demarrer(OptionsServeurs {
             racine: racine.to_path_buf(),
-            ports: PORTS_RECETTE,
+            ports: if ports_libres {
+                PortsPreferes::default()
+            } else {
+                PORTS_RECETTE
+            },
         })
         .map_err(|e| format!("démarrage des serveurs de test impossible : {}", e.kind()))?;
         *g = Some(Demarres {

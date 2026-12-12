@@ -153,7 +153,10 @@ fn demarrer_comptes_au_coffre_sans_mot_de_passe_et_connexion_reelle() {
         false
     );
     let d = s
-        .outil("syncrust_serveurs_test_demarrer", json!({}))
+        .outil(
+            "syncrust_serveurs_test_demarrer",
+            json!({"ports_libres": true}),
+        )
         .unwrap();
     assert_eq!(d["actifs"], true);
     for p in ["ftp", "ftps_implicite", "sftp"] {
@@ -275,7 +278,10 @@ fn empreintes_stables_entre_deux_processus_et_regeneration() {
     let (cle, cert) = {
         let mut s = Serveur::lancer(&r, &["--serveurs-test"]);
         let d = s
-            .outil("syncrust_serveurs_test_demarrer", json!({}))
+            .outil(
+                "syncrust_serveurs_test_demarrer",
+                json!({"ports_libres": true}),
+            )
             .unwrap();
         (
             d["empreinte_cle_hote"].as_str().unwrap().to_string(),
@@ -284,7 +290,10 @@ fn empreintes_stables_entre_deux_processus_et_regeneration() {
     };
     let mut s = Serveur::lancer(&r, &["--serveurs-test"]);
     let d = s
-        .outil("syncrust_serveurs_test_demarrer", json!({}))
+        .outil(
+            "syncrust_serveurs_test_demarrer",
+            json!({"ports_libres": true}),
+        )
         .unwrap();
     assert_eq!(d["empreinte_cle_hote"], cle.as_str());
     assert_eq!(d["empreinte_certificat"], cert.as_str());
@@ -325,7 +334,10 @@ fn urls_des_serveurs_autorisees_seulement_pendant_leur_vie() {
         .unwrap_err()
         .contains("non autorisée"));
     let d = s
-        .outil("syncrust_serveurs_test_demarrer", json!({}))
+        .outil(
+            "syncrust_serveurs_test_demarrer",
+            json!({"ports_libres": true}),
+        )
         .unwrap();
     let p = d["ports"].clone();
     let (ftp, imp, sftp) = (
@@ -370,7 +382,11 @@ fn urls_des_serveurs_autorisees_seulement_pendant_leur_vie() {
         .profil("g", &format!("ftp://127.0.0.1:{ftp}/r04"))
         .is_err());
     // Port réellement fermé.
-    assert!(TcpStream::connect(("127.0.0.1", ftp as u16)).is_err());
+    let c = TcpStream::connect(("127.0.0.1", ftp as u16));
+    assert!(
+        c.is_err(),
+        "le port FTP {ftp} accepte encore une connexion après l'arrêt (écoute non fermée, ou port repris par un autre test)"
+    );
     assert_eq!(
         s.outil("syncrust_serveurs_test_arreter", json!({}))
             .unwrap()["etait_actif"],
@@ -390,8 +406,11 @@ fn configurer_pannes_etat_et_remise_a_zero() {
         .outil("syncrust_serveurs_test_configurer", json!({}))
         .unwrap_err()
         .contains("non démarrés"));
-    s.outil("syncrust_serveurs_test_demarrer", json!({}))
-        .unwrap();
+    s.outil(
+        "syncrust_serveurs_test_demarrer",
+        json!({"ports_libres": true}),
+    )
+    .unwrap();
     let c = s
         .outil(
             "syncrust_serveurs_test_configurer",
@@ -457,8 +476,11 @@ fn configurer_pannes_etat_et_remise_a_zero() {
 fn le_profil_ne_peut_pas_recouvrir_la_racine_d_un_serveur() {
     let (_t, r) = racine();
     let mut s = Serveur::lancer(&r, &["--serveurs-test"]);
-    s.outil("syncrust_serveurs_test_demarrer", json!({}))
-        .unwrap();
+    s.outil(
+        "syncrust_serveurs_test_demarrer",
+        json!({"ports_libres": true}),
+    )
+    .unwrap();
     std::fs::create_dir_all(r.join("g")).unwrap();
     let e = s.profil("g", "serveurs_test/ftp/x").unwrap_err();
     assert!(e.contains("serveurs_test"), "{e}");

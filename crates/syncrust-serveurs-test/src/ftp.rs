@@ -827,7 +827,7 @@ impl Session {
         self.p.coupure_declenchee(false);
         d.couper();
         self.ctrl.couper();
-        io::Error::new(ErrorKind::ConnectionAborted, "coupure injectée")
+        io::Error::other(CoupureInjectee)
     }
 
     /// Suite d'un transfert : `226` ou `426` ; une coupure injectée termine la session.
@@ -838,7 +838,7 @@ impl Session {
                 drop(d);
                 self.repondre(226, "Transfert terminé")
             }
-            Err(e) if e.kind() == ErrorKind::ConnectionAborted => Err(e),
+            Err(e) if est_coupure(&e) => Err(e),
             Err(_) => {
                 d.couper();
                 self.repondre(426, "Transfert interrompu")
@@ -1103,4 +1103,23 @@ fn egal_constant(a: &[u8], b: &[u8]) -> bool {
         diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
     }
     diff == 0
+}
+
+/// Marqueur de la coupure injectée. Un type dédié, et non un `ErrorKind` :
+/// sous Windows, une connexion de données remise à zéro par le client est
+/// aussi vue comme `ConnectionAborted` (WSAECONNABORTED) et ne doit PAS faire
+/// taire le serveur (réponse `426` attendue).
+#[derive(Debug)]
+struct CoupureInjectee;
+
+impl std::fmt::Display for CoupureInjectee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("coupure injectée")
+    }
+}
+
+impl std::error::Error for CoupureInjectee {}
+
+fn est_coupure(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|x| x.is::<CoupureInjectee>())
 }

@@ -299,6 +299,15 @@ impl Ftp {
         if let Flux::Tls(t) = &mut d {
             t.conn.send_close_notify();
             let _ = t.flush();
+            // Fin d'émission puis lecture jusqu'à la fin : ni ticket TLS ni
+            // `close_notify` du serveur ne restent non lus, sinon la fermeture
+            // se fait par RST (sous Windows, les données en attente côté
+            // serveur sont alors perdues).
+            let _ = t.sock.shutdown(std::net::Shutdown::Write);
+            let mut b = [0u8; 1024];
+            while matches!(t.read(&mut b), Ok(n) if n > 0) {}
+        } else if let Flux::Clair(t) = &mut d {
+            let _ = t.shutdown(std::net::Shutdown::Write);
         }
         drop(d);
         self.reponse()
