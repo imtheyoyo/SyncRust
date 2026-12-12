@@ -21,9 +21,8 @@ impl FabriqueDistant for Fabrique {
         ctx: &ContexteDistant,
         journal: &mut Journal,
     ) -> Result<Ouverture> {
-        let _ = (options, ctx, journal);
         let lot = match cible.protocole {
-            Protocole::Sftp => "client SFTP non implémenté (lot D)",
+            Protocole::Sftp => return crate::sftp::ouvrir(cible, options, ctx, journal),
             Protocole::Ftp | Protocole::FtpsExplicite | Protocole::FtpsImplicite => {
                 "client FTP/FTPS non implémenté (lot C)"
             }
@@ -45,7 +44,7 @@ mod tests {
             dossier_donnees: None,
             confinement: None,
         };
-        for (url, lot) in [("sftp://h/x", "lot D"), ("ftpes://h/x", "lot C")] {
+        for (url, lot) in [("sftp://h/x", "identifiant vide"), ("ftpes://h/x", "lot C")] {
             let cible = syncrust_core::analyser_url(url).unwrap().unwrap();
             let e = Fabrique
                 .ouvrir(

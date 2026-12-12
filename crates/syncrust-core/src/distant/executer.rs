@@ -309,6 +309,16 @@ impl<'p, 'e> Execution<'p, 'e> {
                 self.r.erreurs.push(msg);
             }
         }
+        if self.r.dates_non_posees > 0 {
+            self.avertir(
+                j,
+                format!(
+                    "{} date(s) non posée(s) par le serveur distant : comparaison par la table \
+                     des dates",
+                    self.r.dates_non_posees
+                ),
+            );
+        }
         let r = &self.r;
         j.info(&format!(
             "Résumé : {} copie(s), {} suppression(s), {} dossier(s) créé(s), {} octet(s), {} version(s), {} conflit(s), {} erreur(s)",
