@@ -168,6 +168,9 @@ struct Execution<'p, 'e> {
     /// Suppressions prévues par le plan, par côté (prédiction de simulation).
     prevues: [BTreeSet<&'p str>; 2],
     suivi: &'p mut SuiviDistant,
+    /// La racine du côté existe (créée, pour un côté distant, avant sa
+    /// première écriture).
+    racine_prete: [bool; 2],
     r: Rapport,
 }
 
@@ -204,6 +207,7 @@ pub fn executer_entre_emplacements(
         listes: [HashMap::new(), HashMap::new()],
         prevues: [prevues(CoteProfil::Gauche), prevues(CoteProfil::Droite)],
         suivi,
+        racine_prete: [false; 2],
         r: Rapport {
             simulation,
             ..Rapport::default()
@@ -368,6 +372,26 @@ impl<'p, 'e> Execution<'p, 'e> {
             CoteProfil::Droite => self.p.versions.droite,
         };
         versions::doit_versionner(&self.p.versions, actif, remplacement, chemin)
+    }
+
+    /// Crée la racine d'un côté distant avant sa première écriture
+    /// (`mkdir -p` ; exécution réelle seulement).
+    fn preparer_racine(&mut self, c: CoteProfil) -> Res<()> {
+        if self.simulation || !self.distant[rang(c)] || self.racine_prete[rang(c)] {
+            return Ok(());
+        }
+        let description = self.e(c).description();
+        self.e(c).creer_dossier("").map_err(|e| {
+            let message = format!("création de {description} impossible : {}", e.message);
+            if e.fatale {
+                Echec::Fatale(message)
+            } else {
+                Echec::Simple(message)
+            }
+        })?;
+        self.racine_prete[rang(c)] = true;
+        self.oublier(c, "");
+        Ok(())
     }
 
     /// Contenu d'un dossier (lu une fois, puis gardé jusqu'à une modification).
@@ -580,6 +604,13 @@ impl<'p, 'e> Execution<'p, 'e> {
             self.r.dossiers_crees += 1;
             return Ok(());
         }
+        match self.preparer_racine(c) {
+            Err(Echec::Simple(m)) => {
+                self.erreur(j, format!("Création du dossier {chemin} impossible : {m}"));
+                return Ok(());
+            }
+            autre => autre?,
+        }
         let res = self.e(c).creer_dossier(chemin);
         self.oublier(c, parent(chemin));
         match res {
@@ -649,6 +680,13 @@ impl<'p, 'e> Execution<'p, 'e> {
                 self.r.versions_creees += 1;
             }
             return Ok(());
+        }
+        match self.preparer_racine(dst) {
+            Err(Echec::Simple(m)) => {
+                self.erreur(j, format!("Copie de {chemin} impossible : {m}"));
+                return Ok(());
+            }
+            autre => autre?,
         }
         // Dossier parent absent (ne devrait pas arriver : le plan crée les
         // dossiers d'abord) : créé sans être compté, comme en v0.3.

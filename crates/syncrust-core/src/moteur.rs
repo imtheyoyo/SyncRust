@@ -753,10 +753,10 @@ fn preparer_et_executer_distant(
                     fs::create_dir_all(d).map_err(|e| Erreur::io(d, e))?;
                 }
             }
-            (Racine::Distante(c), Some(e)) => e.creer_dossier("").map_err(|x| {
-                Erreur::Distant(format!("création de {} impossible : {x}", c.description()))
-            })?,
-            (Racine::Distante(_), None) => {}
+            // Racine distante : créée par l'exécuteur juste avant sa première
+            // écriture (un garde-fou qui abandonne ne fait ainsi aucun appel
+            // d'écriture distant).
+            (Racine::Distante(_), _) => {}
         }
     }
 
