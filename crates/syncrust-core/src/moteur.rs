@@ -2,7 +2,7 @@
 
 use crate::compression;
 use crate::distant::executer::{executer_entre_emplacements, SuiviDistant};
-use crate::distant::local::EmplacementLocal;
+use crate::distant::local::{ConfigScanLocal, EmplacementLocal};
 use crate::distant::{
     cible_autorisee, ComparateurEmplacements, ContexteDistant, CoteProfil, Racine,
 };
@@ -622,8 +622,8 @@ fn calculer_plan_distant(
         &mut journal,
         &mut bilan,
     )?;
-    let mut gauche = emplacement_du_cote(dg, &rg, &rg);
-    let mut droite = emplacement_du_cote(dd, &rd, &rd);
+    let mut gauche = emplacement_du_cote(profil, CoteProfil::Gauche, dg, &rg, &rg, o, None);
+    let mut droite = emplacement_du_cote(profil, CoteProfil::Droite, dd, &rd, &rd, o, None);
     let suivi = SuiviDistant {
         dates: crate::distant::dates::TableDates::charger(profil)?,
         ..SuiviDistant::default()
@@ -664,22 +664,33 @@ fn calculer_plan_distant(
 }
 
 /// Emplacement d'un côté : l'emplacement distant ouvert, ou le dossier local
-/// vu comme un emplacement (lot B).
-fn emplacement_du_cote(
+/// vu comme un emplacement (lot B), avec les réglages de scan de ce côté.
+fn emplacement_du_cote<'a>(
+    profil: &Profil,
+    cote: CoteProfil,
     distant: Option<Box<dyn Emplacement>>,
     racine: &Racine,
     lecture: &Racine,
-) -> Box<dyn Emplacement> {
-    match (distant, racine, lecture) {
-        (Some(e), _, _) => e,
-        (None, Racine::Locale(r), Racine::Locale(l)) => {
-            Box::new(EmplacementLocal::nouveau(r.clone(), l.clone()))
-        }
+    o: &OptionsLancement,
+    lecteur: Option<(&'a crate::profil::Verrous, &'a Instantanes)>,
+) -> Box<dyn Emplacement + 'a> {
+    let (r, l) = match (distant, racine, lecture) {
+        (Some(e), _, _) => return e,
+        (None, Racine::Locale(r), Racine::Locale(l)) => (r.clone(), l.clone()),
         // Impossible : un côté distant a toujours son emplacement ouvert.
-        (None, r, _) => Box::new(EmplacementLocal::nouveau(
+        (None, r, _) => (
             PathBuf::from(r.description()),
             PathBuf::from(r.description()),
-        )),
+        ),
+    };
+    let local = EmplacementLocal::nouveau(r, l).avec_scan(ConfigScanLocal::depuis_profil(
+        profil,
+        cote,
+        o.confinement.as_deref(),
+    ));
+    match lecteur {
+        Some((verrous, instantanes)) => Box::new(local.avec_lecteur(verrous, instantanes)),
+        None => Box::new(local),
     }
 }
 
@@ -742,10 +753,10 @@ fn preparer_et_executer_distant(
                     fs::create_dir_all(d).map_err(|e| Erreur::io(d, e))?;
                 }
             }
-            (Racine::Distante(c), Some(e)) => e.creer_dossier("").map_err(|x| {
-                Erreur::Distant(format!("création de {} impossible : {x}", c.description()))
-            })?,
-            (Racine::Distante(_), None) => {}
+            // Racine distante : créée par l'exécuteur juste avant sa première
+            // écriture (un garde-fou qui abandonne ne fait ainsi aucun appel
+            // d'écriture distant).
+            (Racine::Distante(_), _) => {}
         }
     }
 
@@ -774,13 +785,29 @@ fn preparer_et_executer_distant(
     let gauche: &mut dyn Emplacement = match session.distant_gauche.as_mut() {
         Some(e) => e.as_mut(),
         None => gauche_local
-            .insert(emplacement_du_cote(None, &rg, &lg))
+            .insert(emplacement_du_cote(
+                profil,
+                CoteProfil::Gauche,
+                None,
+                &rg,
+                &lg,
+                o,
+                Some((&profil.verrous, &session.instantanes)),
+            ))
             .as_mut(),
     };
     let droite: &mut dyn Emplacement = match session.distant_droite.as_mut() {
         Some(e) => e.as_mut(),
         None => droite_local
-            .insert(emplacement_du_cote(None, &rd, &ld))
+            .insert(emplacement_du_cote(
+                profil,
+                CoteProfil::Droite,
+                None,
+                &rd,
+                &ld,
+                o,
+                Some((&profil.verrous, &session.instantanes)),
+            ))
             .as_mut(),
     };
 
