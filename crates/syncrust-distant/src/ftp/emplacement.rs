@@ -248,6 +248,16 @@ impl EmplacementFtp {
     /// Chemin absolu sur le serveur d'un chemin relatif du moteur (retraduit).
     fn distant(&self, rel: &str) -> Res<String> {
         let rel = normaliser(rel);
+        // CR, LF ou NUL dans un nom permettrait d'injecter une commande FTP ;
+        // `.` et `..` sortiraient de la racine (comme SFTP `chemin()`).
+        if rel
+            .split('/')
+            .any(|c| c == "." || c == ".." || c.chars().any(char::is_control))
+        {
+            return Err(ErreurEmplacement::simple(format!(
+                "chemin invalide : {rel:?}"
+            )));
+        }
         let serveur = if self.p.options.traduire_noms {
             noms::chemin_vers_serveur(&rel).map_err(ErreurEmplacement::simple)?
         } else {

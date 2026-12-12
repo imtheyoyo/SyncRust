@@ -595,3 +595,27 @@ fn nom_local_non_transposable_et_son_equivalent_serveur_ecartes() {
         assert_eq!(fs::read(b.local("100%.txt")).unwrap(), b"local");
     }
 }
+
+// ------------------------------------------------------------------ 11. FTP : CR, LF, NUL
+
+#[test]
+fn ftp_chemin_avec_cr_lf_ou_nul_refuse() {
+    let b = Banc::nouveau();
+    ecrire(&b.serveur(P::Ftp, "dst/b.txt"), b"b", T);
+    // Sans traduction des noms (qui refuserait déjà certains de ces noms).
+    let mut o = b.options(P::Ftp);
+    o.traduire_noms = false;
+    let mut e = ouvrir(&b, P::Ftp, "dst", &o);
+    for chemin in [
+        "a\r\nDELE /dst/b.txt",
+        "a\nDELE /dst/b.txt",
+        "a\0b",
+        "x/../b.txt",
+    ] {
+        assert!(e.taille(chemin).is_err(), "{chemin:?}");
+        assert!(e.supprimer(chemin, false).is_err(), "{chemin:?}");
+        assert!(e.creer_dossier(chemin).is_err(), "{chemin:?}");
+    }
+    assert!(b.serveur(P::Ftp, "dst/b.txt").exists());
+    assert_eq!(e.taille("b.txt").unwrap(), Some(1));
+}
