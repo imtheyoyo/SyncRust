@@ -1329,7 +1329,11 @@ fn verifier_options_distant(cote: &str, protocole: Protocole, o: &OptionsDistant
                 o.mdtm_par_fichier != defaut.mdtm_par_fichier,
             ),
             ("encodage", o.encodage != defaut.encodage),
-            ("pose_date", o.pose_date != defaut.pose_date),
+            // En SFTP, seuls `auto` (SETSTAT) et `aucune` ont un sens.
+            (
+                "pose_date",
+                !matches!(o.pose_date, PoseDate::Auto | PoseDate::Aucune),
+            ),
             ("decalage_dates_s", o.decalage_dates_s != 0),
         ];
         if let Some((cle, _)) = interdites.iter().find(|(_, presente)| *presente) {
@@ -1864,6 +1868,28 @@ vss = "toujours"
             p.options_distant(CoteProfil::Droite),
             OptionsDistant::default()
         );
+    }
+
+    #[test]
+    fn pose_date_sftp_limitee_a_auto_et_aucune() {
+        let base = |pose: &str| {
+            format!(
+                "nom = \"s\"\ngauche = 'D:\\g'\ndroite = \"sftp://nas.local/d\"\nmode = \"sauvegarde\"\n\n[distant.droite]\nidentifiant = \"n\"\npose_date = \"{pose}\"\n"
+            )
+        };
+        for ok in ["auto", "aucune"] {
+            let p: Profil = toml::from_str(&base(ok)).unwrap();
+            assert!(
+                p.verifier_coherence().is_ok(),
+                "{ok}: {:?}",
+                p.verifier_coherence()
+            );
+        }
+        for ko in ["mfmt", "site_utime", "mdtm"] {
+            let p: Profil = toml::from_str(&base(ko)).unwrap();
+            let e = p.verifier_coherence().unwrap_err().to_string();
+            assert!(e.contains("pose_date"), "{ko}: {e}");
+        }
     }
 
     #[test]
