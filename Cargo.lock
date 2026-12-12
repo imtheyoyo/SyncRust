@@ -2461,6 +2461,7 @@ dependencies = [
  "russh-sftp",
  "rustls",
  "sha2",
+ "suppaftp",
  "tempfile",
  "tokio",
  "zeroize",
