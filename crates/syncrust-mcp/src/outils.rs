@@ -190,6 +190,47 @@ pub fn resoudre_sans_suivre(racine: &Path, p: &str) -> Result<PathBuf, String> {
     Ok(final_)
 }
 
+/// Taille maximale d'un fichier écrit par `syncrust_ecrire_fichier` avec `repeter`.
+const TAILLE_REPETEE_MAX: u64 = 64 * 1024 * 1024;
+
+/// Valeur de `repeter` (1 par défaut) ; refuse un total de plus de 64 Mio.
+fn repetitions(a: &Value, contenu: &str) -> Result<u64, String> {
+    let n = match a.get("repeter") {
+        None | Some(Value::Null) => return Ok(1),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n >= 1)
+            .ok_or("« repeter » doit être un entier supérieur ou égal à 1")?,
+    };
+    match (contenu.len() as u64).checked_mul(n) {
+        Some(t) if t <= TAILLE_REPETEE_MAX => Ok(n),
+        _ => Err("« repeter » : taille totale limitée à 64 Mio".into()),
+    }
+}
+
+/// Écrit `contenu` répété `n` fois, par blocs d'environ 1 Mio (jamais la
+/// chaîne entière en mémoire).
+fn ecrire_repete(chemin: &Path, contenu: &str, n: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    if n == 1 || contenu.is_empty() {
+        return std::fs::write(chemin, contenu);
+    }
+    let par_bloc = (1024 * 1024 / contenu.len().max(1)).max(1) as u64;
+    let bloc = contenu.repeat(par_bloc.min(n) as usize);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(chemin)?);
+    let mut reste = n;
+    while reste > 0 {
+        let k = reste.min(par_bloc);
+        if k == par_bloc.min(n) {
+            f.write_all(bloc.as_bytes())?;
+        } else {
+            f.write_all(contenu.repeat(k as usize).as_bytes())?;
+        }
+        reste -= k;
+    }
+    f.flush()
+}
+
 fn mode_depuis(s: &str) -> Result<Mode, String> {
     match s {
         "sauvegarde" => Ok(Mode::Sauvegarde),
@@ -208,20 +249,22 @@ pub fn liste() -> Value {
     let mut outils = json!([
         o("syncrust_version", "Version du moteur ; `racine` vaut toujours « . » (tous les chemins des réponses sont relatifs à la racine de test).", json!({}), json!([])),
         o("syncrust_ecrire_fichier",
-          "Crée ou remplace un fichier de test (avec dossiers parents), date de modification optionnelle (secondes Unix).",
-          json!({"chemin":{"type":"string"},"contenu":{"type":"string"},"mtime":{"type":"integer"}}),
+          "Crée ou remplace un fichier de test (avec dossiers parents), date de modification optionnelle (secondes Unix). \
+           `repeter` : le contenu est écrit N fois de suite (gros fichiers sans envoyer la chaîne entière ; taille totale bornée à 64 Mio).",
+          json!({"chemin":{"type":"string"},"contenu":{"type":"string"},"mtime":{"type":"integer"},
+                 "repeter":{"type":"integer","minimum":1,"description":"Nombre de répétitions du contenu (défaut 1) ; contenu × repeter ≤ 64 Mio."}}),
           json!(["chemin","contenu"])),
         o("syncrust_supprimer", "Supprime un fichier ou dossier (récursif) dans la racine de test. Un lien (symbolique ou jonction) est supprimé seul : sa cible n'est jamais touchée.",
           json!({"chemin":{"type":"string"}}), json!(["chemin"])),
-        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis.",
-          json!({"dossier":{"type":"string"}}), json!(["dossier"])),
+        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis. `avec_temporaires` : ajoute les fichiers de travail du moteur (*.syncrust.tmp, *.ancien.syncrust.tmp), marqués temporaire = true.",
+          json!({"dossier":{"type":"string"},"avec_temporaires":{"type":"boolean"}}), json!(["dossier"])),
         o("syncrust_creer_profil", "Crée un profil TOML.",
           json!({"profil":{"type":"string"},"gauche":{"type":"string"},"droite":{"type":"string"},
                  "mode":{"type":"string","enum":["sauvegarde","miroir","synchro"]},
                  "exclusions":{"type":"array","items":{"type":"string"}},
                  "garde_suppression_pct":{"type":"integer"},
                  "tolerance_s":{"type":"integer"},"tolerance_heure":{"type":"boolean"},
-                 "options":{"type":"object","description":"Autres champs du profil TOML (ex. {\"decisions\":{\"deux_cotes\":\"plus_grand\"},\"versions\":{\"droite\":true}}), fusionnés récursivement."}}),
+                 "options":{"type":"object","description":"Autres champs du profil TOML (ex. {\"decisions\":{\"deux_cotes\":\"plus_grand\"},\"versions\":{\"droite\":true}}), fusionnés récursivement. Emplacements distants : `gauche`/`droite` peuvent être une URL ftp://, ftpes://, ftps:// ou sftp://hote[:port]/chemin (sans identifiant, hôte autorisé par --hote-distant ou serveur de test démarré) ; leurs réglages vont dans `distant.gauche` / `distant.droite` (ex. {\"distant\":{\"droite\":{\"identifiant\":\"test-sftp\",\"cle_hote\":\"SHA256:…\",\"cle_privee\":\"serveurs_test/cles/client_ed25519\",\"phrase_cle\":\"test-sftp-phrase\",\"empreinte_certificat\":\"<sha256 hex>\",\"mode_ftp\":\"actif\",\"essais\":0,\"pause_s\":1}}}) ; `identifiant` et `phrase_cle` sont des NOMS d'entrées du coffre, jamais des secrets."}}),
           json!(["profil","gauche","droite","mode"])),
         o("syncrust_plan", "Calcule le plan d'actions sans rien modifier.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
@@ -258,7 +301,7 @@ pub fn liste() -> Value {
     outils
 }
 
-fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
+fn entrees(dossier: &Path, avec_temporaires: bool) -> Result<Vec<Value>, String> {
     // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé. Les
     // liens sont listés comme éléments non parcourus (jamais suivis).
     let regles = Attributs {
@@ -283,9 +326,11 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
             cote_destination: false,
         },
     )
-    .map_err(|e| e.to_string())?
-    .entrees;
-    Ok(m.values()
+    .map_err(|e| e.to_string())?;
+    let reserves = m.reserves;
+    let m = m.entrees;
+    let mut sortie: Vec<Value> = m
+        .values()
         .map(|e| {
             let lien = e.lien.as_ref().map(|l| {
                 let nature = match l.nature {
@@ -299,7 +344,27 @@ fn entrees(dossier: &Path) -> Result<Vec<Value>, String> {
                    "lien":lien,"attributs":e.attributs,
                    "attributs_noms":crate::outils_ntfs::noms_attributs(e.attributs | u32::from(e.lecture_seule))})
         })
-        .collect())
+        .collect();
+    // Fichiers de travail du moteur (`*.syncrust.tmp`, `*.ancien.syncrust.tmp`) :
+    // jamais des éléments du scan, listés seulement sur demande.
+    if avec_temporaires {
+        for r in reserves {
+            let Ok(meta) = std::fs::symlink_metadata(dossier.join(&r)) else {
+                continue;
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            sortie.push(
+                json!({"chemin":r,"dossier":meta.is_dir(),"taille":meta.len(),"mtime":mtime,
+                               "lien":null,"attributs":0,"attributs_noms":[],"temporaire":true}),
+            );
+        }
+        sortie.sort_by(|a, b| a["chemin"].as_str().cmp(&b["chemin"].as_str()));
+    }
+    Ok(sortie)
 }
 
 /// Message de refus d'un profil qui dépend de l'environnement du serveur.
@@ -647,16 +712,20 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         "syncrust_version" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"racine":"."})),
         "syncrust_ecrire_fichier" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
+            let contenu = texte(a, "contenu")?;
+            let repeter = repetitions(a, contenu)?;
             // Un profil écrit directement ne peut pas citer une URL distante
             // non autorisée (même contrôle que syncrust_creer_profil).
-            if let Ok(p) = Profil::depuis_texte(texte(a, "contenu")?) {
-                controler_url("gauche", &s(&p.gauche), cfg)?;
-                controler_url("droite", &s(&p.droite), cfg)?;
+            if repeter == 1 {
+                if let Ok(p) = Profil::depuis_texte(contenu) {
+                    controler_url("gauche", &s(&p.gauche), cfg)?;
+                    controler_url("droite", &s(&p.droite), cfg)?;
+                }
             }
             if let Some(d) = c.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
-            std::fs::write(&c, texte(a, "contenu")?).map_err(|e| e.to_string())?;
+            ecrire_repete(&c, contenu, repeter).map_err(|e| e.to_string())?;
             if let Some(t) = a.get("mtime").and_then(Value::as_i64) {
                 let moment = if t >= 0 {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64)
@@ -688,7 +757,11 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         }
         "syncrust_lister" => {
             let d = resoudre(racine, texte(a, "dossier")?)?;
-            Ok(json!(entrees(&d)?))
+            let avec = a
+                .get("avec_temporaires")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(json!(entrees(&d, avec)?))
         }
         "syncrust_creer_profil" => {
             let c = resoudre(racine, texte(a, "profil")?)?;

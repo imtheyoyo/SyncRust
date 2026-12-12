@@ -215,6 +215,12 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         "syncrust_serveurs_test_regenerer",
         json!({"objet":"cle_hote"}),
     );
+    appeler(&mut s, "syncrust_hotes_lister", json!({}));
+    appeler(
+        &mut s,
+        "syncrust_hote_oublier",
+        json!({"hote":"[nas.local]:22"}),
+    );
     appeler(
         &mut s,
         "syncrust_lister_zip",
