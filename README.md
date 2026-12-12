@@ -152,12 +152,15 @@ Confinement :
 - Les profils qui définissent `programme_avant` ou `programme_apres` sont refusés par tous les outils (y compris `syncrust_creer_profil` et un profil écrit avec `syncrust_ecrire_fichier`), car ils exécuteraient des commandes sur la machine. L'option `--autoriser-programmes` lève ce refus : à n'activer qu'en connaissance de cause.
 - Le coffre de secrets du serveur est toujours dans `<racine>\data\secrets` ; ses outils n'affichent jamais une valeur. Les chemins renvoyés par TOUS les outils (réponses et messages d'erreur, rapport et journal de `syncrust_executer` compris) sont relatifs à la racine, avec `/` (`.` pour la racine elle-même) : le chemin absolu de la racine, qui révélerait le nom de l'utilisateur, n'est jamais renvoyé. `syncrust_version` renvoie `"racine": "."`. Les journaux écrits sur disque ne sont pas modifiés. Un partage `--racine-reseau` reste tel quel.
 - `syncrust_developper` ne développe ni les variables d'environnement du serveur ni `THISPATH` / `THISDRIVE`.
+- v0.4 (en cours) : toute URL distante (`ftp://`, `ftpes://`, `ftps://`, `sftp://`) est refusée par défaut, dans `syncrust_creer_profil`, dans un profil écrit avec `syncrust_ecrire_fichier` et à l'exécution. `--hote-distant <préfixe d'URL>` (répétable) autorise un préfixe (protocole, hôte et port égaux) ; `--serveurs-test` autorisera les URL exactes des serveurs de test démarrés. Une URL avec identifiants (`user@`) est toujours refusée ; `distant.*.cle_privee` doit rester dans la racine.
 
 ## Architecture
 
 - `crates/syncrust-core` : cœur (profil, scan, comparaison, plan, exécution, état, journal), indépendant de toute interface.
 - `crates/syncrust-cli` : ligne de commande.
 - `crates/syncrust-mcp` : serveur MCP pour tester et déboguer les versions.
+- `crates/syncrust-distant` (v0.4, en cours) : clients FTP, FTPS et SFTP, injectés dans le moteur par la CLI et le serveur MCP. Protocoles : `ftp://` (en clair), `ftpes://` (TLS explicite), `ftps://` (TLS implicite), `sftp://`.
+- `crates/syncrust-serveurs-test` (v0.4, en cours) : serveurs FTP/FTPS/SFTP de test sur 127.0.0.1, utilisés par les tests et par le serveur MCP, jamais inclus dans `syncrust.exe`.
 - Interface graphique (Tauri 2 + Svelte) prévue en v0.6, séparée du cœur.
 
 ## Compilation
@@ -167,7 +170,7 @@ cargo build --release
 cargo test
 ```
 
-Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`). Version minimale de Rust : 1.88.
+Les exécutables Windows sont produits par GitHub Actions (artefact `syncrust-windows-x64`). Version minimale de Rust : 1.89 (depuis la v0.4).
 
 ## Licence
 

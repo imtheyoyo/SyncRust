@@ -3,8 +3,11 @@
 //! Une [`Session`] vit le temps d'une exécution : elle possède les instantanés
 //! VSS et les connexions réseau, et les libère à sa destruction (`Drop` des
 //! champs), même en cas d'erreur ou de panique. Les champs sont déclarés dans
-//! l'ordre inverse de leur création : instantanés, puis connexions.
+//! l'ordre inverse de leur création : instantanés, emplacements distants
+//! (v0.4), puis connexions réseau.
 
+use crate::distant::{FabriqueDistant, PrefixeDistant};
+use crate::emplacement::Emplacement;
 use crate::profil::Profil;
 use crate::reseau::Connexion;
 use crate::secrets::Coffre;
@@ -14,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Options d'une exécution qui ne sont pas dans le profil.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct OptionsLancement {
     /// Lignes détaillées (une par fichier) dans le journal.
     pub verbeux: bool,
@@ -32,6 +35,33 @@ pub struct OptionsLancement {
     /// [`crate::lancer`] l'activent ; le serveur MCP seulement avec
     /// `--autoriser-vss`.
     pub autoriser_vss: bool,
+    /// Fabrique des emplacements distants (v0.4) : `syncrust_distant::Fabrique`
+    /// pour la CLI et le serveur MCP, une fabrique en mémoire pour les tests.
+    /// `None` : un profil distant est refusé clairement, avant tout effet.
+    pub distant: Option<Arc<dyn FabriqueDistant>>,
+    /// Dossier `data` des données portables (fichier `hotes_connus`). `None` :
+    /// `secrets::dossier_donnees()` (à côté de l'exécutable). Serveur MCP :
+    /// `<racine>/data`.
+    pub dossier_donnees: Option<PathBuf>,
+    /// URL distantes autorisées (serveur MCP : `--hote-distant` et ports des
+    /// serveurs de test). `None` (CLI) : toutes ; `Some(vec![])` : aucune.
+    pub hotes_autorises: Option<Vec<PrefixeDistant>>,
+}
+
+impl std::fmt::Debug for OptionsLancement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OptionsLancement")
+            .field("verbeux", &self.verbeux)
+            .field("interactif", &self.interactif)
+            .field("coffre", &self.coffre)
+            .field("confinement", &self.confinement)
+            .field("racines_reseau", &self.racines_reseau)
+            .field("autoriser_vss", &self.autoriser_vss)
+            .field("distant", &self.distant.as_ref().map(|_| "<fabrique>"))
+            .field("dossier_donnees", &self.dossier_donnees)
+            .field("hotes_autorises", &self.hotes_autorises)
+            .finish()
+    }
 }
 
 /// Ressources d'une exécution.
@@ -41,6 +71,11 @@ pub struct Session {
     /// Racine où lire le côté droit.
     pub racine_lecture_droite: PathBuf,
     pub instantanes: Instantanes,
+    /// Emplacement distant de gauche (v0.4), fermé à la destruction de la
+    /// session (après le programme « après », avant les connexions réseau).
+    pub distant_gauche: Option<Box<dyn Emplacement>>,
+    /// Emplacement distant de droite (v0.4).
+    pub distant_droite: Option<Box<dyn Emplacement>>,
     pub connexions: Vec<Connexion>,
     pub securite: Capacites,
 }
@@ -53,6 +88,8 @@ impl Session {
             racine_lecture_gauche: p.gauche.clone(),
             racine_lecture_droite: p.droite.clone(),
             instantanes: Instantanes::aucun(),
+            distant_gauche: None,
+            distant_droite: None,
             connexions: Vec::new(),
             securite: Capacites::inactives(),
         }
@@ -89,5 +126,7 @@ mod tests {
     fn options_par_defaut_sont_restrictives() {
         let o = OptionsLancement::default();
         assert!(!o.interactif && !o.autoriser_vss && o.confinement.is_none());
+        assert!(o.distant.is_none() && o.hotes_autorises.is_none());
+        assert!(format!("{o:?}").contains("distant: None"));
     }
 }

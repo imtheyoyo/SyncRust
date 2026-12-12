@@ -12,6 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 syncrust-core = { path = "../syncrust-core" }
+syncrust-distant = { path = "../syncrust-distant" }
+# Serveurs de test (option --serveurs-test) : jamais dans syncrust.exe.
+syncrust-serveurs-test = { path = "../syncrust-serveurs-test" }
 serde_json.workspace = true
 
 [dev-dependencies]

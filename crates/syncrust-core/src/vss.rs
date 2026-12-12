@@ -251,6 +251,10 @@ impl Instantanes {
                 cibles.push(&p.droite);
             }
             for c in cibles {
+                // v0.4 : un côté distant (URL) n'a pas d'instantané.
+                if !matches!(crate::distant::analyser_url(&c.to_string_lossy()), Ok(None)) {
+                    continue;
+                }
                 if let Err(e) = inst.assurer(c) {
                     let m = format!(
                         "VSS : {} n'est pas couvert par un instantané ({e}), lecture directe",

@@ -1,0 +1,22 @@
+[package]
+name = "syncrust-serveurs-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Serveurs FTP, FTPS et SFTP de test de SyncRust (127.0.0.1 seulement, jamais livrés dans syncrust.exe)"
+publish = false
+
+[dependencies]
+# Dépendances déclarées d'avance (lot E).
+russh.workspace = true
+russh-sftp.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+rustls.workspace = true
+rcgen.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

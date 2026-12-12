@@ -23,7 +23,9 @@ use super::{
     cle_nom, ecrire_dossier, ecrire_entree, lire_infos, nom_valide, relire_entree, EchecEntree,
     InfoEntree, Reglages, MARQUEUR_UNIQUE, PREFIXE_UNIQUE,
 };
-use crate::emplacement::{Ecriture, Emplacement, MetaSource};
+use crate::emplacement::{
+    Ecriture, Emplacement, ErreurEmplacement, MetaSource, OptionsEcriture, Source,
+};
 use crate::erreur::{Erreur, Result};
 use crate::filtre::Filtre;
 use crate::journal::Journal;
@@ -673,79 +675,95 @@ impl Emplacement for Unique {
         Ok(resultat)
     }
 
-    fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), String> {
-        if !nom_valide(chemin) || chemin.ends_with('/') {
-            return Err(format!("nom de dossier invalide : {chemin}"));
-        }
-        self.verifier_ecriture_possible()?;
-        let cle = cle_nom(chemin);
-        if self.remplaces.contains(&cle) {
-            return Ok(());
-        }
-        self.demarrer()?;
-        let zw = self.ecrivain.as_mut().ok_or("écrivain absent")?;
-        if let Err(e) = ecrire_dossier(zw, chemin) {
-            self.casse = Some(e.clone());
-            return Err(e);
-        }
-        self.remplaces.insert(cle);
-        self.nouvelles.push(Attendue::Dossier {
-            nom_raw: format!("{chemin}/").into_bytes(),
-        });
-        Ok(())
+    fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), ErreurEmplacement> {
+        // Corps v0.3 inchangé (messages en `String`), converti à la sortie.
+        let resultat: std::result::Result<(), String> = (|| {
+            if !nom_valide(chemin) || chemin.ends_with('/') {
+                return Err(format!("nom de dossier invalide : {chemin}"));
+            }
+            self.verifier_ecriture_possible()?;
+            let cle = cle_nom(chemin);
+            if self.remplaces.contains(&cle) {
+                return Ok(());
+            }
+            self.demarrer()?;
+            let zw = self.ecrivain.as_mut().ok_or("écrivain absent")?;
+            if let Err(e) = ecrire_dossier(zw, chemin) {
+                self.casse = Some(e.clone());
+                return Err(e);
+            }
+            self.remplaces.insert(cle);
+            self.nouvelles.push(Attendue::Dossier {
+                nom_raw: format!("{chemin}/").into_bytes(),
+            });
+            Ok(())
+        })();
+        resultat.map_err(ErreurEmplacement::from)
     }
 
     fn ecrire_fichier(
         &mut self,
         chemin: &str,
-        source: &mut dyn io::Read,
+        source: &mut dyn Source,
         meta: &MetaSource,
-    ) -> std::result::Result<Ecriture, String> {
-        if !nom_valide(chemin) || chemin.ends_with('/') {
-            return Err(format!(
-                "nom de fichier invalide pour une archive : {chemin}"
-            ));
-        }
-        self.verifier_ecriture_possible()?;
-        let cle = cle_nom(chemin);
-        if self.remplaces.contains(&cle) {
-            return Err(format!("{chemin} est déjà écrit dans cette exécution"));
-        }
-        self.demarrer()?;
-        let zw = self.ecrivain.as_mut().ok_or("écrivain absent")?;
-        match ecrire_entree(zw, &self.reglages, chemin, source, meta) {
-            Ok(e) => {
-                self.remplaces.insert(cle);
-                self.nouvelles.push(Attendue::Nouvelle {
-                    nom_raw: chemin.as_bytes().to_vec(),
-                    octets: e.octets,
-                    empreinte: e.empreinte,
-                });
-                Ok(Ecriture {
-                    octets: e.octets,
-                    version: None,
-                })
+        _options: &OptionsEcriture,
+    ) -> std::result::Result<Ecriture, ErreurEmplacement> {
+        // Corps v0.3 inchangé (messages en `String`), converti à la sortie.
+        let resultat: std::result::Result<Ecriture, String> = (|| {
+            if !nom_valide(chemin) || chemin.ends_with('/') {
+                return Err(format!(
+                    "nom de fichier invalide pour une archive : {chemin}"
+                ));
             }
-            // L'entrée est retirée, l'ancienne version sera recopiée.
-            Err(EchecEntree::Entree(m)) => Err(m),
-            Err(EchecEntree::Fatal(m)) => {
-                self.casse = Some(m.clone());
-                Err(m)
+            self.verifier_ecriture_possible()?;
+            let cle = cle_nom(chemin);
+            if self.remplaces.contains(&cle) {
+                return Err(format!("{chemin} est déjà écrit dans cette exécution"));
             }
-        }
+            self.demarrer()?;
+            let zw = self.ecrivain.as_mut().ok_or("écrivain absent")?;
+            match ecrire_entree(zw, &self.reglages, chemin, source, meta) {
+                Ok(e) => {
+                    self.remplaces.insert(cle);
+                    self.nouvelles.push(Attendue::Nouvelle {
+                        nom_raw: chemin.as_bytes().to_vec(),
+                        octets: e.octets,
+                        empreinte: e.empreinte,
+                    });
+                    Ok(Ecriture {
+                        octets: e.octets,
+                        version: None,
+                        // La date de la source est celle de l'entrée de l'archive.
+                        date_posee: true,
+                        ..Ecriture::default()
+                    })
+                }
+                // L'entrée est retirée, l'ancienne version sera recopiée.
+                Err(EchecEntree::Entree(m)) => Err(m),
+                Err(EchecEntree::Fatal(m)) => {
+                    self.casse = Some(m.clone());
+                    Err(m)
+                }
+            }
+        })();
+        resultat.map_err(ErreurEmplacement::from)
     }
 
     fn supprimer(
         &mut self,
         chemin: &str,
         _est_dossier: bool,
-    ) -> std::result::Result<Option<PathBuf>, String> {
-        if !nom_valide(chemin) {
-            return Err(format!("nom invalide : {chemin}"));
-        }
-        // La suppression n'a lieu qu'à la reconstruction : rien n'est modifié ici.
-        self.supprimes.insert(cle_nom(chemin));
-        Ok(None)
+    ) -> std::result::Result<Option<PathBuf>, ErreurEmplacement> {
+        // Corps v0.3 inchangé (messages en `String`), converti à la sortie.
+        let resultat: std::result::Result<Option<PathBuf>, String> = (|| {
+            if !nom_valide(chemin) {
+                return Err(format!("nom invalide : {chemin}"));
+            }
+            // La suppression n'a lieu qu'à la reconstruction : rien n'est modifié ici.
+            self.supprimes.insert(cle_nom(chemin));
+            Ok(None)
+        })();
+        resultat.map_err(ErreurEmplacement::from)
     }
 
     fn finaliser(&mut self, journal: &mut Journal) -> std::result::Result<(), String> {
@@ -823,7 +841,9 @@ mod tests {
             nom,
             &mut Cursor::new(contenu.as_bytes().to_vec()),
             &meta(contenu.len(), t),
+            &OptionsEcriture::default(),
         )
+        .map_err(String::from)
     }
 
     fn finir(u: &mut Unique) -> std::result::Result<(), String> {
@@ -1044,13 +1064,23 @@ mod tests {
                 Err(io::Error::other("lecture impossible"))
             }
         }
+        impl Source for Casse {
+            fn repositionner(&mut self, _: u64) -> io::Result<()> {
+                Ok(())
+            }
+        }
         let t = tempfile::tempdir().unwrap();
         let mut u = archive_de_depart(t.path(), None);
         u.lister(&Filtre::aucun()).unwrap();
         let e = u
-            .ecrire_fichier("a.txt", &mut Casse, &meta(10, T0 + 3))
+            .ecrire_fichier(
+                "a.txt",
+                &mut Casse,
+                &meta(10, T0 + 3),
+                &OptionsEcriture::default(),
+            )
             .unwrap_err();
-        assert!(e.contains("lecture de la source"), "{e}");
+        assert!(e.message.contains("lecture de la source"), "{e}");
         ecrire(&mut u, "b.txt", "b version 2", T0 + 3).unwrap();
         finir(&mut u).unwrap();
         let z = t.path().join("a.zip");
