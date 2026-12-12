@@ -176,6 +176,7 @@ pub fn ouvrir(
         signalements: Vec::new(),
         reconnexions: 0,
         perdue: false,
+        sans_ecriture: ctx.sans_ecriture(),
     };
     Ok(Ouverture {
         emplacement: Box::new(e),
@@ -322,6 +323,9 @@ pub struct EmplacementSftp {
     signalements: Vec<String>,
     reconnexions: u32,
     perdue: bool,
+    /// Simulation ou plan : toute écriture est refusée (défense en
+    /// profondeur, comme `refuser_si_simulation` en FTP).
+    sans_ecriture: bool,
 }
 
 /// Résultat d'une requête après reconnexions éventuelles.
@@ -337,6 +341,16 @@ impl EmplacementSftp {
 
     fn masquer(&self, t: &str) -> String {
         self.params.masquer(t)
+    }
+
+    fn refuser_si_simulation(&self, operation: &str) -> std::result::Result<(), ErreurEmplacement> {
+        if self.sans_ecriture {
+            return Err(ErreurEmplacement::simple(format!(
+                "{operation} refusé : simulation ou plan, aucune écriture sur {}",
+                self.params.cible.description()
+            )));
+        }
+        Ok(())
     }
 
     fn erreur(&self, quoi: &str, e: &ErreurSftp) -> ErreurEmplacement {
@@ -1139,6 +1153,7 @@ impl Emplacement for EmplacementSftp {
     }
 
     fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), ErreurEmplacement> {
+        self.refuser_si_simulation("création de dossier")?;
         let p = self.chemin(chemin)?;
         self.creer_dossiers_serveur(&p)?;
         self.noter_nature(chemin, Some(true));
@@ -1152,6 +1167,7 @@ impl Emplacement for EmplacementSftp {
         meta: &MetaSource,
         options: &OptionsEcriture,
     ) -> std::result::Result<Ecriture, ErreurEmplacement> {
+        self.refuser_si_simulation("écriture")?;
         let chemin = chemin.trim_matches('/');
         if chemin.is_empty() {
             return Err(ErreurEmplacement::simple(
@@ -1291,6 +1307,7 @@ impl Emplacement for EmplacementSftp {
         chemin: &str,
         est_dossier: bool,
     ) -> std::result::Result<Option<PathBuf>, ErreurEmplacement> {
+        self.refuser_si_simulation("suppression")?;
         let p = self.chemin(chemin)?;
         let attrs = self
             .lstat(&p)?
@@ -1407,6 +1424,7 @@ impl Emplacement for EmplacementSftp {
     }
 
     fn renommer(&mut self, de: &str, vers: &str) -> std::result::Result<(), ErreurEmplacement> {
+        self.refuser_si_simulation("renommage")?;
         let (a, b) = (self.chemin(de)?, self.chemin(vers)?);
         if self.lstat(&b)?.is_some() {
             return Err(ErreurEmplacement::simple(format!(
@@ -1428,6 +1446,7 @@ impl Emplacement for EmplacementSftp {
         chemin: &str,
         mtime: SystemTime,
     ) -> std::result::Result<bool, ErreurEmplacement> {
+        self.refuser_si_simulation("pose de date")?;
         let p = self.chemin(chemin)?;
         let voulue = secondes(mtime);
         if !self.setstat_date(&p, voulue)? {
@@ -1450,6 +1469,9 @@ impl Emplacement for EmplacementSftp {
 
     fn restaurer_mises_de_cote(&mut self, chemins: &[String], j: &mut Journal) -> Vec<String> {
         let mut messages = Vec::new();
+        if self.sans_ecriture {
+            return messages;
+        }
         for m in chemins {
             let m = m.trim_matches('/');
             let Some(x) = m.strip_suffix(SUFFIXE_MISE_DE_COTE) else {

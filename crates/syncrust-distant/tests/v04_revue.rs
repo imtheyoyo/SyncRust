@@ -619,3 +619,56 @@ fn ftp_chemin_avec_cr_lf_ou_nul_refuse() {
     assert!(b.serveur(P::Ftp, "dst/b.txt").exists());
     assert_eq!(e.taille("b.txt").unwrap(), Some(1));
 }
+
+// ------------------------------------------------------------------ 12. SFTP en simulation
+
+#[test]
+fn sftp_simulation_refuse_toute_ecriture() {
+    let b = Banc::nouveau();
+    ecrire(&b.serveur(P::Sftp, "dst/a.txt"), b"a", T);
+    let cible = syncrust_core::analyser_url(&b.url(P::Sftp, "dst"))
+        .unwrap()
+        .unwrap();
+    for (simulation, plan_seul) in [(true, false), (false, true)] {
+        let ctx = syncrust_core::distant::ContexteDistant {
+            simulation,
+            plan_seul,
+            coffre: Some(&b.coffre),
+            dossier_donnees: None,
+            confinement: None,
+        };
+        use syncrust_core::FabriqueDistant;
+        let mut e = Fabrique
+            .ouvrir(
+                &cible,
+                &b.options(P::Sftp),
+                &ctx,
+                &mut syncrust_core::Journal::new(),
+            )
+            .unwrap()
+            .emplacement;
+        let meta = syncrust_core::MetaSource {
+            taille: 3,
+            mtime: UNIX_EPOCH + Duration::from_secs(T),
+        };
+        let mut source = std::io::Cursor::new(b"abc".to_vec());
+        assert!(e
+            .ecrire_fichier("neuf.txt", &mut source, &meta, &Default::default())
+            .is_err());
+        assert!(e.creer_dossier("d").is_err());
+        assert!(e.supprimer("a.txt", false).is_err());
+        assert!(e.renommer("a.txt", "b.txt").is_err());
+        assert!(e
+            .poser_date("a.txt", UNIX_EPOCH + Duration::from_secs(T + 5))
+            .is_err());
+        // Lecture permise.
+        assert_eq!(e.taille("a.txt").unwrap(), Some(1));
+    }
+    let mut restants: Vec<String> = fs::read_dir(b.serveur(P::Sftp, "dst"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    restants.sort();
+    assert_eq!(restants, vec!["a.txt"]);
+}
