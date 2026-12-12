@@ -201,6 +201,20 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
     );
     appeler(&mut s, "syncrust_secret_lister", json!({}));
     appeler(&mut s, "syncrust_secret_supprimer", json!({"nom":"n"}));
+    // Serveurs de test (v0.4) : refusés sans --serveurs-test, mais appelés.
+    for o in [
+        "syncrust_serveurs_test_demarrer",
+        "syncrust_serveurs_test_etat",
+        "syncrust_serveurs_test_arreter",
+        "syncrust_serveurs_test_configurer",
+    ] {
+        appeler(&mut s, o, json!({}));
+    }
+    appeler(
+        &mut s,
+        "syncrust_serveurs_test_regenerer",
+        json!({"objet":"cle_hote"}),
+    );
     appeler(
         &mut s,
         "syncrust_lister_zip",
