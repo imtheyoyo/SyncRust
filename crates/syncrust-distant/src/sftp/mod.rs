@@ -793,72 +793,72 @@ enum Envoi {
 }
 
 /// Écrit la source à partir de `depart`, 16 requêtes de 32 Kio en vol.
+///
+/// La source est lue HORS du `block_on` : elle peut être elle-même une lecture
+/// SFTP (copie d'un serveur SFTP à un autre), qui fait son propre `block_on`
+/// sur un autre runtime ; l'imbriquer paniquerait (« Cannot start a runtime
+/// from within a runtime »). Les écritures sont lancées sur le runtime de la
+/// connexion (`Runtime::spawn`) et progressent pendant chaque attente : le
+/// pipeline est conservé.
 fn envoyer_pipeline(
     c: &Connexion,
     handle: &str,
     source: &mut dyn Source,
     depart: u64,
 ) -> std::result::Result<u64, Envoi> {
-    let ssh = &c.ssh;
-    let sftp = c.sftp.clone();
-    c.rt.block_on(async {
-        let mut position = depart;
-        let mut en_vol: VecDeque<tokio::task::JoinHandle<std::result::Result<(), ErreurSftp>>> =
-            VecDeque::new();
-        let mut fin_source = false;
-        loop {
-            while !fin_source && en_vol.len() < EN_VOL {
-                let mut bloc = vec![0u8; BLOC];
-                let mut n = 0;
-                while n < BLOC {
-                    match source.read(&mut bloc[n..]) {
-                        Ok(0) => break,
-                        Ok(k) => n += k,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) => {
-                            for t in &en_vol {
-                                t.abort();
-                            }
-                            return Err(Envoi::Source(e.to_string()));
-                        }
-                    }
-                }
-                if n < BLOC {
-                    fin_source = true;
-                }
-                if n == 0 {
-                    break;
-                }
-                bloc.truncate(n);
-                let (s, h, off) = (sftp.clone(), handle.to_string(), position);
-                position += n as u64;
-                en_vol.push_back(tokio::spawn(async move {
-                    s.write(h, off, bloc).await.map(|_| ())
-                }));
-            }
-            let Some(t) = en_vol.pop_front() else {
-                return Ok(position);
-            };
-            let r = connexion::attendre(ssh, async {
-                t.await
-                    .unwrap_or_else(|_| Err(ErreurSftp::UnexpectedBehavior("tâche".into())))
-            })
-            .await;
-            match r {
-                Ok(()) => {}
-                Err(e) => {
-                    for t in &en_vol {
-                        t.abort();
-                    }
-                    return Err(if est_coupure(&e) {
-                        Envoi::Coupure(position)
-                    } else {
-                        Envoi::Serveur(e)
-                    });
-                }
-            }
+    type Tache = tokio::task::JoinHandle<std::result::Result<(), ErreurSftp>>;
+    let abandonner = |en_vol: &VecDeque<Tache>| {
+        for t in en_vol {
+            t.abort();
         }
-    })
+    };
+    let mut position = depart;
+    let mut en_vol: VecDeque<Tache> = VecDeque::new();
+    let mut fin_source = false;
+    loop {
+        // Lecture synchrone des blocs suivants (aucun runtime actif ici).
+        while !fin_source && en_vol.len() < EN_VOL {
+            let mut bloc = vec![0u8; BLOC];
+            let mut n = 0;
+            while n < BLOC {
+                match source.read(&mut bloc[n..]) {
+                    Ok(0) => break,
+                    Ok(k) => n += k,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        abandonner(&en_vol);
+                        return Err(Envoi::Source(e.to_string()));
+                    }
+                }
+            }
+            if n < BLOC {
+                fin_source = true;
+            }
+            if n == 0 {
+                break;
+            }
+            bloc.truncate(n);
+            let (s, h, off) = (c.sftp.clone(), handle.to_string(), position);
+            position += n as u64;
+            en_vol.push_back(c.rt.spawn(async move { s.write(h, off, bloc).await.map(|_| ()) }));
+        }
+        let Some(t) = en_vol.pop_front() else {
+            return Ok(position);
+        };
+        // Attente de la plus ancienne écriture ; les autres avancent.
+        let r = c.rt.block_on(connexion::attendre(&c.ssh, async {
+            t.await
+                .unwrap_or_else(|_| Err(ErreurSftp::UnexpectedBehavior("tâche".into())))
+        }));
+        if let Err(e) = r {
+            abandonner(&en_vol);
+            return Err(if est_coupure(&e) {
+                Envoi::Coupure(position)
+            } else {
+                Envoi::Serveur(e)
+            });
+        }
+    }
 }
 
 /// Lecture d'un fichier du serveur en pipeline, avec reprise après coupure.
