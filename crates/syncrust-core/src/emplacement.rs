@@ -245,6 +245,16 @@ pub trait Emplacement {
         Err(ErreurEmplacement::non_pris_en_charge("liste d'un dossier"))
     }
 
+    /// La racine de l'emplacement est-elle absente ? `Ok(true)` seulement si
+    /// l'absence est prouvée par le serveur (FTP 550, SFTP `NoSuchFile`) ; une
+    /// autre réponse est une erreur, jamais une absence. Le moteur refuse ainsi
+    /// un côté lu absent (la gauche, et la droite en synchro avec un état de
+    /// base) au lieu de le prendre pour un dossier vide, comme pour une gauche
+    /// locale en v0.3. Défaut : `Ok(false)`.
+    fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
+        Ok(false)
+    }
+
     /// Ouvre un fichier en lecture à partir de `position`.
     fn ouvrir_lecture(
         &mut self,

@@ -241,3 +241,142 @@ fn sftp_vers_ftp() {
 fn ftp_vers_ftp() {
     distant_vers_distant(P::Ftp, P::Ftp);
 }
+
+// ------------------------------------------------------------------ 2. racine distante absente
+
+fn gauche_absente_refusee(g: P) {
+    let b = Banc::nouveau();
+    ecrire(&b.local("a.txt"), b"precieux", T);
+    let p = b.profil_reception(Mode::Miroir, g, "absent");
+    let attendu = format!("le dossier de gauche n'existe pas : {}", {
+        let u = b.url(g, "absent");
+        let (schema, reste) = u.split_once("://").unwrap();
+        format!("{schema}://{reste}")
+    });
+    for simulation in [true, false] {
+        let e = b.essayer(&p, simulation).unwrap_err().to_string();
+        assert!(e.contains(&attendu), "{g:?} : {e}");
+    }
+    let e = calculer_plan(&p, &b.lancement()).unwrap_err().to_string();
+    assert!(e.contains(&attendu), "{g:?} (plan) : {e}");
+    assert_eq!(fs::read(b.local("a.txt")).unwrap(), b"precieux");
+    // Le message ne contient aucun identifiant.
+    assert!(!e.contains("ftptest") && !e.contains("sftptest"), "{e}");
+}
+
+#[test]
+fn gauche_sftp_absente_refusee_au_plan_et_a_l_execution() {
+    gauche_absente_refusee(P::Sftp);
+}
+
+#[test]
+fn gauche_ftp_absente_refusee_au_plan_et_a_l_execution() {
+    gauche_absente_refusee(P::Ftp);
+}
+
+#[test]
+fn droite_absente_creee_et_droite_absente_en_synchro_avec_base_refusee() {
+    for d in [P::Sftp, P::Ftp] {
+        let b = Banc::nouveau();
+        ecrire(&b.local("a.txt"), b"precieux", T);
+        // Miroir : droite absente créée à la première écriture.
+        let p = b.profil_envoi(Mode::Miroir, d, "neuf/sous");
+        let r = b.lancer(&p);
+        assert_eq!(r.copies, 1, "{d:?}");
+        assert_eq!(
+            fs::read(b.serveur(d, "neuf/sous/a.txt")).unwrap(),
+            b"precieux"
+        );
+        // Synchro : première exécution (pas d'état de base), droite créée.
+        let p = b.profil_envoi(Mode::Synchro, d, "synchro");
+        b.lancer(&p);
+        assert!(b.serveur(d, "synchro/a.txt").exists());
+        // La droite disparaît : avec un état de base, refus (sinon le fichier
+        // local serait supprimé comme « supprimé à droite »).
+        fs::remove_dir_all(b.serveur(d, "synchro")).unwrap();
+        for simulation in [true, false] {
+            let e = b.essayer(&p, simulation).unwrap_err().to_string();
+            assert!(
+                e.contains("le dossier de droite n'existe pas"),
+                "{d:?} : {e}"
+            );
+        }
+        let e = calculer_plan(&p, &b.lancement()).unwrap_err().to_string();
+        assert!(
+            e.contains("le dossier de droite n'existe pas"),
+            "{d:?} : {e}"
+        );
+        assert_eq!(fs::read(b.local("a.txt")).unwrap(), b"precieux");
+    }
+}
+
+// ------------------------------------------------------------------ 13. 550 et autres refus FTP
+
+#[test]
+fn ftp_restauration_jamais_vers_un_fichier_dont_l_absence_n_est_pas_prouvee() {
+    let b = Banc::nouveau();
+    // Local et serveur identiques : aucune action. Sur le serveur, une mise
+    // de côté d'une exécution interrompue, à côté du fichier en place.
+    ecrire(&b.local("x.txt"), b"nouveau", T);
+    ecrire(&b.serveur(P::Ftp, "dst/x.txt"), b"nouveau", T);
+    ecrire(
+        &b.serveur(P::Ftp, "dst/x.txt.ancien.syncrust.tmp"),
+        b"ancien contenu",
+        T - 100,
+    );
+    let p = b.profil_envoi(Mode::Miroir, P::Ftp, "dst");
+    // SIZE refusé (502) : l'existence de x.txt n'est pas prouvée absente.
+    b.configurer(
+        P::Ftp,
+        Pannes {
+            refuser_size: true,
+            ..Pannes::default()
+        },
+    );
+    let _ = b.essayer(&p, false);
+    assert_eq!(
+        fs::read(b.serveur(P::Ftp, "dst/x.txt")).unwrap(),
+        b"nouveau",
+        "x.txt écrasé par la mise de côté :\n{}",
+        b.texte_journaux()
+    );
+}
+
+#[test]
+fn ftp_size_refuse_n_est_pas_une_absence() {
+    let b = Banc::nouveau();
+    ecrire(&b.serveur(P::Ftp, "dst/a.txt"), b"serveur", T);
+    let mut e = {
+        let cible = syncrust_core::analyser_url(&b.url(P::Ftp, "dst"))
+            .unwrap()
+            .unwrap();
+        let ctx = syncrust_core::distant::ContexteDistant {
+            simulation: false,
+            plan_seul: false,
+            coffre: Some(&b.coffre),
+            dossier_donnees: None,
+            confinement: None,
+        };
+        use syncrust_core::FabriqueDistant;
+        Fabrique
+            .ouvrir(
+                &cible,
+                &b.options(P::Ftp),
+                &ctx,
+                &mut syncrust_core::Journal::new(),
+            )
+            .unwrap()
+            .emplacement
+    };
+    assert_eq!(e.taille("a.txt").unwrap(), Some(7));
+    assert_eq!(e.taille("absent.txt").unwrap(), None);
+    b.configurer(
+        P::Ftp,
+        Pannes {
+            refuser_size: true,
+            ..Pannes::default()
+        },
+    );
+    assert!(e.taille("a.txt").is_err());
+    assert!(e.taille("absent.txt").is_err());
+}

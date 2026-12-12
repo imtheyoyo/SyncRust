@@ -703,6 +703,12 @@ impl Emplacement for EmplacementMemoire {
             .collect())
     }
 
+    fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
+        let e = self.etat();
+        e.verifier_connexion()?;
+        Ok(!e.racine_existe)
+    }
+
     fn ouvrir_lecture(
         &mut self,
         chemin: &str,

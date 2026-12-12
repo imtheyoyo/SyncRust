@@ -567,6 +567,46 @@ fn verifier_cotes_locaux(gauche: &Racine) -> Result<()> {
     Ok(())
 }
 
+/// Côtés distants LUS dont la racine doit exister : la gauche toujours (comme
+/// une gauche locale en v0.3), la droite en synchro quand un état de base
+/// existe (ses fichiers absents seraient pris pour des suppressions à
+/// propager). Une droite absente dans les autres cas est créée à sa première
+/// écriture. Même contrôle au plan et à l'exécution. Une racine absente
+/// prise pour un dossier vide ferait supprimer toute la droite en miroir.
+fn verifier_racines_distantes(
+    profil: &Profil,
+    gauche: &mut dyn Emplacement,
+    droite: &mut dyn Emplacement,
+    distants: [bool; 2],
+) -> Result<()> {
+    let droite_lue = profil.mode == Mode::Synchro && matches!(Etat::charger(profil), Ok(Some(_)));
+    let cotes: [(&mut dyn Emplacement, bool, bool, &str); 2] = [
+        (gauche, distants[0], true, "gauche"),
+        (droite, distants[1], droite_lue, "droite"),
+    ];
+    for (e, distant, lue, cote) in cotes {
+        if !(distant && lue) {
+            continue;
+        }
+        let description = e.description();
+        match e.racine_absente() {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(Erreur::Profil(format!(
+                    "le dossier de {cote} n'existe pas : {description}"
+                )))
+            }
+            Err(x) => {
+                return Err(Erreur::Distant(format!(
+                    "accès au dossier de {cote} {description} impossible : {}",
+                    x.message
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Liste les deux côtés à travers le trait `Emplacement` et substitue les
 /// dates connues de la table des dates (lot A), puis combine les scans.
 fn scanner_emplacements(
@@ -645,6 +685,7 @@ fn calculer_plan_distant(
         matches!(rg, Racine::Distante(_)),
         matches!(rd, Racine::Distante(_)),
     ];
+    verifier_racines_distantes(profil, gauche.as_mut(), droite.as_mut(), distants)?;
     let scan = scanner_emplacements(profil, gauche.as_mut(), droite.as_mut(), &suivi, distants)?;
     let (g, d) = (&scan.gauche, &scan.droite);
     let mut avertissements = bilan.avertissements;
@@ -832,6 +873,7 @@ fn preparer_et_executer_distant(
         matches!(rg, Racine::Distante(_)),
         matches!(rd, Racine::Distante(_)),
     ];
+    verifier_racines_distantes(profil, &mut *gauche, &mut *droite, distants)?;
     let ScanDistant {
         gauche: g,
         droite: d,

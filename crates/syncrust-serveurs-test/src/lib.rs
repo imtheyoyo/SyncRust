@@ -138,6 +138,9 @@ pub struct Pannes {
     pub latence_ms: u32,
     /// FTP : dates `MDTM` et `MLSD` avec millisecondes.
     pub dates_millisecondes: bool,
+    /// FTP : `SIZE` répond toujours 502 (commande non disponible) : un refus
+    /// qui ne prouve pas l'absence du fichier.
+    pub refuser_size: bool,
 }
 
 /// Compte de test (mot de passe en clair, effacé à la destruction).

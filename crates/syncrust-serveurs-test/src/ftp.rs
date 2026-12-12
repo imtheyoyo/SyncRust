@@ -517,6 +517,9 @@ impl Session {
                 }
             }
             "RNTO" => self.rnto(arg)?,
+            "SIZE" if self.pannes.refuser_size => {
+                self.repondre(502, "SIZE non disponible")?;
+            }
             "SIZE" => {
                 if let Some((_, reel)) = self.resoudre(arg, DernierLien::Refuser)? {
                     match std::fs::metadata(&reel) {

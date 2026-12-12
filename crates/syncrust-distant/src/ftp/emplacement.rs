@@ -62,6 +62,10 @@ pub struct EmplacementFtp {
     relue: bool,
     /// Plus aucune pose tentée (échec ou relecture différente).
     pose_abandonnee: bool,
+    /// Code de la dernière réponse de refus du serveur (`avec`), `None` après
+    /// un succès ou une erreur sans code : distingue « absent » (550) des
+    /// autres refus.
+    dernier_code: Option<u32>,
 }
 
 impl std::fmt::Debug for EmplacementFtp {
@@ -140,6 +144,7 @@ impl EmplacementFtp {
             natures: HashMap::new(),
             dossiers: HashSet::new(),
             methodes_en_echec: Vec::new(),
+            dernier_code: None,
         })
     }
 
@@ -217,9 +222,11 @@ impl EmplacementFtp {
             match op(f) {
                 Ok(r) => {
                     self.derniere_activite = Instant::now();
+                    self.dernier_code = None;
                     return Ok(r);
                 }
                 Err(e) if est_coupure(&e) => {
+                    self.dernier_code = None;
                     self.flux = None;
                     coupures += 1;
                     if coupures > self.p.options.essais {
@@ -228,6 +235,10 @@ impl EmplacementFtp {
                 }
                 Err(e) => {
                     self.derniere_activite = Instant::now();
+                    self.dernier_code = match &e {
+                        FtpError::UnexpectedResponse(r) => Some(r.status.code()),
+                        _ => None,
+                    };
                     return Err(self.simple(contexte, &e));
                 }
             }
@@ -255,29 +266,39 @@ impl EmplacementFtp {
         Ok(())
     }
 
-    /// Taille d'un fichier (`SIZE`) ; `None` s'il est absent (ou pas un fichier).
+    /// Le dernier refus du serveur prouve-t-il l'absence (550) ?
+    fn refus_absent(&self) -> bool {
+        self.dernier_code == Some(550)
+    }
+
+    /// Taille d'un fichier (`SIZE`) ; `None` s'il est absent ou n'est pas un
+    /// fichier (réponse 550). Un autre refus est une erreur : jamais pris pour
+    /// une absence.
     fn taille_abs(&mut self, chemin: &str) -> Res<Option<u64>> {
         let c = chemin.to_string();
-        match self.avec(chemin, |f| f.size(&c)) {
+        match self.avec(&format!("taille de {chemin}"), |f| f.size(&c)) {
             Ok(n) => Ok(Some(n as u64)),
             Err(e) if e.fatale => Err(e),
-            Err(_) => Ok(None),
+            Err(_) if self.refus_absent() => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
-    /// Le dossier existe-t-il (`CWD`) ?
+    /// Le dossier existe-t-il (`CWD`) ? Faux seulement sur une réponse 550 ;
+    /// un autre refus est une erreur.
     fn dossier_existe_abs(&mut self, chemin: &str) -> Res<bool> {
         if self.dossiers.contains(chemin) {
             return Ok(true);
         }
         let c = chemin.to_string();
-        match self.avec(chemin, |f| f.cwd(&c)) {
+        match self.avec(&format!("accès au dossier {chemin}"), |f| f.cwd(&c)) {
             Ok(()) => {
                 self.dossiers.insert(chemin.to_string());
                 Ok(true)
             }
             Err(e) if e.fatale => Err(e),
-            Err(_) => Ok(false),
+            Err(_) if self.refus_absent() => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -862,8 +883,11 @@ impl Emplacement for EmplacementFtp {
             Ok(l) => l,
             Err(e) if e.fatale => return Err(e),
             Err(e) => {
+                // Racine absente (550 prouvé par CWD) : liste vide, créée
+                // ensuite par creer_dossier(""). Le moteur refuse un côté lu
+                // absent avant le scan (`racine_absente`). Tout autre refus
+                // reste une erreur.
                 if rel.is_empty() && !self.dossier_existe_abs(&abs)? {
-                    // Racine absente : liste vide (créée ensuite par creer_dossier("")).
                     return Ok(Vec::new());
                 }
                 return Err(ErreurEmplacement::simple(format!(
@@ -909,6 +933,11 @@ impl Emplacement for EmplacementFtp {
             });
         }
         Ok(sortie)
+    }
+
+    fn racine_absente(&mut self) -> Res<bool> {
+        let racine = self.racine.clone();
+        Ok(!self.dossier_existe_abs(&racine)?)
     }
 
     fn ouvrir_lecture(&mut self, chemin: &str, position: u64) -> Res<Box<dyn Source + '_>> {
@@ -993,7 +1022,9 @@ impl Emplacement for EmplacementFtp {
                     Ok(()) => format!("reste d'une exécution interrompue supprimé : {m}"),
                     Err(e) => format!("reste d'une exécution interrompue non supprimé : {m} ({e})"),
                 },
-                _ => match self.renommer_abs(&m_abs, &x_abs) {
+                // Jamais de RNTO vers un X dont l'absence n'est pas prouvée.
+                Err(e) => format!("restauration de {x} impossible : absence non vérifiée ({e})"),
+                Ok(false) => match self.renommer_abs(&m_abs, &x_abs) {
                     Ok(()) => {
                         self.noter_nature(&x, false);
                         format!("ancien contenu de {x} restauré (exécution interrompue)")

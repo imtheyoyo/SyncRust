@@ -1312,6 +1312,13 @@ impl Emplacement for EmplacementSftp {
         Ok(elements)
     }
 
+    fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
+        // `stat` : la racine peut être un lien ; seul `NoSuchFile` prouve
+        // l'absence (une autre erreur est rendue telle quelle).
+        let base = self.base.clone();
+        Ok(self.lstat_suivi(&base)?.is_none())
+    }
+
     fn ouvrir_lecture(
         &mut self,
         chemin: &str,
