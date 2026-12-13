@@ -12,6 +12,7 @@
 
 pub mod comparaison;
 pub mod compression;
+pub mod config_globale;
 pub mod distant;
 pub mod elevation;
 pub mod emplacement;
@@ -26,6 +27,7 @@ pub mod moteur;
 pub mod plan;
 pub mod privileges;
 pub mod profil;
+pub mod profil_v05;
 pub mod programmes;
 pub mod reseau;
 pub mod scan;
@@ -40,6 +42,7 @@ pub mod vss;
 pub mod win;
 
 pub use comparaison::{comparer, contenus_identiques, hacher_fichier, EtatComparaison, Tolerance};
+pub use config_globale::{CompteSmtp, ConfigGlobale, SecuriteSmtp};
 pub use distant::{
     analyser_url, CibleDistante, ContexteDistant, CoteProfil, FabriqueDistant, Ouverture,
     PrefixeDistant, Protocole, Racine,
@@ -66,6 +69,10 @@ pub use profil::{
     ModeVss, OptionsDistant, PoseDate, PremierContact, Profil, Programme, ProtectionSecrets,
     QuandApres, QuandVersionner, Reseau, ResolutionConflit, Secrets, Securite, TraitementLien,
     TypeFiltre, Verrous, Versions,
+};
+pub use profil_v05::{
+    inserer_id, CompteProfil, Declencheur, FenetreHoraire, GenreDeclencheur, Notifications,
+    OptionsJournal, Planification, Quand, Raccourci, TypePlanification,
 };
 pub use programmes::{
     codes_acceptes, lancer_programme, lancer_programme_avec_env, ResultatProgramme,
