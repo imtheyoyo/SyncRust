@@ -1183,3 +1183,7 @@ Ce sont les tests U-01 à U-06 : affichage réel d'un toast (assistant de concen
   - ureq ≥ 3.6 et notify ≥ 9 sont incompatibles avec les contraintes actuelles (`rustls =0.23.47`, MSRV 1.89) ;
   - la cible Windows ne s'installe pas dans le conteneur ;
   - l'essai `/tmp/ws_v05` a été supprimé.
+
+## Décision de l'utilisateur (13/12/2026)
+
+- **P1 — accepté** : SyncRust peut inscrire l'identifiant d'application des toasts (AUMID) sous `HKCU`, **uniquement** quand l'utilisateur lance la commande dédiée (et le retirer par la commande inverse). Aucune écriture dans le registre à un autre moment, ni sous `HKLM`. Les autres points ouverts suivent les recommandations du plan.
