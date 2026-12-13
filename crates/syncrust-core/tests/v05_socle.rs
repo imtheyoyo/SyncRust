@@ -132,8 +132,8 @@ fn journal_jsonl_et_rendu_texte_identique() {
     assert_eq!(fin["code"], 0);
     assert_eq!(fin["rapport"]["copies"], 1);
     assert_eq!(r.declencheur, Declenchement::Manuel);
-    // HTML : lot A.
-    assert!(r.journal_html.is_none());
+    // HTML : produit par défaut.
+    assert!(r.journal_html.is_some_and(|h| h.exists()));
 }
 
 #[test]
@@ -144,10 +144,9 @@ fn echec_avant_le_scan_ecrit_un_journal_avec_fin() {
     assert!(lancer_avec_options(&p, true, &b.journaux, &b.options()).is_err());
     let f = fs::read_dir(&b.journaux)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .unwrap();
     let t = lire_texte(&f).unwrap();
     assert!(
         t.contains("ERREUR : ") && t.trim_end().ends_with("Fin (échec)"),

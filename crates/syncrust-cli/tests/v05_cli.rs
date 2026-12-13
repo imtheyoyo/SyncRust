@@ -117,8 +117,6 @@ fn sous_commandes_v05_en_bouchons() {
         vec!["planifier", "p.toml", "--compte", "sans_mot_de_passe"],
         vec!["deplanifier", "p.toml"],
         vec!["veille", "etat"],
-        vec!["journal", "x.jsonl", "--format", "resume"],
-        vec!["journal", "purger", "p.toml"],
         vec!["notifications", "enregistrer"],
     ] {
         let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))

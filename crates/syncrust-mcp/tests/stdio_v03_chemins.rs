@@ -126,6 +126,11 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
     );
     appeler(
         &mut s,
+        "syncrust_journal_purger",
+        json!({"profil":"p/miroir.toml"}),
+    );
+    appeler(
+        &mut s,
         "syncrust_developper",
         json!({"texte":"%PROFILENAME%","profil":"p/miroir.toml"}),
     );
