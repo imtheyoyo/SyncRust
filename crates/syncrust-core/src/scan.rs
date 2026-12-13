@@ -56,6 +56,9 @@ pub struct Entree {
     /// Date peu fiable (v0.4) : liste FTP `LIST` à la minute ou au jour, sans
     /// table des dates. Faux (défaut) : date fiable. Voir `docs/PLAN_v0.4.md` §4.4.
     pub date_approx: bool,
+    /// Date connue au jour près seulement (v0.4 : ligne `LIST` au format
+    /// année) ; `mtime` est le début de ce jour.
+    pub date_au_jour: bool,
 }
 
 /// Lien symbolique ou jonction vu au scan (`copier_lien`).

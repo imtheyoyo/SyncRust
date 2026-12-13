@@ -95,3 +95,30 @@ fn verifier_refuse_ce_qui_n_est_pas_une_url_sftp() {
         assert!(!sortie.contains("Secret99"), "{sortie}");
     }
 }
+
+#[test]
+fn verifier_demande_l_algorithme_deja_memorise() {
+    // Le serveur offre une clé Ed25519 puis une clé ECDSA ; l'hôte connu
+    // est l'ECDSA : pas de fausse alerte « A CHANGÉ ».
+    let t = tempfile::tempdir().unwrap();
+    let donnees = t.path().join("data");
+    std::fs::create_dir_all(&donnees).unwrap();
+    let serveurs = Serveurs::demarrer(OptionsServeurs::nouvelles(t.path().join("racine"))).unwrap();
+    let infos = serveurs.infos();
+    let url = format!("sftp://127.0.0.1:{}/", infos.sftp);
+    let cible = syncrust_core::analyser_url(&url).unwrap().unwrap();
+    let ecdsa =
+        syncrust_distant::sftp::lire_cle_hote(&cible, 10, Some("ecdsa-sha2-nistp256")).unwrap();
+    assert_eq!(ecdsa.empreinte, infos.empreinte_cle_hote_ecdsa);
+    let defaut = syncrust_distant::sftp::lire_cle_hote(&cible, 10, None).unwrap();
+    assert_eq!(defaut.empreinte, infos.empreinte_cle_hote);
+    let mut h = syncrust_core::distant::hotes_connus::HotesConnus::charger(&donnees).unwrap();
+    h.ajouter(ecdsa);
+    h.enregistrer(&donnees).unwrap();
+    let o = hote(&donnees, &["verifier", &url]);
+    let sortie = texte(&o);
+    assert_eq!(o.status.code(), Some(0), "{sortie}");
+    assert!(sortie.contains("déjà mémorisée"), "{sortie}");
+    assert!(!sortie.contains("A CHANGÉ"), "{sortie}");
+    serveurs.arreter();
+}

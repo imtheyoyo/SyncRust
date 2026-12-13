@@ -25,10 +25,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-/// Configuration SSH d'un serveur avec la clé d'hôte donnée.
-pub(crate) fn config_ssh(cle: PrivateKey) -> Arc<Config> {
+/// Configuration SSH d'un serveur avec les clés d'hôte données (la
+/// principale d'abord).
+pub(crate) fn config_ssh(cle: PrivateKey, secondaire: PrivateKey) -> Arc<Config> {
     Arc::new(Config {
-        keys: vec![cle],
+        keys: vec![cle, secondaire],
         auth_rejection_time: Duration::from_millis(20),
         auth_rejection_time_initial: Some(Duration::ZERO),
         inactivity_timeout: Some(Duration::from_secs(300)),
@@ -265,6 +266,8 @@ impl Sftp {
             (FileMode::LNK.bits(), 0o777)
         } else if t.is_dir() {
             (FileMode::DIR.bits(), 0o755)
+        } else if self.p.pannes_sftp().fichiers_sans_type {
+            (0, 0o644)
         } else {
             (FileMode::REG.bits(), 0o644)
         };
@@ -653,6 +656,9 @@ impl SftpHandler for Sftp {
             return Err(statut(StatusCode::Failure, "la cible existe"));
         }
         std::fs::rename(&de, &vers).map_err(|e| erreur_io(&e))?;
+        if self.p.prendre_coupure_renommage() {
+            return Err(self.couper().await);
+        }
         Ok(Packet::Status(ok(id)))
     }
 }

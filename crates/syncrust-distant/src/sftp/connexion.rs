@@ -357,7 +357,14 @@ pub(crate) fn etablir(
 }
 
 /// Lit la clé d'hôte d'un serveur sans s'authentifier (`syncrust hote verifier`).
-pub(crate) fn lire_cle(cible: &CibleDistante, delai: Duration) -> Result<HoteConnu, String> {
+/// `connu` : algorithme de la clé déjà mémorisée, demandé en tête (sinon un
+/// serveur qui offre plusieurs clés en donnerait une autre, signalée à tort
+/// comme changée).
+pub(crate) fn lire_cle(
+    cible: &CibleDistante,
+    delai: Duration,
+    connu: Option<&str>,
+) -> Result<HoteConnu, String> {
     verifier_hors_tokio()?;
     let rt = runtime().map_err(|e| e.message().to_string())?;
     let constat = Arc::new(Mutex::new(None));
@@ -370,7 +377,7 @@ pub(crate) fn lire_cle(cible: &CibleDistante, delai: Duration) -> Result<HoteCon
     let _ = rt.block_on(async {
         tokio::time::timeout(
             delai,
-            client::connect(config(ordre_algorithmes(None)), adresse, verif),
+            client::connect(config(ordre_algorithmes(connu)), adresse, verif),
         )
         .await
     });

@@ -127,6 +127,9 @@ pub struct ElementDistant {
     pub mtime: Option<i64>,
     /// Date peu fiable (liste FTP `LIST` à la minute ou au jour).
     pub date_approx: bool,
+    /// Date connue au jour près seulement (ligne `LIST` au format année, sans
+    /// heure) : `mtime` est le début de ce jour.
+    pub date_au_jour: bool,
 }
 
 /// Erreur d'un emplacement. `fatale` : l'emplacement est hors d'usage (connexion
@@ -245,6 +248,39 @@ pub trait Emplacement {
         Err(ErreurEmplacement::non_pris_en_charge("liste d'un dossier"))
     }
 
+    /// Élément `chemin` lu seul (une requête : `stat`, `SIZE` + `MDTM`…),
+    /// `None` s'il est absent. Sert à relire la date d'un fichier écrit sans
+    /// relire tout son dossier. Défaut : liste du dossier parent
+    /// ([`element_par_liste`]).
+    fn lire_element(
+        &mut self,
+        chemin: &str,
+    ) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+        element_par_liste(self, chemin)
+    }
+
+    /// Nom simple venu de l'autre côté qui ne peut pas être écrit ici sous le
+    /// même nom (traduction des noms : `100%.txt`). `Some((raison,
+    /// nom_liste))` : `nom_liste` est le nom sous lequel cet emplacement liste
+    /// l'élément qui porte ce nom brut sur le serveur (`100%25.txt`). Le
+    /// moteur écarte les deux des deux côtés avant le plan (sinon l'élément
+    /// local serait refusé à la copie tandis que son équivalent serveur
+    /// serait supprimé en miroir). Défaut : `None`.
+    fn nom_intransposable(&self, nom: &str) -> Option<(String, String)> {
+        let _ = nom;
+        None
+    }
+
+    /// La racine de l'emplacement est-elle absente ? `Ok(true)` seulement si
+    /// l'absence est prouvée par le serveur (FTP 550, SFTP `NoSuchFile`) ; une
+    /// autre réponse est une erreur, jamais une absence. Le moteur refuse ainsi
+    /// un côté lu absent (la gauche, et la droite en synchro avec un état de
+    /// base) au lieu de le prendre pour un dossier vide, comme pour une gauche
+    /// locale en v0.3. Défaut : `Ok(false)`.
+    fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
+        Ok(false)
+    }
+
     /// Ouvre un fichier en lecture à partir de `position`.
     fn ouvrir_lecture(
         &mut self,
@@ -301,6 +337,21 @@ pub trait Emplacement {
     fn prendre_avertissements(&mut self) -> Vec<String> {
         Vec::new()
     }
+}
+
+/// Élément `chemin` d'après la liste de son dossier parent (nom exact).
+pub fn element_par_liste<E: Emplacement + ?Sized>(
+    e: &mut E,
+    chemin: &str,
+) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+    let chemin = chemin.trim_matches('/');
+    if chemin.is_empty() {
+        return Ok(None);
+    }
+    let (dossier, nom) = chemin.rsplit_once('/').unwrap_or(("", chemin));
+    Ok(e.lister_dossier(dossier)?
+        .into_iter()
+        .find(|x| x.nom == nom))
 }
 
 /// Exécute `plan` vers `dest` (lecture des sources par `lecteur`). Appelle

@@ -57,6 +57,9 @@ pub enum Noeud {
     Lien {
         cible: String,
     },
+    /// Élément spécial (périphérique, tube…), listé comme
+    /// [`NatureElement::Autre`].
+    Special,
 }
 
 /// Pannes simulées. `Default` : aucune panne.
@@ -88,6 +91,10 @@ pub struct PannesMemoire {
     /// Chemins relatifs dont l'écriture ou la suppression est refusée
     /// (erreur non fatale).
     pub chemins_refuses: Vec<String>,
+    /// Les listes de dossiers (`lister_dossier`) échouent (erreur non fatale)
+    /// une fois ce nombre de listes faites : liste en direct en panne après
+    /// le scan.
+    pub refuser_listes_apres: Option<usize>,
 }
 
 /// Compteur des appels reçus.
@@ -101,6 +108,8 @@ pub struct Appels {
     pub renommages: usize,
     pub poses_date: usize,
     pub restaurations: usize,
+    /// Lectures d'un seul élément (`lire_element`).
+    pub elements: usize,
 }
 
 impl Appels {
@@ -335,6 +344,14 @@ impl EmplacementMemoire {
         let _ = self.etat().creer_dossiers(&normaliser(chemin));
     }
 
+    /// Ajoute un élément spécial (parents créés).
+    pub fn ajouter_special(&self, chemin: &str) {
+        let chemin = normaliser(chemin);
+        let mut e = self.etat();
+        let _ = e.creer_dossiers(parent(&chemin));
+        e.noeuds.insert(chemin, Noeud::Special);
+    }
+
     /// Ajoute un lien symbolique (parents créés).
     pub fn ajouter_lien(&self, chemin: &str, cible: &str) {
         let chemin = normaliser(chemin);
@@ -523,7 +540,7 @@ impl Emplacement for EmplacementMemoire {
         }
         if matches!(
             e.noeuds.get(&chemin),
-            Some(Noeud::Dossier { .. } | Noeud::Lien { .. })
+            Some(Noeud::Dossier { .. } | Noeud::Lien { .. } | Noeud::Special)
         ) {
             return Err(ErreurEmplacement::simple(format!(
                 "{chemin} existe et n'est pas un fichier"
@@ -669,6 +686,14 @@ impl Emplacement for EmplacementMemoire {
         let mut e = self.etat();
         e.appels.listes += 1;
         e.verifier_connexion()?;
+        if e.pannes
+            .refuser_listes_apres
+            .is_some_and(|n| e.appels.listes > n)
+        {
+            return Err(ErreurEmplacement::simple(format!(
+                "{chemin} : liste refusée (panne simulée)"
+            )));
+        }
         if chemin.is_empty() && !e.racine_existe {
             return Ok(Vec::new());
         }
@@ -691,6 +716,7 @@ impl Emplacement for EmplacementMemoire {
                         arrondir(*mtime),
                     ),
                     Noeud::Lien { .. } => (NatureElement::Lien, 0, None),
+                    Noeud::Special => (NatureElement::Autre, 0, None),
                 };
                 ElementDistant {
                     nom: nom_simple(k).to_string(),
@@ -698,9 +724,47 @@ impl Emplacement for EmplacementMemoire {
                     taille,
                     mtime,
                     date_approx: approx && nature != NatureElement::Lien,
+                    date_au_jour: false,
                 }
             })
             .collect())
+    }
+
+    fn lire_element(
+        &mut self,
+        chemin: &str,
+    ) -> std::result::Result<Option<ElementDistant>, ErreurEmplacement> {
+        let chemin = normaliser(chemin);
+        let mut e = self.etat();
+        e.appels.elements += 1;
+        e.verifier_connexion()?;
+        let approx = e.dates_approx;
+        let arrondir = |m: Option<i64>| m.map(|t| if approx { t - t.rem_euclid(60) } else { t });
+        let (nature, taille, mtime) = match e.noeuds.get(&chemin) {
+            None => return Ok(None),
+            Some(Noeud::Dossier { mtime }) => (NatureElement::Dossier, 0, arrondir(*mtime)),
+            Some(Noeud::Fichier { contenu, mtime }) => (
+                NatureElement::Fichier,
+                contenu.len() as u64,
+                arrondir(*mtime),
+            ),
+            Some(Noeud::Lien { .. }) => (NatureElement::Lien, 0, None),
+            Some(Noeud::Special) => (NatureElement::Autre, 0, None),
+        };
+        Ok(Some(ElementDistant {
+            nom: nom_simple(&chemin).to_string(),
+            nature,
+            taille,
+            mtime,
+            date_approx: approx && nature != NatureElement::Lien,
+            date_au_jour: false,
+        }))
+    }
+
+    fn racine_absente(&mut self) -> std::result::Result<bool, ErreurEmplacement> {
+        let e = self.etat();
+        e.verifier_connexion()?;
+        Ok(!e.racine_existe)
     }
 
     fn ouvrir_lecture(

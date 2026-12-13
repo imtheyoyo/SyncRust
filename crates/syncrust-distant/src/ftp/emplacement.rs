@@ -1,7 +1,7 @@
 //! Emplacement FTP/FTPS : implémentation du trait `Emplacement` (voir le
 //! module parent pour les règles).
 
-use super::liste::{analyser_list, analyser_mlsd, formater_date, reponse_mdtm, LigneListe};
+use super::liste::{formater_date, lire_list, lire_mlsd, reponse_mdtm, Ligne, LigneListe};
 use super::{connecter, est_coupure, Flux, Fonctions, Parametres};
 use crate::noms;
 use crate::tls::ConfigTls;
@@ -62,6 +62,10 @@ pub struct EmplacementFtp {
     relue: bool,
     /// Plus aucune pose tentée (échec ou relecture différente).
     pose_abandonnee: bool,
+    /// Code de la dernière réponse de refus du serveur (`avec`), `None` après
+    /// un succès ou une erreur sans code : distingue « absent » (550) des
+    /// autres refus.
+    dernier_code: Option<u32>,
 }
 
 impl std::fmt::Debug for EmplacementFtp {
@@ -140,6 +144,7 @@ impl EmplacementFtp {
             natures: HashMap::new(),
             dossiers: HashSet::new(),
             methodes_en_echec: Vec::new(),
+            dernier_code: None,
         })
     }
 
@@ -217,9 +222,11 @@ impl EmplacementFtp {
             match op(f) {
                 Ok(r) => {
                     self.derniere_activite = Instant::now();
+                    self.dernier_code = None;
                     return Ok(r);
                 }
                 Err(e) if est_coupure(&e) => {
+                    self.dernier_code = None;
                     self.flux = None;
                     coupures += 1;
                     if coupures > self.p.options.essais {
@@ -228,6 +235,10 @@ impl EmplacementFtp {
                 }
                 Err(e) => {
                     self.derniere_activite = Instant::now();
+                    self.dernier_code = match &e {
+                        FtpError::UnexpectedResponse(r) => Some(r.status.code()),
+                        _ => None,
+                    };
                     return Err(self.simple(contexte, &e));
                 }
             }
@@ -237,6 +248,16 @@ impl EmplacementFtp {
     /// Chemin absolu sur le serveur d'un chemin relatif du moteur (retraduit).
     fn distant(&self, rel: &str) -> Res<String> {
         let rel = normaliser(rel);
+        // CR, LF ou NUL dans un nom permettrait d'injecter une commande FTP ;
+        // `.` et `..` sortiraient de la racine (comme SFTP `chemin()`).
+        if rel
+            .split('/')
+            .any(|c| c == "." || c == ".." || c.chars().any(char::is_control))
+        {
+            return Err(ErreurEmplacement::simple(format!(
+                "chemin invalide : {rel:?}"
+            )));
+        }
         let serveur = if self.p.options.traduire_noms {
             noms::chemin_vers_serveur(&rel).map_err(ErreurEmplacement::simple)?
         } else {
@@ -255,29 +276,39 @@ impl EmplacementFtp {
         Ok(())
     }
 
-    /// Taille d'un fichier (`SIZE`) ; `None` s'il est absent (ou pas un fichier).
+    /// Le dernier refus du serveur prouve-t-il l'absence (550) ?
+    fn refus_absent(&self) -> bool {
+        self.dernier_code == Some(550)
+    }
+
+    /// Taille d'un fichier (`SIZE`) ; `None` s'il est absent ou n'est pas un
+    /// fichier (réponse 550). Un autre refus est une erreur : jamais pris pour
+    /// une absence.
     fn taille_abs(&mut self, chemin: &str) -> Res<Option<u64>> {
         let c = chemin.to_string();
-        match self.avec(chemin, |f| f.size(&c)) {
+        match self.avec(&format!("taille de {chemin}"), |f| f.size(&c)) {
             Ok(n) => Ok(Some(n as u64)),
             Err(e) if e.fatale => Err(e),
-            Err(_) => Ok(None),
+            Err(_) if self.refus_absent() => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
-    /// Le dossier existe-t-il (`CWD`) ?
+    /// Le dossier existe-t-il (`CWD`) ? Faux seulement sur une réponse 550 ;
+    /// un autre refus est une erreur.
     fn dossier_existe_abs(&mut self, chemin: &str) -> Res<bool> {
         if self.dossiers.contains(chemin) {
             return Ok(true);
         }
         let c = chemin.to_string();
-        match self.avec(chemin, |f| f.cwd(&c)) {
+        match self.avec(&format!("accès au dossier {chemin}"), |f| f.cwd(&c)) {
             Ok(()) => {
                 self.dossiers.insert(chemin.to_string());
                 Ok(true)
             }
             Err(e) if e.fatale => Err(e),
-            Err(_) => Ok(false),
+            Err(_) if self.refus_absent() => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -340,6 +371,31 @@ impl EmplacementFtp {
         self.avec(&format!("suppression de {chemin}"), |f| f.rm(&c))
     }
 
+    /// Éléments d'une liste. Une seule ligne non reconnue rend le dossier
+    /// illisible (erreur non fatale : le scan l'écarte des deux côtés, avec
+    /// un avertissement) : ignorer la ligne ferait passer l'élément pour
+    /// absent du serveur, donc copié par-dessus ou, en synchro, supprimé.
+    fn retenir_lignes(
+        chemin: &str,
+        brut: &[String],
+        lire: impl Fn(&str) -> Ligne,
+    ) -> Res<Vec<LigneListe>> {
+        let mut sortie = Vec::with_capacity(brut.len());
+        for l in brut {
+            match lire(l) {
+                Ligne::Element(e) => sortie.push(e),
+                Ligne::Ignoree => {}
+                Ligne::Illisible => {
+                    let ligne: String = l.trim_end().chars().take(120).collect();
+                    return Err(ErreurEmplacement::simple(format!(
+                        "liste de {chemin} : ligne non reconnue « {ligne} »"
+                    )));
+                }
+            }
+        }
+        Ok(sortie)
+    }
+
     /// Liste brute d'un dossier absolu (MLSD ou LIST).
     fn lignes(&mut self, chemin: &str) -> Res<Vec<LigneListe>> {
         let mlsd = match self.p.options.liste {
@@ -350,7 +406,7 @@ impl EmplacementFtp {
         let c = chemin.to_string();
         if mlsd {
             match self.avec(chemin, |f| f.mlsd(Some(&c))) {
-                Ok(l) => return Ok(l.iter().filter_map(|x| analyser_mlsd(x)).collect()),
+                Ok(l) => return Self::retenir_lignes(chemin, &l, lire_mlsd),
                 Err(e) if e.fatale || self.p.options.liste == ModeListe::Mlsd => return Err(e),
                 Err(e) => {
                     // MLSD annoncé mais refusé : repli sur LIST pour la suite.
@@ -373,10 +429,7 @@ impl EmplacementFtp {
             f.list(None)
         })?;
         let maintenant = secondes(SystemTime::now());
-        let mut sortie: Vec<LigneListe> = brut
-            .iter()
-            .filter_map(|l| analyser_list(l, maintenant))
-            .collect();
+        let mut sortie = Self::retenir_lignes(chemin, &brut, |l| lire_list(l, maintenant))?;
         if self.p.options.mdtm_par_fichier {
             for l in sortie
                 .iter_mut()
@@ -389,6 +442,7 @@ impl EmplacementFtp {
                         if let Some(t) = reponse_mdtm(&String::from_utf8_lossy(&r.body)) {
                             l.mtime = Some(t);
                             l.date_approx = false;
+                            l.date_au_jour = false;
                         }
                     }
                     Err(e) if e.fatale => return Err(e),
@@ -862,8 +916,11 @@ impl Emplacement for EmplacementFtp {
             Ok(l) => l,
             Err(e) if e.fatale => return Err(e),
             Err(e) => {
+                // Racine absente (550 prouvé par CWD) : liste vide, créée
+                // ensuite par creer_dossier(""). Le moteur refuse un côté lu
+                // absent avant le scan (`racine_absente`). Tout autre refus
+                // reste une erreur.
                 if rel.is_empty() && !self.dossier_existe_abs(&abs)? {
-                    // Racine absente : liste vide (créée ensuite par creer_dossier("")).
                     return Ok(Vec::new());
                 }
                 return Err(ErreurEmplacement::simple(format!(
@@ -906,9 +963,44 @@ impl Emplacement for EmplacementFtp {
                 taille: l.taille,
                 mtime: l.mtime.map(|t| t - decalage),
                 date_approx: l.date_approx,
+                date_au_jour: l.date_au_jour,
             });
         }
         Ok(sortie)
+    }
+
+    fn lire_element(&mut self, chemin: &str) -> Res<Option<ElementDistant>> {
+        let rel = normaliser(chemin);
+        if rel.is_empty() {
+            return Ok(None);
+        }
+        let abs = self.distant(&rel)?;
+        // Fichier : SIZE puis MDTM ; sinon (dossier, absent…) : liste du parent.
+        let Some(taille) = self.taille_abs(&abs)? else {
+            return syncrust_core::emplacement::element_par_liste(self, &rel);
+        };
+        let mtime = self.lire_date_abs(&abs)?;
+        Ok(Some(ElementDistant {
+            nom: rel
+                .rsplit_once('/')
+                .map_or(rel.as_str(), |(_, n)| n)
+                .to_string(),
+            nature: NatureElement::Fichier,
+            taille,
+            mtime,
+            date_approx: mtime.is_none(),
+            date_au_jour: false,
+        }))
+    }
+
+    fn nom_intransposable(&self, nom: &str) -> Option<(String, String)> {
+        (self.p.options.traduire_noms && noms::retraduire(nom).is_none())
+            .then(|| (noms::refus(nom), noms::traduire(nom)))
+    }
+
+    fn racine_absente(&mut self) -> Res<bool> {
+        let racine = self.racine.clone();
+        Ok(!self.dossier_existe_abs(&racine)?)
     }
 
     fn ouvrir_lecture(&mut self, chemin: &str, position: u64) -> Res<Box<dyn Source + '_>> {
@@ -993,7 +1085,9 @@ impl Emplacement for EmplacementFtp {
                     Ok(()) => format!("reste d'une exécution interrompue supprimé : {m}"),
                     Err(e) => format!("reste d'une exécution interrompue non supprimé : {m} ({e})"),
                 },
-                _ => match self.renommer_abs(&m_abs, &x_abs) {
+                // Jamais de RNTO vers un X dont l'absence n'est pas prouvée.
+                Err(e) => format!("restauration de {x} impossible : absence non vérifiée ({e})"),
+                Ok(false) => match self.renommer_abs(&m_abs, &x_abs) {
                     Ok(()) => {
                         self.noter_nature(&x, false);
                         format!("ancien contenu de {x} restauré (exécution interrompue)")

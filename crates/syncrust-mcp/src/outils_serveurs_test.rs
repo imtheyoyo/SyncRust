@@ -35,7 +35,7 @@ fn verrou() -> MutexGuard<'static, Option<Demarres>> {
 }
 
 /// Champs de [`Pannes`] acceptés par `syncrust_serveurs_test_configurer`.
-const CHAMPS_BOOL: [&str; 11] = [
+const CHAMPS_BOOL: [&str; 16] = [
     "une_fois",
     "refuser_connexions",
     "refuser_connexions_apres_coupure",
@@ -47,6 +47,11 @@ const CHAMPS_BOOL: [&str; 11] = [
     "sans_posix_rename",
     "refuser_renommage_ecrasant",
     "exiger_tls",
+    "refuser_size",
+    "list_mois_allemands",
+    "lignes_illisibles",
+    "fichiers_sans_type",
+    "couper_apres_renommage",
 ];
 
 /// Outils de ce module.
@@ -115,6 +120,14 @@ pub fn liste() -> Vec<Value> {
 }
 
 /// Appelle un outil de ce module ; `None` s'il n'en fait pas partie.
+/// Clé `[127.0.0.1]:port` du serveur SFTP de test démarré par ce processus,
+/// le cas échéant (seul hôte que `syncrust_hote_oublier` peut oublier).
+pub fn hote_sftp_actif() -> Option<String> {
+    verrou()
+        .as_ref()
+        .map(|d| format!("[127.0.0.1]:{}", d.serveurs.infos().sftp))
+}
+
 pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Option<Result<Value, String>> {
     let f: fn(&Value, &Path, &Config) -> Result<Value, String> = match nom {
         "syncrust_serveurs_test_demarrer" => demarrer,
@@ -212,6 +225,11 @@ fn pannes_json(p: &Pannes) -> Value {
         "corrompre_une_ecriture": p.corrompre_une_ecriture,
         "latence_ms": p.latence_ms,
         "dates_millisecondes": p.dates_millisecondes,
+        "refuser_size": p.refuser_size,
+        "list_mois_allemands": p.list_mois_allemands,
+        "lignes_illisibles": p.lignes_illisibles,
+        "fichiers_sans_type": p.fichiers_sans_type,
+        "couper_apres_renommage": p.couper_apres_renommage,
     })
 }
 
@@ -392,6 +410,11 @@ fn lire_pannes(a: &Value) -> Result<Pannes, String> {
         corrompre_une_ecriture: booleen(a, "corrompre_une_ecriture")?,
         latence_ms: latence as u32,
         dates_millisecondes: booleen(a, "dates_millisecondes")?,
+        refuser_size: booleen(a, "refuser_size")?,
+        list_mois_allemands: booleen(a, "list_mois_allemands")?,
+        lignes_illisibles: booleen(a, "lignes_illisibles")?,
+        fichiers_sans_type: booleen(a, "fichiers_sans_type")?,
+        couper_apres_renommage: booleen(a, "couper_apres_renommage")?,
     })
 }
 

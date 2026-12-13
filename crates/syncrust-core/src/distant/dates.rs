@@ -13,7 +13,7 @@
 //!   chemin (minuscules, `/`).
 //! - **Substitution** : si la taille et la date observée de l'entrée
 //!   correspondent à la ligne (à la minute près quand la date de l'entrée est
-//!   approximative), `mtime` devient `reference` et `date_approx` passe à faux.
+//!   approximative, au jour près pour une ligne `LIST` sans heure), `mtime` devient `reference` et `date_approx` passe à faux.
 //!   Si la taille ou la date a changé, le fichier a été modifié sur le
 //!   serveur : l'entrée garde sa date observée, plus récente, et sa date est
 //!   considérée comme fiable (`date_approx` faux) ; elle est donc vue comme
@@ -148,7 +148,10 @@ pub fn chemin_table(profil: &Profil) -> Option<PathBuf> {
 /// La date observée de l'entrée est-elle celle de la ligne ? À la minute près
 /// quand la date de l'entrée vient d'une liste approximative.
 fn observe_correspond(e: &crate::scan::Entree, l: &LigneDate) -> bool {
-    if e.date_approx {
+    if e.date_au_jour {
+        // Ligne `LIST` sans heure : la date observée tombe dans ce jour.
+        (e.mtime..e.mtime + 86_400).contains(&l.observe)
+    } else if e.date_approx {
         e.mtime.div_euclid(60) == l.observe.div_euclid(60)
     } else {
         e.mtime == l.observe
@@ -218,6 +221,7 @@ impl TableDates {
             if e.taille == l.taille && observe_correspond(e, l) {
                 e.mtime = l.reference;
                 e.date_approx = false;
+                e.date_au_jour = false;
             } else if e.mtime != 0 {
                 // Modifié sur le serveur depuis notre écriture : sa date
                 // observée est celle de la modification.
@@ -402,6 +406,24 @@ mod tests {
         let mut c = carte(&[("a", 1, 6_000, false)]);
         t.substituer(CoteProfil::Droite, &mut c);
         assert_eq!(c["a"].mtime, 6_000);
+    }
+
+    #[test]
+    fn date_au_jour_pres_pour_une_liste_sans_heure() {
+        // Écrit le 14/11/2023 à 22:13:20, listé plus tard « Nov 14  2023 ».
+        let jour = 1_699_920_000; // 14/11/2023 00:00:00 UTC
+        let mut t = TableDates::default();
+        t.noter(CoteProfil::Droite, "a", 1, 1_700_000_000, 100, 2);
+        let mut c = carte(&[("a", 1, jour, true)]);
+        c.get_mut("a").unwrap().date_au_jour = true;
+        t.substituer(CoteProfil::Droite, &mut c);
+        assert_eq!(c["a"].mtime, 100);
+        assert!(!c["a"].date_approx && !c["a"].date_au_jour);
+        // Autre jour : modifié sur le serveur.
+        let mut c = carte(&[("a", 1, jour + 86_400, true)]);
+        c.get_mut("a").unwrap().date_au_jour = true;
+        t.substituer(CoteProfil::Droite, &mut c);
+        assert_eq!(c["a"].mtime, jour + 86_400);
     }
 
     #[test]

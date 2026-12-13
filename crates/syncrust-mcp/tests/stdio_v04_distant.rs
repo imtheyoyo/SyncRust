@@ -583,7 +583,14 @@ fn hotes_lister_et_oublier_sans_hote_connu_et_hote_invalide() {
     let (_t, r) = racine();
     let mut m = Mcp::demarrer(&r);
     assert!(m.hotes().is_empty());
-    let o = m.ok("syncrust_hote_oublier", json!({"hote":"[nas.local]:22"}));
+    // Un hôte autre que le serveur SFTP de test démarré : refus clair (la
+    // vérification des clés d'hôte ne se contourne pas par l'agent).
+    let e = m
+        .appel("syncrust_hote_oublier", json!({"hote":"[nas.local]:22"}))
+        .unwrap_err();
+    assert!(e.contains("serveur SFTP de test démarré"), "{e}");
+    assert!(e.contains("syncrust hote oublier"), "{e}");
+    let o = m.ok("syncrust_hote_oublier", json!({"hote":m.cle_hote()}));
     assert_eq!(o["oublie"], false);
     assert!(!r.join("data/hotes_connus").exists(), "rien d'écrit");
     let e = m.appel("syncrust_hote_oublier", json!({})).unwrap_err();

@@ -95,8 +95,11 @@ pub fn executer(donnees: Option<PathBuf>, c: CommandeHote) -> Result<i32, String
             let cible = cible_sftp(&url)?;
             let d = dossier(donnees)?;
             let mut hotes = HotesConnus::charger(&d).map_err(|e| e.to_string())?;
-            let recue =
-                syncrust_distant::sftp::lire_cle_hote(&cible, delai).map_err(|e| e.to_string())?;
+            let algorithme = hotes
+                .chercher(&cible.cle_hote())
+                .map(|h| h.algorithme.clone());
+            let recue = syncrust_distant::sftp::lire_cle_hote(&cible, delai, algorithme.as_deref())
+                .map_err(|e| e.to_string())?;
             println!("Hôte : {}", recue.hote);
             println!("Algorithme : {}", recue.algorithme);
             println!("Empreinte : {}", recue.empreinte);

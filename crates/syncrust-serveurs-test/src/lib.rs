@@ -138,6 +138,20 @@ pub struct Pannes {
     pub latence_ms: u32,
     /// FTP : dates `MDTM` et `MLSD` avec millisecondes.
     pub dates_millisecondes: bool,
+    /// FTP : `SIZE` répond toujours 502 (commande non disponible) : un refus
+    /// qui ne prouve pas l'absence du fichier.
+    pub refuser_size: bool,
+    /// FTP : `LIST` donne les mois en allemand (`Mär`, `Mai`, `Okt`, `Dez`).
+    pub list_mois_allemands: bool,
+    /// FTP : un élément dont le nom contient « illisible » est listé sur une
+    /// ligne non reconnue (`LIST` : type `?` ; `MLSD` : sans fait `type`).
+    pub lignes_illisibles: bool,
+    /// SFTP : le mode des fichiers ordinaires n'a pas de bits de type
+    /// (permissions seules, la taille reste donnée).
+    pub fichiers_sans_type: bool,
+    /// SFTP : le prochain `posix-rename` est fait, puis la session est
+    /// coupée sans réponse (une seule fois).
+    pub couper_apres_renommage: bool,
 }
 
 /// Compte de test (mot de passe en clair, effacé à la destruction).
@@ -175,6 +189,9 @@ pub struct InfosServeurs {
     pub sftp: u16,
     /// Empreinte de la clé d'hôte SFTP : `SHA256:…` (comme `ssh-keygen -lf`).
     pub empreinte_cle_hote: String,
+    /// Empreinte de la seconde clé d'hôte SFTP (ECDSA P-256), offerte après
+    /// la principale : un client qui préfère l'ECDSA la reçoit.
+    pub empreinte_cle_hote_ecdsa: String,
     /// SHA-256 du certificat FTPS, hexadécimal minuscule sans séparateur.
     pub empreinte_certificat: String,
     /// Comptes : `ftptest` (FTP), `sftptest` (mot de passe ou clé chiffrée),
@@ -232,6 +249,11 @@ impl Partage {
         };
         let mut p = verrou(m);
         std::mem::take(&mut p.corrompre_une_ecriture)
+    }
+
+    /// Prend (et désarme) la coupure après un renommage (SFTP).
+    pub(crate) fn prendre_coupure_renommage(&self) -> bool {
+        std::mem::take(&mut verrou(&self.pannes_sftp).couper_apres_renommage)
     }
 
     /// Enregistre qu'une coupure vient d'être injectée.
@@ -320,6 +342,7 @@ impl Serveurs {
 
         let tls = materiel::certificat(&dossier_etat, false)?;
         let hote = materiel::cle_hote(&dossier_etat, false)?;
+        let hote_ecdsa = materiel::cle_hote_ecdsa(&dossier_etat)?;
         let secrets = materiel::secrets(&dossier_etat)?;
         let cles = materiel::cles_clientes(&base.join("cles"), &secrets.phrase)?;
 
@@ -360,7 +383,7 @@ impl Serveurs {
             compte_ftp,
             comptes_sftp,
             tls: Mutex::new(tls.config),
-            ssh: Mutex::new(sftp::config_ssh(hote.cle)),
+            ssh: Mutex::new(sftp::config_ssh(hote.cle, hote_ecdsa.cle)),
         });
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -390,6 +413,7 @@ impl Serveurs {
             ftps_implicite: p_impl,
             sftp: p_sftp,
             empreinte_cle_hote: hote.empreinte,
+            empreinte_cle_hote_ecdsa: hote_ecdsa.empreinte,
             empreinte_certificat: tls.empreinte,
             comptes: vec![
                 compte("ftp", materiel::UTILISATEUR_FTP, &secrets.ftp, None, None),
@@ -454,7 +478,8 @@ impl Serveurs {
             Regeneration::CleHote => {
                 let h = materiel::cle_hote(&self.dossier_etat, true)?;
                 self.infos.empreinte_cle_hote = h.empreinte;
-                *verrou(&self.partage.ssh) = sftp::config_ssh(h.cle);
+                let ecdsa = materiel::cle_hote_ecdsa(&self.dossier_etat)?;
+                *verrou(&self.partage.ssh) = sftp::config_ssh(h.cle, ecdsa.cle);
             }
             Regeneration::Certificat => {
                 let t = materiel::certificat(&self.dossier_etat, true)?;

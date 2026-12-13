@@ -272,13 +272,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                         continue;
                     }
                 };
-                // Emplacement hors d'usage : exécution interrompue.
-                self.erreur(j, message.clone());
+                // Emplacement hors d'usage : exécution interrompue. Une seule
+                // ligne au journal (le message d'abandon reprend l'erreur).
                 let abandon = if message.contains("exécution interrompue") {
-                    message
+                    message.clone()
                 } else {
                     format!("{message} : exécution interrompue")
                 };
+                self.r.erreurs.push(message);
                 j.erreur(&abandon);
                 j.info(&format!("{restantes} action(s) non exécutée(s)"));
                 self.r.abandon = Some(abandon);
@@ -432,6 +433,85 @@ impl<'p, 'e> Execution<'p, 'e> {
         self.listes[rang(c)].retain(|k, _| k != dossier && !k.starts_with(&prefixe));
     }
 
+    /// Met à jour EN PLACE la liste gardée du dossier parent de `chemin`, sans
+    /// la relire (sinon chaque copie relirait tout le dossier : O(n²)).
+    /// `Some(el)` ajoute l'élément ou remplace celui du même nom (un dossier
+    /// déjà présent est gardé tel quel) ; `None` le retire. Parent gardé comme
+    /// absent ou illisible : sa liste est oubliée (relue au besoin) ; parent
+    /// non gardé : rien.
+    fn noter_dans_liste(&mut self, c: CoteProfil, chemin: &str, el: Option<ElementDistant>) {
+        let (dossier, nom) = (parent(chemin), nom_simple(chemin));
+        let Some(gardee) = self.listes[rang(c)].get_mut(dossier) else {
+            return;
+        };
+        let Some(l) = gardee.as_mut() else {
+            self.listes[rang(c)].remove(dossier);
+            return;
+        };
+        let pos = l.iter().position(|e| e.nom == nom);
+        match (el, pos) {
+            (Some(e), Some(i))
+                if !(e.nature == NatureElement::Dossier
+                    && l[i].nature == NatureElement::Dossier) =>
+            {
+                l[i] = e
+            }
+            (Some(_), Some(_)) => {}
+            (Some(e), None) => l.push(e),
+            (None, Some(i)) => {
+                l.remove(i);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Fichier `chemin` écrit ou déplacé : noté dans la liste de son dossier.
+    fn noter_fichier(&mut self, c: CoteProfil, chemin: &str, taille: u64, mtime: i64) {
+        self.noter_dans_liste(
+            c,
+            chemin,
+            Some(ElementDistant {
+                nom: nom_simple(chemin).to_string(),
+                nature: NatureElement::Fichier,
+                taille,
+                mtime: Some(mtime),
+                date_approx: false,
+                date_au_jour: false,
+            }),
+        );
+    }
+
+    /// Dossier `chemin` présent (créé au besoin) : noté dans la liste de son
+    /// parent, ancêtres compris.
+    fn noter_dossier(&mut self, c: CoteProfil, chemin: &str) {
+        let mut courant = String::new();
+        for nom in chemin.split('/').filter(|s| !s.is_empty()) {
+            courant = joindre(&courant, nom);
+            // Gardé comme absent : il existe désormais (relu au besoin).
+            if matches!(self.listes[rang(c)].get(&courant), Some(None)) {
+                self.listes[rang(c)].remove(&courant);
+            }
+            self.noter_dans_liste(
+                c,
+                &courant,
+                Some(ElementDistant {
+                    nom: nom.to_string(),
+                    nature: NatureElement::Dossier,
+                    taille: 0,
+                    mtime: None,
+                    date_approx: false,
+                    date_au_jour: false,
+                }),
+            );
+        }
+    }
+
+    /// Version `v` créée (ancien contenu déplacé) : notée avec son dossier.
+    fn noter_version(&mut self, c: CoteProfil, v: &str, taille: u64) {
+        self.noter_dossier(c, parent(v));
+        self.noter_fichier(c, v, taille, 0);
+    }
+
     /// Élément `chemin` d'après la liste de son dossier (nom exact, sinon
     /// insensible à la casse).
     fn element_brut(&mut self, c: CoteProfil, chemin: &str) -> Res<Option<ElementDistant>> {
@@ -459,6 +539,33 @@ impl<'p, 'e> Execution<'p, 'e> {
             Some(e) => Ok(Some(e)),
             None => self.element_brut(c, &format!("{chemin}{SUFFIXE_MISE_DE_COTE}")),
         }
+    }
+
+    /// Chemin sous lequel écrire `chemin` du côté `c` : chaque composant déjà
+    /// présent garde son nom réel (nom exact, sinon insensible à la casse,
+    /// comme la clé du scan) ; les composants absents gardent celui de la
+    /// source.
+    fn chemin_reel(&mut self, c: CoteProfil, chemin: &str) -> Res<String> {
+        let mut reel = String::new();
+        let mut present = true;
+        for nom in chemin.split('/').filter(|s| !s.is_empty()) {
+            let trouve = if present {
+                self.liste(c, &reel)?.and_then(|l| {
+                    l.iter()
+                        .find(|e| e.nom == nom)
+                        .or_else(|| {
+                            let bas = nom.to_lowercase();
+                            l.iter().find(|e| e.nom.to_lowercase() == bas)
+                        })
+                        .map(|e| e.nom.clone())
+                })
+            } else {
+                None
+            };
+            present = trouve.is_some();
+            reel = joindre(&reel, trouve.as_deref().unwrap_or(nom));
+        }
+        Ok(reel)
     }
 
     /// Refuse un chemin dont un composant (le dernier compris si
@@ -498,6 +605,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                     taille: e.taille,
                     mtime,
                     date_approx: e.date_approx,
+                    date_au_jour: e.date_au_jour,
                     ..Entree::default()
                 },
             );
@@ -532,7 +640,7 @@ impl<'p, 'e> Execution<'p, 'e> {
     /// Purge les anciennes versions de `chemin` (un échec : avertissement).
     fn purger(&mut self, c: CoteProfil, chemin: &str, j: &mut Journal) -> Res<()> {
         let dossier = versions::dossier_versions_relatif(chemin, &self.p.versions);
-        self.oublier(c, &dossier);
+        // Liste gardée, tenue à jour en place (`noter_version`).
         let noms: Vec<String> = self
             .liste(c, &dossier)?
             .unwrap_or_default()
@@ -547,7 +655,8 @@ impl<'p, 'e> Execution<'p, 'e> {
             versions::maintenant_local(),
         );
         for nom in a_purger {
-            if let Err(e) = self.e(c).supprimer(&joindre(&dossier, &nom), false) {
+            let version = joindre(&dossier, &nom);
+            if let Err(e) = self.e(c).supprimer(&version, false) {
                 if e.fatale {
                     return Err(Echec::Fatale(e.message));
                 }
@@ -557,10 +666,11 @@ impl<'p, 'e> Execution<'p, 'e> {
                     e.message
                 );
                 self.avertir(j, msg);
+                self.oublier(c, &dossier);
                 break;
             }
+            self.noter_dans_liste(c, &version, None);
         }
-        self.oublier(c, &dossier);
         Ok(())
     }
 
@@ -579,22 +689,24 @@ impl<'p, 'e> Execution<'p, 'e> {
         Ok(())
     }
 
-    /// Note dans la table des dates un fichier écrit côté distant.
+    /// Note dans la table des dates un fichier écrit côté distant ; renvoie
+    /// la date observée (relue sur ce seul fichier si elle n'a pas été posée).
     fn noter_date(
         &mut self,
         c: CoteProfil,
         chemin: &str,
         meta: &MetaSource,
         posee: bool,
-    ) -> Res<()> {
+    ) -> Res<i64> {
         let reference = secondes_systeme(meta.mtime);
         let observe = if posee {
             reference
         } else {
-            self.oublier(c, parent(chemin));
-            self.element_brut(c, chemin)?
-                .and_then(|e| e.mtime)
-                .unwrap_or(0)
+            match self.e(c).lire_element(chemin) {
+                Ok(e) => e.and_then(|e| e.mtime).unwrap_or(0),
+                Err(e) if e.fatale => return Err(Echec::Fatale(e.message)),
+                Err(_) => 0,
+            }
         };
         self.suivi.dates.noter(
             c,
@@ -604,13 +716,16 @@ impl<'p, 'e> Execution<'p, 'e> {
             reference,
             self.p.tolerance_s,
         );
-        Ok(())
+        Ok(observe)
     }
 
     // ---------- actions ----------
 
     fn creer_dossier(&mut self, c: CoteProfil, chemin: &str, j: &mut Journal) -> Res<()> {
         j.detail(&format!("Création du dossier ({}) : {chemin}", c.nom()));
+        // Parents existants sous leur nom réel (voir `chemin_reel`).
+        let reel = self.chemin_reel(c, chemin)?;
+        let chemin = reel.as_str();
         match self.verifier_sans_lien(c, chemin, true) {
             Err(Echec::Simple(m)) => {
                 self.erreur(j, format!("Création du dossier {chemin} refusée : {m}"));
@@ -630,14 +745,19 @@ impl<'p, 'e> Execution<'p, 'e> {
             autre => autre?,
         }
         let res = self.e(c).creer_dossier(chemin);
-        self.oublier(c, parent(chemin));
         match res {
-            Ok(()) => self.r.dossiers_crees += 1,
+            Ok(()) => {
+                self.noter_dossier(c, chemin);
+                self.r.dossiers_crees += 1
+            }
             Err(e) if e.fatale => return Err(Echec::Fatale(e.message)),
-            Err(e) => self.erreur(
-                j,
-                format!("Création du dossier {chemin} impossible : {}", e.message),
-            ),
+            Err(e) => {
+                self.oublier(c, parent(chemin));
+                self.erreur(
+                    j,
+                    format!("Création du dossier {chemin} impossible : {}", e.message),
+                )
+            }
         }
         Ok(())
     }
@@ -671,13 +791,24 @@ impl<'p, 'e> Execution<'p, 'e> {
                 return Ok(());
             }
         };
+        // Écrit sous le nom déjà présent côté destination (dossiers compris) :
+        // sur un serveur sensible à la casse, `Photo.JPG` ne doit pas créer un
+        // doublon à côté de `photo.jpg` (collision perpétuelle ensuite).
+        let cible = self.chemin_reel(dst, chemin)?;
+        let cible = cible.as_str();
         let remplace = self
-            .element(dst, chemin)?
+            .element(dst, cible)?
             .is_some_and(|e| e.nature == NatureElement::Fichier);
-        let versionne = remplace && self.doit_versionner(dst, true, chemin);
-        let dossier_versions = versions::dossier_versions_relatif(chemin, &self.p.versions);
-        let controle = self.verifier_sans_lien(dst, chemin, true).and_then(|_| {
-            if versionne {
+        // La version ne dépend pas de la liste en direct (une liste en panne
+        // ferait croire à une création et perdre l'ancien contenu) : elle est
+        // toujours proposée quand le côté est versionné, et l'emplacement
+        // l'ignore si le fichier final est absent. `remplace` ne sert qu'au
+        // compte de la simulation.
+        let versionner = self.doit_versionner(dst, true, cible);
+        let versionne = remplace && versionner;
+        let dossier_versions = versions::dossier_versions_relatif(cible, &self.p.versions);
+        let controle = self.verifier_sans_lien(dst, cible, true).and_then(|_| {
+            if versionner {
                 self.verifier_sans_lien(dst, &dossier_versions, true)
             } else {
                 Ok(())
@@ -708,7 +839,7 @@ impl<'p, 'e> Execution<'p, 'e> {
         }
         // Dossier parent absent (ne devrait pas arriver : le plan crée les
         // dossiers d'abord) : créé sans être compté, comme en v0.3.
-        let dossier = parent(chemin).to_string();
+        let dossier = parent(cible).to_string();
         if !dossier.is_empty() && self.liste(dst, &dossier)?.is_none() {
             if let Err(e) = self.e(dst).creer_dossier(&dossier) {
                 let echec = Echec::from(e);
@@ -718,16 +849,15 @@ impl<'p, 'e> Execution<'p, 'e> {
                 }
                 return Err(echec);
             }
-            self.oublier(dst, parent(&dossier));
-            self.oublier(dst, &dossier);
+            self.noter_dossier(dst, &dossier);
         }
-        let version = if versionne {
-            Some(self.chemin_version(dst, chemin)?)
+        let version = if versionner {
+            Some(self.chemin_version(dst, cible)?)
         } else {
             None
         };
         // Reprise d'une exécution à l'autre (côté distant, gros fichiers).
-        let tmp = format!("{chemin}{SUFFIXE_TEMPORAIRE}");
+        let tmp = format!("{cible}{SUFFIXE_TEMPORAIRE}");
         let mut inscrit = false;
         let mut reprise_autorisee = false;
         if let Some(o) = self.options_transfert(src, dst) {
@@ -744,14 +874,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                 };
                 let mtime_s = secondes_systeme(meta.mtime);
                 reprise_autorisee = decider_reprise(
-                    self.suivi.reprise.chercher(dst, chemin),
+                    self.suivi.reprise.chercher(dst, cible),
                     meta.taille,
                     mtime_s,
                     taille_tmp,
                 );
                 self.suivi.reprise.inscrire(
                     dst,
-                    chemin,
+                    cible,
                     meta.taille,
                     mtime_s,
                     maintenant_secondes(),
@@ -760,7 +890,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             }
         }
         let resultat = if self.p.copie.verifier {
-            self.copier_verifie(src, dst, chemin, &meta, version.as_deref(), j)
+            self.copier_verifie(src, dst, chemin, cible, &meta, version.as_deref(), j)
         } else {
             let options = OptionsEcriture {
                 version: version.clone(),
@@ -769,19 +899,15 @@ impl<'p, 'e> Execution<'p, 'e> {
             let (s, d) = self.paire(src);
             match s.ouvrir_lecture(chemin, 0) {
                 Ok(mut lecture) => d
-                    .ecrire_fichier(chemin, &mut *lecture, &meta, &options)
+                    .ecrire_fichier(cible, &mut *lecture, &meta, &options)
                     .map_err(Echec::from),
                 Err(e) => Err(Echec::from(e)),
             }
         };
-        self.oublier(dst, parent(chemin));
-        if let Some(v) = &version {
-            self.oublier(dst, parent(v));
-        }
         match resultat {
             Ok(e) => {
                 if inscrit {
-                    self.suivi.reprise.retirer(dst, chemin);
+                    self.suivi.reprise.retirer(dst, cible);
                 }
                 self.r.copies += 1;
                 self.r.octets += e.octets;
@@ -801,7 +927,14 @@ impl<'p, 'e> Execution<'p, 'e> {
                     );
                     self.avertir(j, msg);
                 }
-                if self.distant[rang(dst)] {
+                // Listes gardées tenues à jour en place (jamais relues après
+                // chaque copie : O(n) listes pour n fichiers).
+                let ancienne_taille = self.listes[rang(dst)]
+                    .get(parent(cible))
+                    .and_then(|l| l.as_ref())
+                    .and_then(|l| l.iter().find(|x| x.nom == nom_simple(cible)))
+                    .map(|x| x.taille);
+                let observe = if self.distant[rang(dst)] {
                     if !e.date_posee {
                         self.r.dates_non_posees += 1;
                     }
@@ -809,17 +942,30 @@ impl<'p, 'e> Execution<'p, 'e> {
                         taille: e.octets,
                         mtime: meta.mtime,
                     };
-                    self.noter_date(dst, chemin, &meta_ecrite, e.date_posee)?;
-                }
+                    self.noter_date(dst, cible, &meta_ecrite, e.date_posee)?
+                } else {
+                    secondes_systeme(meta.mtime)
+                };
+                self.noter_dans_liste(dst, &tmp, None);
+                self.noter_fichier(dst, cible, e.octets, observe);
                 if let Some(v) = e.version {
+                    match &version {
+                        Some(rel) => self.noter_version(dst, rel, ancienne_taille.unwrap_or(0)),
+                        None => self.oublier(dst, parent(cible)),
+                    }
                     self.r.versions_creees += 1;
                     j.detail(&format!("Version conservée : {}", v.display()));
-                    self.purger(dst, chemin, j)?;
+                    self.purger(dst, cible, j)?;
                 }
                 Ok(())
             }
             Err(Echec::Fatale(m)) => Err(Echec::Fatale(format!("Copie de {chemin} : {m}"))),
             Err(echec) => {
+                // État de la destination incertain : listes relues au besoin.
+                self.oublier(dst, parent(cible));
+                if let Some(v) = &version {
+                    self.oublier(dst, parent(v));
+                }
                 match echec {
                     Echec::Verification(n) => {
                         self.r.verifications_echouees += 1;
@@ -848,7 +994,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                 if reste.is_some() && !inscrit {
                     self.nettoyer(dst, &tmp)?;
                 } else if reste.is_none() && inscrit {
-                    self.suivi.reprise.retirer(dst, chemin);
+                    self.suivi.reprise.retirer(dst, cible);
                 }
                 Ok(())
             }
@@ -857,17 +1003,19 @@ impl<'p, 'e> Execution<'p, 'e> {
 
     /// Copie vérifiée (§5.5) : écriture dans `<nom>.syncrust.tmp`, comparaison
     /// des hachages, puis mise en place. Recommence jusqu'à `copie.essais` fois.
+    #[allow(clippy::too_many_arguments)]
     fn copier_verifie(
         &mut self,
         src: CoteProfil,
         dst: CoteProfil,
         chemin: &str,
+        cible: &str,
         meta: &MetaSource,
         version: Option<&str>,
         j: &mut Journal,
     ) -> Res<crate::emplacement::Ecriture> {
         let copie = self.p.copie.clone();
-        let etape = format!("{chemin}{SUFFIXE_TEMPORAIRE}");
+        let etape = format!("{cible}{SUFFIXE_TEMPORAIRE}");
         let tentatives = copie.essais.saturating_add(1);
         for tentative in 1..=tentatives {
             if tentative > 1 && copie.pause_s > 0 {
@@ -886,7 +1034,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             let ecriture = d.ecrire_fichier(&etape, &mut hachee, meta, &OptionsEcriture::default());
             let hache_source = hachee.valide.then(|| hachee.hacheur.finalize());
             drop(lecture);
-            self.oublier(dst, parent(chemin));
+            self.oublier(dst, parent(cible));
             let ecriture = match ecriture {
                 Ok(e) => e,
                 Err(e) => {
@@ -917,7 +1065,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                         "Vérification de {chemin} réussie à la tentative {tentative}"
                     ));
                 }
-                let version = self.mettre_en_place(dst, &etape, chemin, version)?;
+                let version = self.mettre_en_place(dst, &etape, cible, version)?;
                 return Ok(crate::emplacement::Ecriture {
                     version: version.map(std::path::PathBuf::from),
                     ..ecriture
@@ -1085,7 +1233,11 @@ impl<'p, 'e> Execution<'p, 'e> {
                 return Ok(());
             }
             let res = self.e(c).supprimer(chemin, false);
-            self.oublier(c, parent(chemin));
+            if res.is_ok() {
+                self.noter_dans_liste(c, chemin, None);
+            } else {
+                self.oublier(c, parent(chemin));
+            }
             return match res {
                 Ok(_) => {
                     self.r.suppressions += 1;
@@ -1141,12 +1293,18 @@ impl<'p, 'e> Execution<'p, 'e> {
         }
         if versionne {
             let v = self.chemin_version(c, chemin)?;
+            let taille = element.as_ref().map_or(0, |e| e.taille);
             let res = self
                 .e(c)
                 .creer_dossier(parent(&v))
                 .and_then(|_| self.e(c).renommer(chemin, &v));
-            self.oublier(c, parent(chemin));
-            self.oublier(c, parent(&v));
+            if res.is_ok() {
+                self.noter_dans_liste(c, chemin, None);
+                self.noter_version(c, &v, taille);
+            } else {
+                self.oublier(c, parent(chemin));
+                self.oublier(c, parent(&v));
+            }
             return match res {
                 Ok(()) => {
                     self.r.suppressions += 1;
@@ -1179,7 +1337,11 @@ impl<'p, 'e> Execution<'p, 'e> {
             }
         }
         let res = self.e(c).supprimer(chemin, est_dossier);
-        self.oublier(c, parent(chemin));
+        if res.is_ok() {
+            self.noter_dans_liste(c, chemin, None);
+        } else {
+            self.oublier(c, parent(chemin));
+        }
         self.oublier(c, chemin);
         match res {
             Ok(_) => {

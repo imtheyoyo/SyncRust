@@ -665,7 +665,8 @@ fn noms_traduits_aller_retour() {
         assert!(copie.join("q%3F%22%3C%3E%7C%2A.txt").exists());
         assert!(copie.join("fin%20").exists());
     }
-    // Local → serveur : noms retraduits ; un « % » nu est refusé (non fatal).
+    // Local → serveur : noms retraduits ; un « % » nu est écarté des deux
+    // côtés, avec un avertissement.
     fs::write(copie.join("nu%.txt"), b"x").unwrap();
     let mut p = Profil::nouveau(
         "montee",
@@ -676,8 +677,14 @@ fn noms_traduits_aller_retour() {
     p.dossier_etat = Some(b.t.path().join("etat"));
     p.distant.droite = Some(b.options("mdp-sftptest"));
     let r = b.lancer(&p, false).unwrap();
-    assert_eq!(r.erreurs.len(), 1, "{:?}", r.erreurs);
-    assert!(r.erreurs[0].contains("non transposable"), "{:?}", r.erreurs);
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
+    assert!(
+        r.avertissements
+            .iter()
+            .any(|a| a.contains("nu%.txt") && a.contains("non transposable")),
+        "{:?}",
+        r.avertissements
+    );
     for n in &noms_serveur {
         assert_eq!(
             fs::read(b.serveur("retour").join(n)).unwrap(),
@@ -685,12 +692,11 @@ fn noms_traduits_aller_retour() {
             "{n}"
         );
     }
-    // Deuxième passage : seuls les noms non transposables restent en erreur,
-    // rien n'est recopié ni supprimé.
+    // Deuxième passage : rien n'est recopié ni supprimé.
     let r = b.lancer(&p, false).unwrap();
     assert_eq!(
         (r.copies, r.suppressions, r.erreurs.len()),
-        (0, 0, 1),
+        (0, 0, 0),
         "{r:?}"
     );
 

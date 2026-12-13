@@ -411,12 +411,17 @@ fn jamais_d_ecriture_a_travers_un_lien_distant() {
     b.distant.ajouter_lien("x.txt", "/etc/passwd");
     b.ecrire("lien/a.txt", b"a", T0);
     b.ecrire("x.txt", b"x", T0);
+    // Les liens distants sont écartés des deux côtés (correctif de la
+    // relecture v0.4) : aucune action, un avertissement, pas d'erreur.
     let r = b.lancer(&b.profil(Mode::Sauvegarde), false);
-    assert_eq!(code_retour(&r), 2, "{r:?}");
+    assert_eq!(code_retour(&r), 1, "{r:?}");
+    assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
     assert!(
-        r.erreurs.iter().all(|e| e.contains("lien")),
+        r.avertissements
+            .iter()
+            .any(|a| a.contains("lien distant ignoré : x.txt")),
         "{:?}",
-        r.erreurs
+        r.avertissements
     );
     assert_eq!(b.distant.chemins(), vec!["lien", "x.txt"]);
     assert_eq!(b.distant.appels().ecritures, 0);

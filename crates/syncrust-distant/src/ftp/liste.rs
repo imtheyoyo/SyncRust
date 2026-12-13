@@ -15,6 +15,8 @@ pub struct LigneListe {
     pub mtime: Option<i64>,
     /// Date à la minute ou au jour (`LIST`).
     pub date_approx: bool,
+    /// Date au jour près seulement (`LIST` au format année, sans heure).
+    pub date_au_jour: bool,
 }
 
 /// Jours depuis le 1970-01-01 du calendrier grégorien proleptique
@@ -85,6 +87,58 @@ pub fn reponse_mdtm(reponse: &str) -> Option<i64> {
     analyser_date(valeur.split_whitespace().next()?)
 }
 
+/// Lecture d'une ligne de liste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ligne {
+    Element(LigneListe),
+    /// Ligne sans élément, connue (vide, `total N`, `.`, `..`, `cdir`, `pdir`).
+    Ignoree,
+    /// Ligne non reconnue : le dossier doit être tenu pour illisible (sinon
+    /// l'élément qu'elle décrit passerait pour absent du serveur).
+    Illisible,
+}
+
+/// Ligne `MLSD` (`faits; nom`), classée.
+pub fn lire_mlsd(ligne: &str) -> Ligne {
+    let t = ligne.trim_end_matches(['\r', '\n']);
+    if t.trim().is_empty() {
+        return Ligne::Ignoree;
+    }
+    if let Some(l) = analyser_mlsd(t) {
+        return Ligne::Element(l);
+    }
+    let type_ = t
+        .split_once(' ')
+        .map_or("", |(f, _)| f)
+        .split(';')
+        .find_map(|f| {
+            f.split_once('=')
+                .filter(|(c, _)| c.eq_ignore_ascii_case("type"))
+                .map(|(_, v)| v.to_ascii_lowercase())
+        });
+    match type_.as_deref() {
+        Some("cdir" | "pdir") => Ligne::Ignoree,
+        _ => Ligne::Illisible,
+    }
+}
+
+/// Ligne `LIST`, classée (voir [`analyser_list`]).
+pub fn lire_list(ligne: &str, maintenant: i64) -> Ligne {
+    let t = ligne.trim_end_matches(['\r', '\n']);
+    let m = mots(t);
+    let total = m.len() == 2
+        && ["total", "insgesamt", "gesamt"].contains(&m[0].0.to_lowercase().as_str())
+        && m[1].0.bytes().all(|b| b.is_ascii_digit());
+    if m.is_empty() || total {
+        return Ligne::Ignoree;
+    }
+    match analyser_unix(t, maintenant).or_else(|| analyser_dos(t)) {
+        Some(r) if r.nom == "." || r.nom == ".." => Ligne::Ignoree,
+        Some(r) => Ligne::Element(r),
+        None => Ligne::Illisible,
+    }
+}
+
 /// Ligne `MLSD` (`faits; nom`). `None` : ligne illisible, ou `cdir`/`pdir`.
 pub fn analyser_mlsd(ligne: &str) -> Option<LigneListe> {
     let ligne = ligne.trim_end_matches(['\r', '\n']);
@@ -126,12 +180,63 @@ pub fn analyser_mlsd(ligne: &str) -> Option<LigneListe> {
         },
         mtime,
         date_approx: false,
+        date_au_jour: false,
     })
 }
 
 const MOIS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
+
+/// Abréviations françaises et allemandes courantes (`ls` localisé), point
+/// final retiré : numéro du mois.
+const MOIS_LOCALISES: [(&str, i64); 20] = [
+    ("janv", 1),
+    ("févr", 2),
+    ("fevr", 2),
+    ("mars", 3),
+    ("mär", 3),
+    ("mrz", 3),
+    ("avr", 4),
+    ("avril", 4),
+    ("mai", 5),
+    ("juin", 6),
+    ("juil", 7),
+    ("août", 8),
+    ("aout", 8),
+    ("sept", 9),
+    ("okt", 10),
+    ("déc", 12),
+    ("dez", 12),
+    ("janvier", 1),
+    ("février", 2),
+    ("juillet", 7),
+];
+
+/// Numéro du mois d'une abréviation anglaise, française ou allemande.
+fn mois_de(mot: &str) -> Option<i64> {
+    let m = mot.trim_end_matches('.').to_lowercase();
+    MOIS.iter()
+        .position(|x| *x == m)
+        .map(|i| i as i64 + 1)
+        .or_else(|| {
+            MOIS_LOCALISES
+                .iter()
+                .find(|(x, _)| *x == m)
+                .map(|(_, n)| *n)
+        })
+}
+
+fn est_jour(mot: &str) -> Option<i64> {
+    mot.trim_end_matches('.')
+        .parse::<i64>()
+        .ok()
+        .filter(|j| (1..=31).contains(j))
+}
+
+fn est_nombre(mot: &str) -> bool {
+    !mot.is_empty() && mot.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// Mots d'une ligne avec leur position de fin.
 fn mots(ligne: &str) -> Vec<(&str, usize)> {
@@ -171,22 +276,23 @@ fn analyser_unix(ligne: &str, maintenant: i64) -> Option<LigneListe> {
         'b' | 'c' | 'p' | 's' => NatureElement::Autre,
         _ => return None,
     };
-    // Repère le mois : précédé de la taille, suivi du jour et de l'heure ou de l'année.
-    let i = (2..m.len().saturating_sub(3)).find(|&i| {
-        MOIS.contains(&m[i].0.to_ascii_lowercase().as_str())
-            && m[i - 1].0.bytes().all(|b| b.is_ascii_digit())
-            && m[i + 1]
-                .0
-                .parse::<u32>()
-                .is_ok_and(|j| (1..=31).contains(&j))
+    // Repère la date : taille, puis « mois jour » (ou « jour mois », ls
+    // localisé), puis l'heure ou l'année.
+    let (i, mois, jour) = (2..m.len().saturating_sub(3)).find_map(|i| {
+        if !est_nombre(m[i - 1].0) {
+            return None;
+        }
+        match (mois_de(m[i].0), est_jour(m[i + 1].0)) {
+            (Some(mo), Some(j)) => Some((i, mo, j)),
+            _ => match (est_jour(m[i].0), mois_de(m[i + 1].0)) {
+                (Some(j), Some(mo)) => Some((i, mo, j)),
+                _ => None,
+            },
+        }
     })?;
     let taille: u64 = m[i - 1].0.parse().ok()?;
-    let mois = MOIS
-        .iter()
-        .position(|x| *x == m[i].0.to_ascii_lowercase())? as i64
-        + 1;
-    let jour: i64 = m[i + 1].0.parse().ok()?;
     let (heure_ou_an, fin) = m[i + 2];
+    let date_au_jour = !heure_ou_an.contains(':');
     let mtime = if let Some((h, mi)) = heure_ou_an.split_once(':') {
         let (h, mi) = (h.parse().ok()?, mi.parse().ok()?);
         let (an, ..) = unix_vers_civil(maintenant);
@@ -219,6 +325,7 @@ fn analyser_unix(ligne: &str, maintenant: i64) -> Option<LigneListe> {
         },
         mtime: Some(mtime),
         date_approx: true,
+        date_au_jour,
     })
 }
 
@@ -267,6 +374,7 @@ fn analyser_dos(ligne: &str) -> Option<LigneListe> {
         taille,
         mtime: Some(mtime),
         date_approx: true,
+        date_au_jour: false,
     })
 }
 
@@ -304,7 +412,8 @@ mod tests {
                 nature: NatureElement::Fichier,
                 taille: 12,
                 mtime: Some(T2021),
-                date_approx: false
+                date_approx: false,
+                date_au_jour: false
             }
         );
         let d = analyser_mlsd("Type=dir;Modify=20210304050607; dossier").unwrap();
@@ -334,11 +443,13 @@ mod tests {
         assert_eq!(l.taille, 12);
         assert_eq!(l.mtime, civil_vers_unix(2021, 3, 4, 5, 6, 0));
         assert!(l.date_approx);
+        assert!(!l.date_au_jour);
         // Date « future » : année précédente.
         let l = analyser_list("-rw-r--r-- 1 u g 5 Dec 24 10:00 noel", maintenant).unwrap();
         assert_eq!(l.mtime, civil_vers_unix(2020, 12, 24, 10, 0, 0));
         // Année, pas d'heure.
         let l = analyser_list("drwxr-xr-x 2 u g 4096 Jan  5  2019 dossier", maintenant).unwrap();
+        assert!(l.date_au_jour);
         assert_eq!(
             (l.nature, l.taille, l.mtime),
             (
@@ -358,6 +469,49 @@ mod tests {
                 .nom,
             "fin "
         );
+    }
+
+    #[test]
+    fn lignes_classees_et_mois_localises() {
+        let maintenant = civil_vers_unix(2021, 12, 20, 12, 0, 0).unwrap();
+        for (ligne, mois) in [
+            ("-rw-r--r-- 1 u g 5 Mär 04 05:06 a", 3),
+            ("-rw-r--r-- 1 u g 5 Mai 04 05:06 a", 5),
+            ("-rw-r--r-- 1 u g 5 Okt 04 05:06 a", 10),
+            ("-rw-r--r-- 1 u g 5 Dez 04 05:06 a", 12),
+            ("-rw-r--r-- 1 u g 5 févr. 04 05:06 a", 2),
+            ("-rw-r--r-- 1 u g 5 4 mars 05:06 a", 3),
+            ("-rw-r--r-- 1 u g 5 4 déc. 2019 a", 12),
+        ] {
+            match lire_list(ligne, maintenant) {
+                Ligne::Element(l) => {
+                    assert_eq!(l.nom, "a", "{ligne}");
+                    assert_eq!(l.taille, 5, "{ligne}");
+                    let (_, mo, j, ..) = unix_vers_civil(l.mtime.unwrap());
+                    assert_eq!((mo, j), (mois, 4), "{ligne}");
+                }
+                autre => panic!("{ligne} : {autre:?}"),
+            }
+        }
+        assert_eq!(lire_list("total 12", maintenant), Ligne::Ignoree);
+        assert_eq!(lire_list("insgesamt 12", maintenant), Ligne::Ignoree);
+        assert_eq!(lire_list("", maintenant), Ligne::Ignoree);
+        assert_eq!(
+            lire_list("drwxr-xr-x 2 u g 4096 Jan 5 2019 ..", maintenant),
+            Ligne::Ignoree
+        );
+        assert_eq!(
+            lire_list("-rw-r--r-- 1 u g 5 Xyz 04 05:06 a", maintenant),
+            Ligne::Illisible
+        );
+        assert_eq!(lire_mlsd("type=cdir; ."), Ligne::Ignoree);
+        assert_eq!(lire_mlsd(""), Ligne::Ignoree);
+        assert_eq!(lire_mlsd("illisible"), Ligne::Illisible);
+        assert_eq!(lire_mlsd("size=3; sans_type"), Ligne::Illisible);
+        assert!(matches!(
+            lire_mlsd("type=file;size=3; x"),
+            Ligne::Element(_)
+        ));
     }
 
     #[test]

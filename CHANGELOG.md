@@ -29,8 +29,28 @@ Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ft
 - `syncrust_ecrire_fichier` : paramètre `repeter` (gros fichiers, borné à 64 Mio au total) ; `syncrust_lister` : `avec_temporaires` ; `syncrust_creer_profil` : options `distant` documentées ; les refus d'URL citent « gauche » ou « droite ».
 - Test de bout en bout `stdio_v04_distant.rs` (coupures, hôtes connus, clé changée, corruption simulée…).
 
+### Correctifs de la relecture indépendante
+- Copie SFTP vers SFTP (deux côtés distants) : panique « Cannot start a runtime from within a runtime » corrigée (source lue hors du `block_on`, pipeline conservé) ; FTP→SFTP, SFTP→FTP et FTP→FTP testés de bout en bout.
+- Racine distante absente : une gauche distante absente est refusée (« le dossier de gauche n'existe pas : <url> »), au plan comme à l'exécution, comme une gauche locale en v0.3 (auparavant listée vide : un miroir aurait supprimé toute la droite) ; en synchro avec un état de base, une droite distante absente est aussi refusée. Une droite absente reste créée à la première écriture. Seul « absent » prouvé (FTP 550, SFTP `NoSuchFile`) vaut absence ; tout autre refus reste une erreur. Nouvelle méthode `Emplacement::racine_absente`.
+- FTP : `SIZE` et `CWD` ne concluent à l'absence que sur 550 ; la restauration d'une mise de côté ne fait jamais RNTO vers un fichier dont l'absence n'est pas prouvée.
+- SFTP : reconnexions bornées par `essais` pour chaque opération (un délai dépassé permanent bouclait sans fin) ; erreur fatale ensuite.
+- Versions : proposées sans dépendre de la liste en direct (une liste en panne faisait perdre l'ancien contenu sans version) ; le client SFTP ne compte plus de version pour une simple création.
+- FTP : une ligne `MLSD`/`LIST` non reconnue rend le dossier illisible (écarté des deux côtés, avertissement ; à la racine, le scan échoue) au lieu d'être ignorée ; mois français et allemands courants reconnus (`Mär`, `Mai`, `Okt`, `Dez`, `févr.`…).
+- Liens et éléments spéciaux distants écartés des deux côtés (un fichier local homonyme n'est ni copié par-dessus, ni supprimé en synchro) ; SFTP : un mode sans bits de type mais avec une taille est un fichier.
+- Écriture distante sous le nom déjà présent (casse, dossiers compris) : plus de doublon `Photo.JPG` / `photo.jpg`.
+- Performances : listes des dossiers tenues à jour en place, date d'un fichier écrit relue seule (`Emplacement::lire_element`) : nombre de listes indépendant du nombre de fichiers.
+- Nom local non transposable (`100%.txt`) : écarté des deux côtés avec son équivalent serveur, avec un avertissement (au lieu d'une erreur de copie et d'une suppression possible du fichier serveur en miroir). Nouvelle méthode `Emplacement::nom_intransposable`.
+- Contrôle de recouvrement : `localhost`, `127.0.0.0/8` et `::1` désignent le même hôte.
+- FTP : chemin avec CR, LF, NUL, `.` ou `..` refusé avant tout envoi. SFTP : toute écriture refusée en simulation et pour un plan.
+- SFTP : un `posix-rename` fait juste avant une coupure est reconnu comme réussi après la reconnexion.
+- `syncrust hote verifier` demande l'algorithme de la clé déjà mémorisée (plus de fausse alerte « A CHANGÉ » avec un serveur qui offre plusieurs clés).
+- Table des dates : une ligne `LIST` sans heure (format année) est comparée au jour près (champ `date_au_jour`).
+- MCP : `syncrust_hote_oublier` n'accepte plus que l'hôte du serveur SFTP de test démarré (refus clair sinon, renvoi à `syncrust hote oublier`).
+- Journal : une connexion perdue définitivement n'écrit plus deux fois la même ligne d'erreur.
+- Serveurs de test : pannes `refuser_size`, `list_mois_allemands`, `lignes_illisibles`, `fichiers_sans_type`, `couper_apres_renommage` (exposées par `syncrust_serveurs_test_configurer`) et seconde clé d'hôte SFTP ECDSA ; emplacement en mémoire : panne `refuser_listes_apres`, nœud `Special`.
+
 ### Documentation
-- README : emplacements distants, schéma `[distant.*]`, protocoles (`ftps` implicite, `ftpes` explicite), hôtes connus, `syncrust hote`, options MCP, limites connues ; ARCHITECTURE : modules et invariants de la v0.4 ; recette `docs/recette/RECETTE_v0.4.0.html` (38 tests, entièrement par MCP).
+- README : emplacements distants, schéma `[distant.*]`, protocoles (`ftps` implicite, `ftpes` explicite), hôtes connus, `syncrust hote`, options MCP, limites connues ; ARCHITECTURE : modules et invariants de la v0.4 ; recette `docs/recette/RECETTE_v0.4.0.html` (42 tests, entièrement par MCP).
 - Limites connues : plage de ports du mode actif non configurable, pas de transferts parallèles, liens SFTP ignorés, lecture seule distante ignorée, ZIP vers un serveur refusé.
 
 ## 0.3.0 (non publiée)
