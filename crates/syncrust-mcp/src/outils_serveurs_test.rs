@@ -120,6 +120,14 @@ pub fn liste() -> Vec<Value> {
 }
 
 /// Appelle un outil de ce module ; `None` s'il n'en fait pas partie.
+/// Clé `[127.0.0.1]:port` du serveur SFTP de test démarré par ce processus,
+/// le cas échéant (seul hôte que `syncrust_hote_oublier` peut oublier).
+pub fn hote_sftp_actif() -> Option<String> {
+    verrou()
+        .as_ref()
+        .map(|d| format!("[127.0.0.1]:{}", d.serveurs.infos().sftp))
+}
+
 pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Option<Result<Value, String>> {
     let f: fn(&Value, &Path, &Config) -> Result<Value, String> = match nom {
         "syncrust_serveurs_test_demarrer" => demarrer,

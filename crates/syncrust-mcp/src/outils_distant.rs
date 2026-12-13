@@ -3,7 +3,9 @@
 //!
 //! Les clés d'hôte se mémorisent à la première exécution réelle d'un profil
 //! SFTP (jamais en simulation ni en plan) ; ces deux outils servent à les
-//! inspecter et à en oublier une (changement légitime de clé, recette).
+//! inspecter et à oublier celle du serveur SFTP de test démarré (recette) :
+//! tout autre hôte est refusé, pour qu'un agent ne contourne pas la confiance
+//! au premier contact.
 
 use crate::outils::{resoudre, texte, Config};
 use serde_json::{json, Value};
@@ -23,9 +25,11 @@ pub fn liste() -> Vec<Value> {
         ),
         o(
             "syncrust_hote_oublier",
-            "Oublie un hôte SFTP connu (forme [hote]:port, ex. [127.0.0.1]:52222) : la clé sera de nouveau \
-             mémorisée au prochain premier contact en exécution réelle. Renvoie oublie = false si l'hôte \
-             n'était pas connu.",
+            "Oublie la clé d'hôte du serveur SFTP de test démarré (forme [127.0.0.1]:port, telle que listée) : \
+             la clé sera de nouveau mémorisée au prochain premier contact en exécution réelle. Tout autre \
+             hôte est refusé (un agent ne doit pas contourner la vérification des clés d'hôte ; pour un vrai \
+             serveur : syncrust hote oublier en ligne de commande). Renvoie oublie = false si l'hôte n'était \
+             pas connu.",
             json!({"hote":{"type":"string","description":"Clé de l'hôte telle que listée : [hote]:port"}}),
             json!(["hote"]),
         ),
@@ -60,6 +64,25 @@ fn lister(racine: &Path) -> Result<Value, String> {
 
 fn oublier(a: &Value, racine: &Path) -> Result<Value, String> {
     let hote = texte(a, "hote")?;
+    // Seul l'hôte des serveurs de test actifs : oublier la clé d'un vrai
+    // serveur contournerait la confiance au premier contact.
+    match crate::outils_serveurs_test::hote_sftp_actif() {
+        Some(actif) if actif == hote => {}
+        Some(actif) => {
+            return Err(format!(
+                "syncrust_hote_oublier : seul l'hôte du serveur SFTP de test démarré ({actif}) peut \
+                 être oublié ; pour un autre hôte, utilisez « syncrust hote oublier » en ligne de \
+                 commande"
+            ))
+        }
+        None => {
+            return Err(
+                "syncrust_hote_oublier : aucun serveur SFTP de test démarré (seul son hôte peut être \
+                 oublié) ; pour un autre hôte, utilisez « syncrust hote oublier » en ligne de commande"
+                    .to_string(),
+            )
+        }
+    }
     let dossier = donnees(racine)?;
     let mut h = HotesConnus::charger(&dossier).map_err(|e| e.to_string())?;
     let oublie = h.oublier(hote);
