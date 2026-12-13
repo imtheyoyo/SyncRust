@@ -27,6 +27,7 @@ Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ft
 - Crate `syncrust-serveurs-test` : serveurs FTP, FTPS implicite et SFTP sur 127.0.0.1 (ports de recette 52121, 52990 et 52222), pannes et variantes injectables (coupure, refus de connexion, dates, `MFMT`, `SETSTAT`, corruption à l'écriture…). Jamais inclus dans `syncrust.exe` (contrôlé en CI).
 - Outils : `syncrust_serveurs_test_demarrer`, `_etat`, `_arreter`, `_configurer`, `_regenerer` ; `syncrust_hotes_lister`, `syncrust_hote_oublier`. Comptes et secrets de test déposés dans le coffre de la racine (`test-ftp`, `test-sftp`, `test-sftp-phrase`, `test-sftp-nue`).
 - `syncrust_ecrire_fichier` : paramètre `repeter` (gros fichiers, borné à 64 Mio au total) ; `syncrust_lister` : `avec_temporaires` ; `syncrust_creer_profil` : options `distant` documentées ; les refus d'URL citent « gauche » ou « droite ».
+- Correctifs de la recette MCP v0.4 : `verifications_echouees` ne compte que les échecs définitifs, comme l'exécuteur disque (un échec intermédiaire suivi d'une réussite reste au journal) ; plus d'avertissement « nom réservé ignoré » pour le `*.syncrust.tmp` d'un transfert inscrit au registre de reprise ; `syncrust_lister` : `avec_reserves` montre aussi `$SRV$` (marqué `reserve`).
 - Test de bout en bout `stdio_v04_distant.rs` (coupures, hôtes connus, clé changée, corruption simulée…).
 
 ### Correctifs de la relecture indépendante
