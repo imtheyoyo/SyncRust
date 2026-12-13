@@ -23,6 +23,11 @@ pub const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 const ANTISLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
 
+/// Chaîne UTF-16 terminée par un zéro, pour les API Windows `…W`.
+pub fn texte_large(texte: &str) -> Vec<u16> {
+    texte.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 fn en_u16(texte: &str) -> Vec<u16> {
     texte.encode_utf16().collect()
 }

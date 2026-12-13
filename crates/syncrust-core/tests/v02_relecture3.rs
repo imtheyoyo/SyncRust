@@ -57,7 +57,7 @@ fn motif_dos_avec_barre_oblique_est_signale_dans_le_journal_seulement() {
     p.exclusions = vec!["docs/old".into(), "*.tmp".into(), "build/*.o".into()];
     p.inclusions = vec!["*.txt/*.md".into()];
     let r = lancer(&p, true, &b.journaux).unwrap();
-    let j = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let j = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     for motif in ["docs/old", "build/*.o", "*.txt/*.md"] {
         let attendu = format!(
             "motif « {motif} » contenant « / » : interprété comme plusieurs motifs ; \

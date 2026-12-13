@@ -135,7 +135,7 @@ fn temporaire_de_reprise_sans_avertissement_de_nom_reserve() {
     b.distant.configurer(PannesMemoire::default());
     let r = b.lancer(&p, false);
     assert_eq!(r.reprises, 1, "{r:?}");
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert!(
         !journal.contains("gros.bin.syncrust.tmp (côté"),
         "temporaire repris signalé comme ignoré : {journal}"

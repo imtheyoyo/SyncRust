@@ -18,9 +18,11 @@ pub mod elevation;
 pub mod emplacement;
 pub mod erreur;
 pub mod etat;
+pub mod exclusion;
 pub mod executer;
 pub mod filtre;
 pub mod garde;
+pub mod historique;
 pub mod journal;
 pub mod liens;
 pub mod moteur;
@@ -54,11 +56,13 @@ pub use emplacement::{
 };
 pub use erreur::{Erreur, Result};
 pub use etat::{Etat, FichierVu};
+pub use exclusion::{CleProfil, PriseVerrou, VerrouProfil};
 pub use executer::{code_retour, executer, Rapport};
 pub use filtre::{avertissements_barre_oblique, filtrer_tailles, Filtre};
 pub use garde::{verifier, verifier_tout, Abandon, GardeFou};
 pub use journal::Journal;
 pub use moteur::{calculer_plan, lancer, lancer_avec, lancer_avec_options};
+pub use notification::{FinExecution, Notificateur, NotificateurMemoire, ResultatNotification};
 pub use plan::{
     planifier, planifier_a, planifier_avec, Action, ComparateurContenu, ComparateurDisque, Conflit,
     Plan,
@@ -84,7 +88,7 @@ pub use scan::{
     Entree, IdentiteFichier, Lien, NatureLien, OptionsScan, ResultatScan,
 };
 pub use secrets::{Coffre, Protection, Secret};
-pub use session::{OptionsLancement, Session};
+pub use session::{Declenchement, ModeVerrou, OptionsLancement, Session};
 pub use variables::{
     autoinc_courant, autoinc_incrementer, developper, developper_profil, developper_profil_verifie,
     developper_verifie, Contexte,

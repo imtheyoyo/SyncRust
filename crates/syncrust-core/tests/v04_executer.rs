@@ -530,7 +530,7 @@ fn avertissement_de_l_emplacement_au_rapport_et_au_journal() {
     let n = |t: &str| r.avertissements.iter().filter(|a| a.contains(t)).count();
     assert_eq!(n("mise de côté a.txt non supprimée"), 1, "{r:?}");
     assert_eq!(code_retour(&r), 1, "{r:?}");
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert_eq!(
         journal.matches("mise de côté a.txt non supprimée").count(),
         1

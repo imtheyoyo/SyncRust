@@ -378,7 +378,9 @@ impl Journal {
     /// Produit les rendus à côté du JSONL, avec le même nom de base : HTML si
     /// `[journal] html` (tant que le rendu HTML n'est pas disponible, lot A,
     /// aucun fichier), texte v0.4 si `[journal] texte`. Erreur si le journal
-    /// est en mémoire.
+    /// est en mémoire. Peut être rappelé (après les notifications) : les
+    /// rendus sont réécrits ; leurs noms ont été réservés par
+    /// [`Journal::ouvrir`] (aucun `.html` ni `.log` de ce nom n'existait).
     pub fn rendre(&self) -> io::Result<FichiersJournal> {
         let f = self.fichier.as_ref().ok_or_else(|| {
             io::Error::new(
@@ -395,7 +397,7 @@ impl Journal {
             match html::rendre(&self.evenements) {
                 Ok(page) => {
                     let chemin = f.dossier.join(format!("{}.html", f.nom));
-                    ecrire_exclusif(&chemin, page.as_bytes())?;
+                    fs::write(&chemin, page.as_bytes())?;
                     fichiers.html = Some(chemin);
                 }
                 Err(Erreur::NonImplemente(_)) => {}
@@ -404,7 +406,7 @@ impl Journal {
         }
         if self.options.texte {
             let chemin = f.dossier.join(format!("{}.log", f.nom));
-            ecrire_exclusif(&chemin, self.contenu().as_bytes())?;
+            fs::write(&chemin, self.contenu().as_bytes())?;
             fichiers.texte = Some(chemin);
         }
         Ok(fichiers)
@@ -463,15 +465,6 @@ impl Journal {
         }
         fs::write(chemin, self.contenu())
     }
-}
-
-/// Crée `chemin` (jamais d'écrasement) avec `contenu`.
-fn ecrire_exclusif(chemin: &Path, contenu: &[u8]) -> io::Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(chemin)?;
-    f.write_all(contenu)
 }
 
 #[cfg(test)]

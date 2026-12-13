@@ -283,7 +283,7 @@ pub fn liste() -> Value {
           json!({"texte":{"type":"string"},"profil":{"type":"string"}}), json!(["texte"])),
         o("syncrust_etat", "Affiche l'état de base (synchro) d'un profil.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
-        o("syncrust_lire_journal", "Lit un journal texte (ou liste ceux du dossier si `chemin` est un dossier).",
+        o("syncrust_lire_journal", "Lit un journal : un `.jsonl` est rendu en texte (format v0.4), tout autre fichier est rendu brut ; un dossier liste ses `.jsonl` et `.log`.",
           json!({"chemin":{"type":"string"}}), json!(["chemin"]))
     ]);
     if let Some(liste) = outils.as_array_mut() {
@@ -631,6 +631,15 @@ fn options_lancement(
         distant: Some(Arc::new(syncrust_distant::Fabrique)),
         dossier_donnees: Some(racine.join("data")),
         hotes_autorises: Some(cfg.hotes_autorises()),
+        // v0.5 : déclencheur `mcp` (le paramètre `declencheur` de
+        // syncrust_executer arrive au lot B) ; configuration globale de la
+        // racine (`data/syncrust.toml`, facultative).
+        declencheur: syncrust_core::Declenchement::Mcp,
+        config: Some(Arc::new(
+            syncrust_core::ConfigGlobale::charger(&racine.join("data"))
+                .map_err(|e| e.to_string())?,
+        )),
+        ..OptionsLancement::default()
     })
 }
 
@@ -888,11 +897,17 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
             let options = options_lancement(racine, cfg, verbeux)?;
             let r = lancer_avec_options(&p, sim, &dossier, &options).map_err(|e| e.to_string())?;
+            // v0.5 : `journal` reste le TEXTE (rendu v0.4 du JSONL) ; les
+            // fichiers produits sont dans `journaux` (chemins relatifs).
             let journal = r
                 .journal
                 .as_ref()
-                .and_then(|j| std::fs::read_to_string(j).ok());
-            Ok(json!({"code_retour":code_retour(&r),"rapport":r,"journal":journal}))
+                .and_then(|j| syncrust_core::journal::lire_texte(j).ok());
+            let rel = |c: &Option<PathBuf>| c.as_ref().map(|c| relatif(racine, c));
+            let journaux = json!({"jsonl":rel(&r.journal),"html":rel(&r.journal_html),"texte":rel(&r.journal_texte)});
+            Ok(
+                json!({"code_retour":code_retour(&r),"rapport":r,"journal":journal,"journaux":journaux}),
+            )
         }
         "syncrust_tester_filtre" => {
             let type_filtre = match a.get("type_filtre").and_then(Value::as_str) {
@@ -960,13 +975,14 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
                     .map_err(|e| e.to_string())?
                     .filter_map(|x| x.ok())
                     .map(|x| x.file_name().to_string_lossy().into_owned())
-                    .filter(|n| n.ends_with(".log"))
+                    .filter(|n| n.ends_with(".log") || n.ends_with(".jsonl"))
                     .collect();
                 v.sort();
                 Ok(json!(v))
             } else {
+                // `.jsonl` : rendu texte (format v0.4) ; autre fichier : brut.
                 Ok(json!(
-                    std::fs::read_to_string(&c).map_err(|e| e.to_string())?
+                    syncrust_core::journal::lire_texte(&c).map_err(|e| e.to_string())?
                 ))
             }
         }

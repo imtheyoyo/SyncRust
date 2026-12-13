@@ -44,8 +44,17 @@ pub struct Rapport {
     /// au journal (« Vérification de x échouée (tentative 1/3) »). Même règle
     /// pour l'exécuteur disque et l'exécuteur générique (distant).
     pub verifications_echouees: usize,
-    /// Fichier de journal écrit, le cas échéant.
+    /// Fichier de journal écrit, le cas échéant : depuis la v0.5, le JSON
+    /// Lines (format natif) ; voir aussi `journal_html` et `journal_texte`.
     pub journal: Option<std::path::PathBuf>,
+    /// Rendu HTML du journal (v0.5), s'il a été produit.
+    pub journal_html: Option<std::path::PathBuf>,
+    /// Rendu texte v0.4 du journal (v0.5, `[journal] texte = true`).
+    pub journal_texte: Option<std::path::PathBuf>,
+    /// Origine de l'exécution (v0.5).
+    pub declencheur: crate::session::Declenchement,
+    /// Durée de l'exécution en millisecondes (v0.5).
+    pub duree_ms: u64,
     /// Liens symboliques et jonctions recréés (ou à recréer, en simulation).
     pub liens_copies: usize,
     /// Liens physiques recréés à destination.

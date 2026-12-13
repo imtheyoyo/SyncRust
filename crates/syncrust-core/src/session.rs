@@ -6,8 +6,10 @@
 //! l'ordre inverse de leur création : instantanés, emplacements distants
 //! (v0.4), puis connexions réseau.
 
+use crate::config_globale::ConfigGlobale;
 use crate::distant::{FabriqueDistant, PrefixeDistant};
 use crate::emplacement::Emplacement;
+use crate::notification::Notificateur;
 use crate::profil::Profil;
 use crate::reseau::Connexion;
 use crate::secrets::Coffre;
@@ -15,7 +17,23 @@ use crate::securite::Capacites;
 use crate::vss::Instantanes;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
+
+/// Prise du verrou d'exécution unique par le moteur (v0.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModeVerrou {
+    /// Le moteur prend le verrou du profil ([`crate::exclusion::VerrouProfil`])
+    /// avant toute action ; occupé : abandon, code 3.
+    #[default]
+    Prendre,
+    /// L'appelant tient DÉJÀ le verrou de ce profil, dans ce fil, et le garde
+    /// jusqu'au retour du moteur (veille interne du serveur MCP). Écart au
+    /// plan §9 (`DejaPris(VerrouProfil)`) : le verrou n'est pas transmis, ce
+    /// qui garde `OptionsLancement` clonable et le verrou dans son fil.
+    DejaPris,
+}
 
 /// Ce qui a déclenché une exécution (v0.5) : écrit dans l'en-tête du journal,
 /// le rapport et l'historique ; sert au filtre `notifications.pas_manuel`.
@@ -167,6 +185,22 @@ pub struct OptionsLancement {
     /// URL distantes autorisées (serveur MCP : `--hote-distant` et ports des
     /// serveurs de test). `None` (CLI) : toutes ; `Some(vec![])` : aucune.
     pub hotes_autorises: Option<Vec<PrefixeDistant>>,
+    /// Origine de l'exécution (v0.5) : en-tête du journal, rapport,
+    /// historique, filtre `pas_manuel` des notifications.
+    pub declencheur: Declenchement,
+    /// Instant au-delà duquel l'exécution est abandonnée (code 3, « durée
+    /// maximale dépassée »), contrôlé entre deux actions (v0.5, lot B).
+    pub echeance: Option<Instant>,
+    /// Vrai : l'exécution est abandonnée (code 3, « exécution annulée »),
+    /// contrôlé entre deux actions (Ctrl+C, arrêt de la veille, MCP).
+    pub annulation: Option<Arc<AtomicBool>>,
+    /// Notifications de fin (`syncrust-notif`, ou un faux dans les tests).
+    /// `None` : aucune notification.
+    pub notificateur: Option<Arc<dyn Notificateur>>,
+    /// Configuration globale `data\syncrust.toml`, déjà chargée.
+    pub config: Option<Arc<ConfigGlobale>>,
+    /// Prise du verrou d'exécution unique.
+    pub verrou: ModeVerrou,
 }
 
 impl std::fmt::Debug for OptionsLancement {
@@ -181,6 +215,15 @@ impl std::fmt::Debug for OptionsLancement {
             .field("distant", &self.distant.as_ref().map(|_| "<fabrique>"))
             .field("dossier_donnees", &self.dossier_donnees)
             .field("hotes_autorises", &self.hotes_autorises)
+            .field("declencheur", &self.declencheur)
+            .field("echeance", &self.echeance)
+            .field("annulation", &self.annulation)
+            .field(
+                "notificateur",
+                &self.notificateur.as_ref().map(|_| "<notificateur>"),
+            )
+            .field("config", &self.config)
+            .field("verrou", &self.verrou)
             .finish()
     }
 }
