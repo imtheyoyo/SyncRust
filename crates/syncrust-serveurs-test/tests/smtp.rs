@@ -225,9 +225,12 @@ fn piece_jointe_extraite_et_nom_dangereux() {
     let chemin = pj[0].chemin.as_ref().unwrap();
     assert_eq!(std::fs::read(chemin).unwrap(), zip);
     let pieces = i.racine_ftp.parent().unwrap().join("smtp").join("pieces");
+    // Comparaison après canonisation : sous Windows, le dossier temporaire
+    // peut apparaître sous sa forme courte (8.3) d'un côté et longue de l'autre.
+    let pieces_canon = std::fs::canonicalize(&pieces).unwrap();
     for p in &pj {
-        let c = p.chemin.as_ref().unwrap();
-        assert!(c.starts_with(&pieces), "{c:?}");
+        let c = std::fs::canonicalize(p.chemin.as_ref().unwrap()).unwrap();
+        assert!(c.starts_with(&pieces_canon), "{c:?}");
     }
     assert_eq!(pj[1].nom, "x.txt");
     assert!(!pieces.join("evil.zip").exists());
