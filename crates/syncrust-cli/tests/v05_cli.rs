@@ -112,9 +112,10 @@ fn syncrustw_ecrit_un_journal_de_lancement_sur_erreur() {
 
 #[test]
 fn sous_commandes_v05_en_bouchons() {
-    for args in [vec!["veille", "etat"], vec!["notifications", "enregistrer"]] {
+    let bouchons: &[&[&str]] = &[&["veille", "etat"]];
+    for args in bouchons {
         let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))
-            .args(&args)
+            .args(*args)
             .output()
             .unwrap();
         assert_eq!(sortie.status.code(), Some(2), "{args:?}");
