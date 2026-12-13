@@ -26,7 +26,7 @@ use crate::erreur::{Erreur, Result};
 use crate::profil::Profil;
 use sha2::{Digest, Sha256};
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Clé d'exclusion d'un profil (texte normalisé, jamais exposé tel quel).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -149,7 +149,8 @@ impl VerrouProfil {
 }
 
 /// Dossier des verrous hors Windows.
-fn dossier_verrous() -> PathBuf {
+#[cfg(not(windows))]
+fn dossier_verrous() -> std::path::PathBuf {
     std::env::temp_dir().join("syncrust-verrous")
 }
 
