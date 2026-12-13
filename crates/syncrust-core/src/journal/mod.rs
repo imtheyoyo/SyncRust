@@ -15,7 +15,7 @@ pub mod rotation;
 pub mod schema;
 pub mod texte;
 
-pub use lecture::lire_texte;
+pub use lecture::{dossier_journaux_profil, lire_journal, lire_texte, lister_journaux, JournalLu};
 pub use schema::{Entete, Evenement, EvenementNotification, Fin, Ligne, Niveau, Resultat};
 
 use crate::erreur::Erreur;
@@ -612,8 +612,11 @@ mod tests {
         assert_eq!(f.jsonl.file_name().unwrap(), "Photos_20261214-213005.jsonl");
         assert_eq!(std::fs::read_to_string(f.texte.unwrap()).unwrap(), attendu);
         assert_eq!(lire_texte(&f.jsonl).unwrap(), attendu);
-        // HTML : lot A (aucun fichier tant qu'il n'est pas livré).
-        assert!(f.html.is_none());
+        // HTML : produit par défaut, à côté du JSONL.
+        assert_eq!(
+            f.html.unwrap().file_name().unwrap(),
+            "Photos_20261214-213005.html"
+        );
         // JSONL valide, `v = 1` sur chaque ligne, en-tête puis lignes puis fin.
         let jsonl = std::fs::read_to_string(&f.jsonl).unwrap();
         let lignes: Vec<serde_json::Value> = jsonl

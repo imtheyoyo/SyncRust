@@ -292,8 +292,8 @@ pub fn liste() -> Value {
           json!({"texte":{"type":"string"},"profil":{"type":"string"}}), json!(["texte"])),
         o("syncrust_etat", "Affiche l'état de base (synchro) d'un profil.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
-        o("syncrust_lire_journal", "Lit un journal : un `.jsonl` est rendu en texte (format v0.4), tout autre fichier est rendu brut ; un dossier liste ses `.jsonl` et `.log`.",
-          json!({"chemin":{"type":"string"}}), json!(["chemin"]))
+        o("syncrust_lire_journal", "Lit un journal : un `.jsonl` est rendu en texte (format v0.4) par défaut ; `format` = texte, json (tableau d'événements), html ou resume. Tout autre fichier (dont un `.log`) est rendu brut ; un dossier liste ses `.jsonl` et `.log`.",
+          json!({"chemin":{"type":"string"},"format":{"type":"string","enum":["texte","json","html","resume"]}}), json!(["chemin"]))
     ]);
     if let Some(liste) = outils.as_array_mut() {
         for ajout in [
@@ -1004,21 +1004,7 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         }
         "syncrust_lire_journal" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
-            if c.is_dir() {
-                let mut v: Vec<String> = std::fs::read_dir(&c)
-                    .map_err(|e| e.to_string())?
-                    .filter_map(|x| x.ok())
-                    .map(|x| x.file_name().to_string_lossy().into_owned())
-                    .filter(|n| n.ends_with(".log") || n.ends_with(".jsonl"))
-                    .collect();
-                v.sort();
-                Ok(json!(v))
-            } else {
-                // `.jsonl` : rendu texte (format v0.4) ; autre fichier : brut.
-                Ok(json!(
-                    syncrust_core::journal::lire_texte(&c).map_err(|e| e.to_string())?
-                ))
-            }
+            outils_journal::lire(&c, a)
         }
         autre => outils_ntfs::appeler(autre, a, racine, cfg)
             .or_else(|| outils_verrous::appeler(autre, a, racine, cfg))

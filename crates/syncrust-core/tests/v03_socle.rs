@@ -38,7 +38,15 @@ impl Banc {
         p
     }
     fn nb_journaux(&self) -> usize {
-        fs::read_dir(&self.journaux).map(|d| d.count()).unwrap_or(0)
+        fs::read_dir(&self.journaux)
+            .map(|d| {
+                d.filter(|e| {
+                    e.as_ref()
+                        .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+                })
+                .count()
+            })
+            .unwrap_or(0)
     }
 }
 

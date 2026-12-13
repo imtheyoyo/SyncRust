@@ -12,7 +12,9 @@ use syncrust_core::{
 fn journaux(dossier: &Path) -> Vec<String> {
     fs::read_dir(dossier)
         .map(|d| {
-            d.map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            d.map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+                .map(|p| fs::read_to_string(p).unwrap())
                 .collect()
         })
         .unwrap_or_default()
