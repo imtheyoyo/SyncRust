@@ -26,6 +26,11 @@
 //! `--serveurs-test` : active les outils des serveurs FTP/FTPS/SFTP de test
 //! (127.0.0.1 seulement) ; leurs URL exactes sont alors autorisées.
 //!
+//! `--executer <profil relatif> [--declencheur planificateur]` (v0.5, P15) :
+//! exécute un seul profil de la racine avec le confinement donné par les
+//! autres options, puis sort avec le code de l'exécution (0 à 3), sans lire
+//! l'entrée standard. C'est l'action des tâches de recette.
+//!
 //! `--autoriser-planificateur` (v0.5) : active les outils du Planificateur de
 //! tâches de Windows qui touchent le système, limités au dossier
 //! `\SyncRust\Tests` (au plus 10 tâches, comptes `connecte` et
@@ -52,13 +57,40 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut racine: Option<PathBuf> = None;
     let mut config = outils::Config::default();
+    // Options de confinement telles que reçues : recopiées dans l'action des
+    // tâches de recette (P15).
+    let mut options_confinement: Vec<String> = Vec::new();
+    let mut executer: Option<String> = None;
+    let mut declencheur = String::from("planificateur");
     while let Some(a) = args.next() {
         match a.as_str() {
             "--racine" => racine = args.next().map(PathBuf::from),
-            "--autoriser-programmes" => config.autoriser_programmes = true,
-            "--autoriser-vss" => config.autoriser_vss = true,
+            "--executer" => match args.next() {
+                Some(p) => executer = Some(p),
+                None => {
+                    eprintln!("Erreur : --executer attend un profil relatif à la racine.");
+                    std::process::exit(2);
+                }
+            },
+            "--declencheur" => match args.next() {
+                Some(d) => declencheur = d,
+                None => {
+                    eprintln!("Erreur : --declencheur attend une valeur.");
+                    std::process::exit(2);
+                }
+            },
+            "--autoriser-programmes" => {
+                config.autoriser_programmes = true;
+                options_confinement.push(a.clone());
+            }
+            "--autoriser-vss" => {
+                config.autoriser_vss = true;
+                options_confinement.push(a.clone());
+            }
             "--racine-reseau" => match args.next() {
                 Some(r) if syncrust_core::reseau::racine_unc(&r).is_some() => {
+                    options_confinement.push(a.clone());
+                    options_confinement.push(r.clone());
                     config.racines_reseau.push(r)
                 }
                 _ => {
@@ -71,11 +103,16 @@ fn main() {
             "--serveurs-test" => config.serveurs_test = true,
             "--autoriser-planificateur" => config.autoriser_planificateur = true,
             "--hote-distant" => {
-                match args
-                    .next()
-                    .map(|u| syncrust_core::PrefixeDistant::analyser(&u))
+                let texte = args.next();
+                match texte
+                    .as_deref()
+                    .map(syncrust_core::PrefixeDistant::analyser)
                 {
-                    Some(Ok(p)) => config.hotes_distants.push(p),
+                    Some(Ok(p)) => {
+                        options_confinement.push(a.clone());
+                        options_confinement.extend(texte);
+                        config.hotes_distants.push(p)
+                    }
                     _ => {
                         eprintln!(
                             "Erreur : --hote-distant attend un préfixe d'URL ftp://, ftpes://, \
@@ -103,6 +140,14 @@ fn main() {
             std::process::exit(2);
         }
     };
+    outils_planificateur::memoriser_options(options_confinement);
+
+    // Mode exécution unique (tâches de recette, P15) : un profil, avec le
+    // confinement de ce serveur, puis sortie avec le code (0 à 3).
+    if let Some(profil) = executer {
+        let code = outils_planificateur::executer_unique(&racine, &config, &profil, &declencheur);
+        std::process::exit(code);
+    }
 
     let stdin = std::io::stdin();
     let mut sortie = std::io::stdout().lock();
