@@ -4,6 +4,7 @@
 //! (sous-système Windows, sans console, pour les tâches planifiées et la
 //! veille). Voir [`principal`].
 
+mod annulation;
 mod elevation;
 mod hote;
 pub mod journal;
@@ -319,6 +320,8 @@ fn executer(cli: Cli) -> Result<i32, String> {
                 config,
                 declencheur,
                 echeance,
+                // Ctrl+C : arrêt entre deux actions, code 3 (§5.7).
+                annulation: Some(annulation::drapeau_ctrl_c()),
                 ..OptionsLancement::default()
             };
             let r = match lancer_avec_options(&p, simulation, &dossier, &options) {

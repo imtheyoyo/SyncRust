@@ -1,21 +1,22 @@
 //! Fonction de haut niveau : scan, plan, garde, exécution, état et journal.
 
 use crate::compression;
-use crate::distant::executer::{executer_entre_emplacements, SuiviDistant};
+use crate::distant::executer::{executer_entre_emplacements_interruptible, SuiviDistant};
 use crate::distant::local::{ConfigScanLocal, EmplacementLocal};
 use crate::distant::{
     cible_autorisee, ComparateurEmplacements, ContexteDistant, CoteProfil, Racine,
 };
 use crate::elevation;
-use crate::emplacement::{executer_vers_emplacement, Emplacement};
+use crate::emplacement::{executer_vers_emplacement_interruptible, Emplacement};
 use crate::erreur::{Erreur, Result};
 use crate::etat::Etat;
 use crate::exclusion::{self, PriseVerrou, VerrouProfil};
 use crate::executer::code_retour;
-use crate::executer::{executer_session, Rapport};
+use crate::executer::{executer_session_interruptible, Rapport};
 use crate::filtre::{avertissements_barre_oblique, Filtre};
 use crate::garde;
 use crate::historique::{self, EntreeHistorique};
+use crate::interruption::Interruption;
 use crate::journal::{formater_compact, rotation, Entete, Fin, Journal};
 use crate::notification::FinExecution;
 use crate::plan::{planifier, planifier_avec, Plan};
@@ -369,19 +370,10 @@ fn dossier_des_journaux(
 }
 
 /// Contrôle de l'échéance (`duree_max`) et de l'annulation : message
-/// d'abandon si l'exécution doit s'arrêter. Appelé avant le scan (lot 0) ;
-/// le lot B l'appelle aussi entre deux dossiers du scan et entre deux actions.
+/// d'abandon si l'exécution doit s'arrêter. Appelé avant le scan ; les scans
+/// et les exécuteurs font le même contrôle par [`Interruption`].
 pub(crate) fn interruption(o: &OptionsLancement) -> Option<String> {
-    if o.annulation
-        .as_ref()
-        .is_some_and(|a| a.load(std::sync::atomic::Ordering::SeqCst))
-    {
-        return Some("exécution annulée".into());
-    }
-    if o.echeance.is_some_and(|e| Instant::now() >= e) {
-        return Some("durée maximale dépassée".into());
-    }
-    None
+    Interruption::depuis_options(o).verifier()
 }
 
 /// Corps de l'exécution (v0.4 inchangé) : variables, cohérence, programme
@@ -429,7 +421,18 @@ fn executer_profil(
             // Connexions réseau : avant tout accès aux dossiers.
             session.connexions =
                 reseau::connecter_profil(&profil_dev, o.coffre.as_deref(), o, journal)?;
-            preparer_et_executer(profil, &profil_dev, simulation, journal, o, &mut session)?
+            match preparer_et_executer(profil, &profil_dev, simulation, journal, o, &mut session) {
+                // Interruption non convertie plus bas (filet) : abandon, code 3.
+                Err(Erreur::Interrompue(msg)) => {
+                    journal.erreur(&msg);
+                    Rapport {
+                        abandon: Some(msg),
+                        simulation,
+                        ..Rapport::default()
+                    }
+                }
+                autre => autre?,
+            }
         }
     };
     rapport.avertissements.extend(avertissements_avant);
@@ -678,13 +681,35 @@ fn preparer_et_executer(
         avertissements.push(a.clone());
     }
 
-    let (gauche, droite, reserves) = scanner_cotes(
-        profil,
-        &session.racine_lecture_gauche,
-        &session.racine_lecture_droite,
-        destination.as_mut(),
-        o.confinement.as_deref(),
-    )?;
+    // Échéance et annulation : contrôlées entre deux dossiers du scan, puis
+    // avant chaque action de l'exécuteur.
+    let interruption = Interruption::depuis_options(o);
+    let scan = {
+        let _portee = interruption.activer();
+        scanner_cotes(
+            profil,
+            &session.racine_lecture_gauche,
+            &session.racine_lecture_droite,
+            destination.as_mut(),
+            o.confinement.as_deref(),
+        )
+    };
+    let (gauche, droite, reserves) = match scan {
+        Err(Erreur::Interrompue(msg)) => {
+            journal.erreur(&msg);
+            if let Some(d) = destination.as_mut() {
+                d.abandonner();
+            }
+            incrementer_compteur(profil_brut, simulation, true, journal);
+            return Ok(Rapport {
+                abandon: Some(msg),
+                simulation,
+                avertissements,
+                ..Rapport::default()
+            });
+        }
+        autre => autre?,
+    };
     for r in &reserves {
         journal.avertissement(r);
     }
@@ -736,9 +761,24 @@ fn preparer_et_executer(
     let mut rapport = match destination.as_mut() {
         Some(dest) => {
             let lecteur = LecteurSource::nouveau(&profil.verrous, &session.instantanes);
-            executer_vers_emplacement(profil, &plan, simulation, journal, &lecteur, dest.as_mut())
+            executer_vers_emplacement_interruptible(
+                profil,
+                &plan,
+                simulation,
+                journal,
+                &lecteur,
+                dest.as_mut(),
+                &interruption,
+            )
         }
-        None => executer_session(profil, &plan, simulation, journal, session),
+        None => executer_session_interruptible(
+            profil,
+            &plan,
+            simulation,
+            journal,
+            session,
+            &interruption,
+        ),
     };
     rapport.avertissements.extend(avertissements);
     incrementer_compteur(profil_brut, simulation, rapport.abandon.is_some(), journal);
@@ -1185,6 +1225,14 @@ fn preparer_et_executer_distant(
         matches!(rd, Racine::Distante(_)),
     ];
     verifier_racines_distantes(profil, &mut *gauche, &mut *droite, distants)?;
+    // Échéance et annulation : entre deux dossiers du scan (disque et
+    // distant), puis avant chaque action. Le scan qui recalcule l'état après
+    // l'exécution n'est pas interruptible (les actions sont déjà faites).
+    let interruption = Interruption::depuis_options(o);
+    let scan = {
+        let _portee = interruption.activer();
+        scanner_emplacements(profil, &mut *gauche, &mut *droite, &suivi, distants)
+    };
     let ScanDistant {
         gauche: g,
         droite: d,
@@ -1192,7 +1240,20 @@ fn preparer_et_executer_distant(
         a_signaler,
         mises_de_cote_gauche: mises_g,
         mises_de_cote_droite: mises_d,
-    } = scanner_emplacements(profil, gauche, droite, &suivi, distants)?;
+    } = match scan {
+        Err(Erreur::Interrompue(msg)) => {
+            journal.erreur(&msg);
+            incrementer_compteur(profil_brut, simulation, true, journal);
+            return Ok(Rapport {
+                abandon: Some(msg),
+                simulation,
+                avertissements,
+                cles_hote_memorisees: bilan.cles_memorisees,
+                ..Rapport::default()
+            });
+        }
+        autre => autre?,
+    };
     for r in &reserves {
         journal.avertissement(r);
     }
@@ -1257,8 +1318,15 @@ fn preparer_et_executer_distant(
         });
     }
 
-    let mut rapport = executer_entre_emplacements(
-        profil, &plan, simulation, journal, gauche, droite, &mut suivi,
+    let mut rapport = executer_entre_emplacements_interruptible(
+        profil,
+        &plan,
+        simulation,
+        journal,
+        gauche,
+        droite,
+        &mut suivi,
+        &interruption,
     );
     if !simulation {
         // État de base recalculé par une nouvelle liste des deux emplacements.
