@@ -315,11 +315,19 @@ fn session(p: &Arc<Partage>, mut flux: TcpStream) -> std::io::Result<()> {
         let extra = format!("Location: http://{hote}/redirige\r\n");
         return reponse(&mut flux, 302, &extra, "redirection");
     }
-    let echec = p
-        .http
-        .echecs_restants
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_ok();
+    // Décrément sans passer sous zéro. Boucle explicite : `fetch_update` est
+    // déprécié sur les compilateurs récents et `try_update` dépasse la MSRV.
+    let compteur = &p.http.echecs_restants;
+    let mut n = compteur.load(Ordering::SeqCst);
+    let echec = loop {
+        if n == 0 {
+            break false;
+        }
+        match compteur.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break true,
+            Err(actuel) => n = actuel,
+        }
+    };
     if echec {
         return reponse(&mut flux, 500, "", "échec injecté");
     }
