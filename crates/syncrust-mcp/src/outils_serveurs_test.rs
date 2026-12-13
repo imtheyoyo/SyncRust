@@ -163,7 +163,6 @@ pub fn hote_sftp_actif() -> Option<String> {
 /// `127.0.0.1:<http>` (URL `http://`), et `127.0.0.1:<smtp>` ou
 /// `127.0.0.1:<smtps>` (serveurs SMTP) sont permis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // consommé par les notifications (lot D)
 pub struct RecepteursActifs {
     pub http: u16,
     pub smtp: u16,
@@ -171,7 +170,6 @@ pub struct RecepteursActifs {
 }
 
 /// Récepteurs de test actifs, ou `None` s'ils ne sont pas démarrés.
-#[allow(dead_code)] // consommé par les notifications (lot D)
 pub fn recepteurs_actifs() -> Option<RecepteursActifs> {
     verrou().as_ref().map(|d| {
         let i = d.serveurs.infos();

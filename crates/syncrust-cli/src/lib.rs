@@ -326,9 +326,18 @@ fn executer(cli: Cli) -> Result<i32, String> {
             let echeance = (minutes > 0).then(|| {
                 std::time::Instant::now() + std::time::Duration::from_secs(u64::from(minutes) * 60)
             });
+            let coffre = secret::coffre_pour_profil(&p)?;
+            // Notifications (lot D) : canaux du profil, aucune restriction.
+            let notificateur = notifications::notificateur(
+                &p,
+                dossier_donnees.as_deref(),
+                config.clone().unwrap_or_default(),
+                coffre.clone(),
+            );
             let options = OptionsLancement {
                 interactif,
-                coffre: secret::coffre_pour_profil(&p)?,
+                coffre,
+                notificateur,
                 autoriser_vss: true,
                 distant: Some(Arc::new(syncrust_distant::Fabrique)),
                 dossier_donnees,
