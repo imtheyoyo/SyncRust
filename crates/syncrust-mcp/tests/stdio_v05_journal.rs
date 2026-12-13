@@ -85,7 +85,7 @@ fn lire_journal_quatre_formats_et_purge() {
     .unwrap();
     s.outil(
         "syncrust_ecrire_fichier",
-        json!({"chemin":"p/g/<b>.txt","contenu":"x"}),
+        json!({"chemin":"p/g/a&b'c.txt","contenu":"x"}),
     )
     .unwrap();
     let r = s
@@ -120,7 +120,7 @@ fn lire_journal_quatre_formats_et_purge() {
         .unwrap();
     let page = page.as_str().unwrap();
     assert!(
-        page.contains("&lt;b&gt;.txt") && !page.contains("<script"),
+        page.contains("a&amp;b&#39;c.txt") && !page.contains("<script"),
         "{page}"
     );
     // Le .html écrit par le moteur est lisible tel quel.

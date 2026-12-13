@@ -243,7 +243,8 @@ fn moteur_ecrit_html_et_applique_la_rotation() {
     let d = t.path().join("d");
     fs::create_dir_all(&g).unwrap();
     fs::create_dir_all(&d).unwrap();
-    fs::write(g.join("<script>alert(1).txt"), "x").unwrap();
+    // `<` et `>` sont interdits dans un nom Windows : `&` et `'` testent l'échappement.
+    fs::write(g.join("a&b'c.txt"), "x").unwrap();
     let j = t.path().join("journaux");
     fs::create_dir_all(&j).unwrap();
     for n in [
@@ -269,7 +270,7 @@ fn moteur_ecrit_html_et_applique_la_rotation() {
     let html = r.journal_html.expect("html");
     let page = fs::read_to_string(html).unwrap();
     assert!(!page.contains("<script"));
-    assert!(page.contains("&lt;script&gt;"));
+    assert!(page.contains("a&amp;b&#39;c.txt"));
     let r = restants(&j);
     assert!(!r.contains(&"p_20200101-000000.jsonl".to_string()));
     assert!(r.contains(&"p_notes.txt".to_string()));
