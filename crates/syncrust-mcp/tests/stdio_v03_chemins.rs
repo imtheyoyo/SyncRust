@@ -232,6 +232,17 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         "syncrust_supprimer",
         json!({"chemin":"d/absent.txt"}),
     );
+    // v0.5, lot B : verrou d'exécution unique (profil existant, puis absent).
+    appeler(
+        &mut s,
+        "syncrust_verrou_tenir",
+        json!({"profil":"p/miroir.toml","secondes":1}),
+    );
+    appeler(
+        &mut s,
+        "syncrust_verrou_tenir",
+        json!({"profil":"p/absent.toml","secondes":1}),
+    );
 
     // Tous les outils annoncés ont été exercés.
     let r = s.envoyer("tools/list", json!({}));

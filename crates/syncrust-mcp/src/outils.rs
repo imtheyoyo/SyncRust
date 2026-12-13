@@ -275,8 +275,10 @@ pub fn liste() -> Value {
           json!(["profil","gauche","droite","mode"])),
         o("syncrust_plan", "Calcule le plan d'actions sans rien modifier.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
-        o("syncrust_executer", "Exécute un profil (simulation par défaut). Renvoie rapport, code de retour et journal.",
-          json!({"profil":{"type":"string"},"simulation":{"type":"boolean"},"verbeux":{"type":"boolean"}}),
+        o("syncrust_executer", "Exécute un profil (simulation par défaut). Renvoie rapport, code de retour et journal. `duree_max_s` : durée maximale en secondes (arrêt entre deux actions, code 3 « durée maximale dépassée »). `declencheur` : origine simulée (manuel, planificateur, periodique, fichiers=gauche, peripherique=E, raccourci=Ctrl+Alt+S, programme=demarrage:nom.exe, ouverture_session, mcp ; défaut mcp).",
+          json!({"profil":{"type":"string"},"simulation":{"type":"boolean"},"verbeux":{"type":"boolean"},
+                 "duree_max_s":{"type":"integer","minimum":1,"maximum":86400},
+                 "declencheur":{"type":"string"}}),
           json!(["profil"])),
         o("syncrust_tester_filtre",
           "Teste un filtre (inclusions, exclusions) sur une liste de chemins relatifs, sans toucher au disque. Renvoie {chemin, retenu} pour chacun.",
@@ -643,8 +645,8 @@ fn options_lancement(
         distant: Some(Arc::new(syncrust_distant::Fabrique)),
         dossier_donnees: Some(racine.join("data")),
         hotes_autorises: Some(cfg.hotes_autorises()),
-        // v0.5 : déclencheur `mcp` (le paramètre `declencheur` de
-        // syncrust_executer arrive au lot B) ; configuration globale de la
+        // v0.5 : déclencheur `mcp` (paramètre `declencheur` de
+        // syncrust_executer pour le changer) ; configuration globale de la
         // racine (`data/syncrust.toml`, facultative).
         declencheur: syncrust_core::Declenchement::Mcp,
         config: Some(Arc::new(
@@ -655,7 +657,7 @@ fn options_lancement(
     })
 }
 
-fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
+pub(crate) fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
     let chemin = resoudre(racine, texte(a, "profil")?)?;
     let mut p = Profil::charger(&chemin).map_err(|e| e.to_string())?;
     confiner(racine, &mut p, cfg)?;
@@ -907,7 +909,27 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             let verbeux = a.get("verbeux").and_then(Value::as_bool).unwrap_or(false);
             let dossier = chemin.parent().unwrap_or(racine).join("journaux");
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
-            let options = options_lancement(racine, cfg, verbeux)?;
+            let mut options = options_lancement(racine, cfg, verbeux)?;
+            // v0.5 : origine simulée et durée maximale (lot B).
+            if let Some(d) = a.get("declencheur").and_then(Value::as_str) {
+                options.declencheur = syncrust_core::Declenchement::depuis_argument(d)?;
+            }
+            // Durée maximale : `duree_max_s`, sinon `[planification]
+            // duree_max_min` (comme la CLI).
+            let secondes = match a.get("duree_max_s") {
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=86_400).contains(n))
+                    .ok_or("« duree_max_s » doit être un entier de 1 à 86400")?,
+                None => p
+                    .planification
+                    .as_ref()
+                    .map_or(0, |pl| u64::from(pl.duree_max_min) * 60),
+            };
+            if secondes > 0 {
+                options.echeance =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(secondes));
+            }
             let r = lancer_avec_options(&p, sim, &dossier, &options).map_err(|e| e.to_string())?;
             // v0.5 : `journal` reste le TEXTE (rendu v0.4 du JSONL) ; les
             // fichiers produits sont dans `journaux` (chemins relatifs).
