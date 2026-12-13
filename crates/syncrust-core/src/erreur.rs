@@ -50,6 +50,21 @@ pub enum Erreur {
     /// jamais de secret.
     #[error("Distant : {0}")]
     Distant(String),
+    /// Planificateur de tâches de Windows ou veille (v0.5) : tâche absente,
+    /// enregistrement refusé, déclencheur inutilisable. Le message ne contient
+    /// jamais de mot de passe.
+    #[error("Planification : {0}")]
+    Planification(String),
+    /// Exécution interrompue entre deux dossiers du scan (v0.5) : échéance
+    /// dépassée ou annulation. Le moteur la transforme en abandon (code 3) ;
+    /// le message est « durée maximale dépassée » ou « exécution annulée ».
+    #[error("{0}")]
+    Interrompue(String),
+    /// Fonction prévue par le plan de version mais pas encore livrée (le
+    /// message cite le lot qui la livre). Jamais renvoyée par une version
+    /// publiée.
+    #[error("Non implémenté : {0}")]
+    NonImplemente(String),
 }
 
 impl Erreur {

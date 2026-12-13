@@ -350,7 +350,7 @@ fn exclusions_et_journal() {
     ecrire(&b.g, "base.db-wal", "w", T0);
     let r = b.lancer(Mode::Sauvegarde);
     assert!(!b.d.join("base.db-wal").exists());
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains("Début") && journal.contains("Fin"));
     assert!(journal.contains("Profil : essai") && journal.contains("Mode : sauvegarde"));
     assert!(journal.contains("1 copie(s)"));

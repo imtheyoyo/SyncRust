@@ -21,12 +21,19 @@
 //! serveurs.arreter();
 //! ```
 
+mod ac;
 mod alea;
 mod confinement;
 mod dates;
 mod ftp;
+mod http;
 mod materiel;
+mod mime;
 mod sftp;
+mod smtp;
+
+pub use http::{PannesHttp, RequeteRecue};
+pub use smtp::{MessageRecu, PannesSmtp, PartieRecue, StatsSmtp};
 
 use confinement::Racine;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -45,6 +52,9 @@ pub const PORTS_RECETTE: PortsPreferes = PortsPreferes {
     ftp: 52121,
     ftps_implicite: 52990,
     sftp: 52222,
+    http: 52080,
+    smtp: 52025,
+    smtps: 52465,
 };
 
 /// Ports demandés ; `0` : port libre choisi par le système. Un port préféré
@@ -55,6 +65,12 @@ pub struct PortsPreferes {
     pub ftp: u16,
     pub ftps_implicite: u16,
     pub sftp: u16,
+    /// Récepteur HTTP (webhooks).
+    pub http: u16,
+    /// Récepteur SMTP (STARTTLS).
+    pub smtp: u16,
+    /// Récepteur SMTP à TLS implicite.
+    pub smtps: u16,
 }
 
 /// Options de démarrage.
@@ -91,6 +107,8 @@ pub enum Regeneration {
     CleHote,
     /// Certificat FTPS (nouvelle empreinte SHA-256).
     Certificat,
+    /// AC de test et certificat du récepteur SMTP (nouvelle empreinte d'AC).
+    AcSmtp,
 }
 
 /// Pannes et variantes injectables. `Pannes::default()` : serveur sans panne.
@@ -199,6 +217,19 @@ pub struct InfosServeurs {
     pub comptes: Vec<CompteTest>,
     pub racine_ftp: PathBuf,
     pub racine_sftp: PathBuf,
+    /// Récepteur HTTP (`http://127.0.0.1:<port>/`).
+    pub http: u16,
+    /// Récepteur SMTP en clair, avec STARTTLS.
+    pub smtp: u16,
+    /// Récepteur SMTP à TLS implicite.
+    pub smtps: u16,
+    /// Certificat de l'AC de test (`serveurs_test/etat/ac_test.pem`), à citer
+    /// en `certificat_ac`.
+    pub ac_smtp: PathBuf,
+    /// SHA-256 hexadécimal du certificat de l'AC de test.
+    pub empreinte_ac_smtp: String,
+    /// Compte SMTP de test (`protocole` : `"smtp"`, sans clé).
+    pub compte_smtp: CompteTest,
 }
 
 /// Verrou tolérant à l'empoisonnement (un test qui panique ne bloque pas les autres).
@@ -229,6 +260,8 @@ pub(crate) struct Partage {
     pub comptes_sftp: Vec<CompteInterne>,
     pub tls: Mutex<Arc<rustls::ServerConfig>>,
     pub ssh: Mutex<Arc<russh::server::Config>>,
+    pub http: http::EtatHttp,
+    pub smtp: smtp::EtatSmtp,
 }
 
 impl Partage {
@@ -367,8 +400,20 @@ impl Serveurs {
         let l_ftp = ecouter(o.ports.ftp)?;
         let l_implicite = ecouter(o.ports.ftps_implicite)?;
         let l_sftp = ecouter(o.ports.sftp)?;
+        let l_http = ecouter(o.ports.http)?;
+        let l_smtp = ecouter(o.ports.smtp)?;
+        let l_smtps = ecouter(o.ports.smtps)?;
         let port = |l: &TcpListener| l.local_addr().map(|a| a.port());
         let (p_ftp, p_impl, p_sftp) = (port(&l_ftp)?, port(&l_implicite)?, port(&l_sftp)?);
+
+        let (p_http, p_smtp, p_smtps) = (port(&l_http)?, port(&l_smtp)?, port(&l_smtps)?);
+        let smtp_tls = ac::materiel(&dossier_etat, false)?;
+        let etat_smtp = smtp::EtatSmtp::nouveau(
+            base.join("smtp"),
+            smtp_tls.config,
+            materiel::UTILISATEUR_SMTP,
+            secrets.smtp.clone(),
+        )?;
 
         let partage = Arc::new(Partage {
             arret: AtomicBool::new(false),
@@ -384,6 +429,8 @@ impl Serveurs {
             comptes_sftp,
             tls: Mutex::new(tls.config),
             ssh: Mutex::new(sftp::config_ssh(hote.cle, hote_ecdsa.cle)),
+            http: http::EtatHttp::nouveau(),
+            smtp: etat_smtp,
         });
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -395,6 +442,9 @@ impl Serveurs {
         let fils = vec![
             ftp::lancer(partage.clone(), l_ftp, false),
             ftp::lancer(partage.clone(), l_implicite, true),
+            http::lancer(partage.clone(), l_http),
+            smtp::lancer(partage.clone(), l_smtp, false),
+            smtp::lancer(partage.clone(), l_smtps, true),
         ];
 
         let compte = |protocole: &'static str,
@@ -434,6 +484,18 @@ impl Serveurs {
             ],
             racine_ftp: racine_ftp.base().to_path_buf(),
             racine_sftp: racine_sftp.base().to_path_buf(),
+            http: p_http,
+            smtp: p_smtp,
+            smtps: p_smtps,
+            ac_smtp: dossier_etat.join("ac_test.pem"),
+            empreinte_ac_smtp: smtp_tls.empreinte_ac,
+            compte_smtp: compte(
+                "smtp",
+                materiel::UTILISATEUR_SMTP,
+                &secrets.smtp,
+                None,
+                None,
+            ),
         };
         Ok(Serveurs {
             partage,
@@ -470,6 +532,43 @@ impl Serveurs {
         }
     }
 
+    /// Pannes en cours du récepteur HTTP.
+    pub fn pannes_http(&self) -> PannesHttp {
+        self.partage.http.pannes()
+    }
+
+    /// Remplace les pannes du récepteur HTTP (remet à zéro le compteur
+    /// `echecs_avant_succes`).
+    pub fn configurer_http(&self, p: PannesHttp) {
+        self.partage.http.configurer(p);
+    }
+
+    /// Pannes en cours du récepteur SMTP.
+    pub fn pannes_smtp(&self) -> PannesSmtp {
+        self.partage.smtp.pannes()
+    }
+
+    pub fn configurer_smtp(&self, p: PannesSmtp) {
+        self.partage.smtp.configurer(p);
+    }
+
+    /// Requêtes HTTP reçues, de la plus ancienne à la plus récente (500 au
+    /// plus) ; `vider` les oublie. `Authorization` est masqué.
+    pub fn requetes_recues(&self, vider: bool) -> Vec<RequeteRecue> {
+        self.partage.http.requetes(vider)
+    }
+
+    /// Messages SMTP acceptés (200 au plus en mémoire). `vider` les oublie ;
+    /// les `.eml` et les pièces extraites restent sur disque.
+    pub fn messages_recus(&self, vider: bool) -> Vec<MessageRecu> {
+        self.partage.smtp.messages(vider)
+    }
+
+    /// Compteurs d'activité du récepteur SMTP.
+    pub fn stats_smtp(&self) -> StatsSmtp {
+        self.partage.smtp.stats()
+    }
+
     /// Nouvelle clé d'hôte ou nouveau certificat, persistés et pris en compte
     /// par les NOUVELLES connexions ; les empreintes de [`Serveurs::infos`]
     /// changent.
@@ -485,6 +584,11 @@ impl Serveurs {
                 let t = materiel::certificat(&self.dossier_etat, true)?;
                 self.infos.empreinte_certificat = t.empreinte;
                 *verrou(&self.partage.tls) = t.config;
+            }
+            Regeneration::AcSmtp => {
+                let m = ac::materiel(&self.dossier_etat, true)?;
+                self.infos.empreinte_ac_smtp = m.empreinte_ac;
+                *verrou(&self.partage.smtp.tls) = m.config;
             }
         }
         Ok(())
@@ -528,6 +632,9 @@ impl std::fmt::Debug for Serveurs {
             .field("ftp", &self.infos.ftp)
             .field("ftps_implicite", &self.infos.ftps_implicite)
             .field("sftp", &self.infos.sftp)
+            .field("http", &self.infos.http)
+            .field("smtp", &self.infos.smtp)
+            .field("smtps", &self.infos.smtps)
             .finish()
     }
 }

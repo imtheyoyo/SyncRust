@@ -708,6 +708,9 @@ impl Parcours<'_> {
 /// `physique` est le chemin canonique du dossier (la lecture peut passer par un
 /// lien suivi).
 fn parcourir(dossier: &Path, physique: &Path, prefixe: &str, ctx: &mut Parcours) -> Result<bool> {
+    // Échéance et annulation (v0.5) : contrôlées avant chaque dossier, si le
+    // moteur en a activé une pour ce fil (`Interruption::activer`).
+    crate::interruption::verifier_scan()?;
     let mut ecarte = false;
     let lecture = fs::read_dir(dossier).map_err(|e| Erreur::io(dossier, e))?;
     for element in lecture {

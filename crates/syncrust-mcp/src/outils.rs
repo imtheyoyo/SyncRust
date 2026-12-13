@@ -10,7 +10,9 @@ use syncrust_core::{
 };
 
 use crate::{
-    outils_distant, outils_ntfs, outils_secrets, outils_serveurs_test, outils_verrous, outils_zip,
+    outils_distant, outils_exclusion, outils_journal, outils_notifications, outils_ntfs,
+    outils_planificateur, outils_secrets, outils_serveurs_test, outils_veille, outils_verrous,
+    outils_zip,
 };
 use std::sync::{Arc, Mutex};
 use syncrust_core::{analyser_url, PrefixeDistant};
@@ -35,6 +37,11 @@ pub struct Config {
     /// `--hote-distant <préfixe d'URL>` (répétable) : emplacements distants
     /// autorisés. Vide par défaut : toute URL distante est refusée.
     pub hotes_distants: Vec<PrefixeDistant>,
+    /// `--autoriser-planificateur` (v0.5, coupée par défaut) : outils du
+    /// Planificateur de tâches qui touchent Windows, limités au dossier
+    /// `\SyncRust\Tests` (lot C). Sans elle, ils répondent « Planificateur
+    /// non autorisé (option --autoriser-planificateur) ».
+    pub autoriser_planificateur: bool,
     /// URL exactes des serveurs de test démarrés (rempli par le lot E) :
     /// seules URL locales autorisées, jamais un autre port de 127.0.0.1.
     pub serveurs_actifs: Arc<Mutex<Vec<PrefixeDistant>>>,
@@ -268,8 +275,10 @@ pub fn liste() -> Value {
           json!(["profil","gauche","droite","mode"])),
         o("syncrust_plan", "Calcule le plan d'actions sans rien modifier.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
-        o("syncrust_executer", "Exécute un profil (simulation par défaut). Renvoie rapport, code de retour et journal.",
-          json!({"profil":{"type":"string"},"simulation":{"type":"boolean"},"verbeux":{"type":"boolean"}}),
+        o("syncrust_executer", "Exécute un profil (simulation par défaut). Renvoie rapport, code de retour et journal. `duree_max_s` : durée maximale en secondes (arrêt entre deux actions, code 3 « durée maximale dépassée »). `declencheur` : origine simulée (manuel, planificateur, periodique, fichiers=gauche, peripherique=E, raccourci=Ctrl+Alt+S, programme=demarrage:nom.exe, ouverture_session, mcp ; défaut mcp).",
+          json!({"profil":{"type":"string"},"simulation":{"type":"boolean"},"verbeux":{"type":"boolean"},
+                 "duree_max_s":{"type":"integer","minimum":1,"maximum":86400},
+                 "declencheur":{"type":"string"}}),
           json!(["profil"])),
         o("syncrust_tester_filtre",
           "Teste un filtre (inclusions, exclusions) sur une liste de chemins relatifs, sans toucher au disque. Renvoie {chemin, retenu} pour chacun.",
@@ -283,8 +292,8 @@ pub fn liste() -> Value {
           json!({"texte":{"type":"string"},"profil":{"type":"string"}}), json!(["texte"])),
         o("syncrust_etat", "Affiche l'état de base (synchro) d'un profil.",
           json!({"profil":{"type":"string"}}), json!(["profil"])),
-        o("syncrust_lire_journal", "Lit un journal texte (ou liste ceux du dossier si `chemin` est un dossier).",
-          json!({"chemin":{"type":"string"}}), json!(["chemin"]))
+        o("syncrust_lire_journal", "Lit un journal : un `.jsonl` est rendu en texte (format v0.4) par défaut ; `format` = texte, json (tableau d'événements), html ou resume. Tout autre fichier (dont un `.log`) est rendu brut ; un dossier liste ses `.jsonl` et `.log`.",
+          json!({"chemin":{"type":"string"},"format":{"type":"string","enum":["texte","json","html","resume"]}}), json!(["chemin"]))
     ]);
     if let Some(liste) = outils.as_array_mut() {
         for ajout in [
@@ -294,6 +303,11 @@ pub fn liste() -> Value {
             outils_zip::liste(),
             outils_serveurs_test::liste(),
             outils_distant::liste(),
+            outils_journal::liste(),
+            outils_exclusion::liste(),
+            outils_planificateur::liste(),
+            outils_veille::liste(),
+            outils_notifications::liste(),
         ] {
             liste.extend(ajout);
         }
@@ -616,25 +630,40 @@ fn resoudre_ou_reseau(
 
 /// Options de lancement du serveur : jamais interactif, tout lien reste dans la
 /// racine, coffre confiné (lot C), VSS et réseau selon `cfg`.
-fn options_lancement(
+pub(crate) fn options_lancement(
     racine: &Path,
     cfg: &Config,
     verbeux: bool,
 ) -> Result<OptionsLancement, String> {
+    let coffre = outils_secrets::coffre_mcp(racine)?;
+    let config = Arc::new(
+        syncrust_core::ConfigGlobale::charger(&racine.join("data")).map_err(|e| e.to_string())?,
+    );
     Ok(OptionsLancement {
         verbeux,
         interactif: false,
-        coffre: Some(outils_secrets::coffre_mcp(racine)?),
+        coffre: Some(coffre.clone()),
         confinement: Some(racine.to_path_buf()),
         racines_reseau: cfg.racines_reseau.clone(),
         autoriser_vss: cfg.autoriser_vss,
         distant: Some(Arc::new(syncrust_distant::Fabrique)),
         dossier_donnees: Some(racine.join("data")),
         hotes_autorises: Some(cfg.hotes_autorises()),
+        // v0.5 : déclencheur `mcp` (paramètre `declencheur` de
+        // syncrust_executer pour le changer) ; configuration globale de la
+        // racine (`data/syncrust.toml`, facultative).
+        declencheur: syncrust_core::Declenchement::Mcp,
+        config: Some(config.clone()),
+        // Notifications (lot D) : destinations limitées aux récepteurs de
+        // test démarrés par ce processus.
+        notificateur: Some(Arc::new(outils_notifications::notificateur(
+            racine, config, coffre,
+        ))),
+        ..OptionsLancement::default()
     })
 }
 
-fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
+pub(crate) fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), String> {
     let chemin = resoudre(racine, texte(a, "profil")?)?;
     let mut p = Profil::charger(&chemin).map_err(|e| e.to_string())?;
     confiner(racine, &mut p, cfg)?;
@@ -644,7 +673,7 @@ fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil, PathBuf), 
 /// Formes sous lesquelles la racine peut apparaître dans un message du cœur :
 /// chemin canonique, forme sans préfixe `\\?\` (ou `\\?\UNC\`), et les
 /// mêmes avec des `/`. Les plus longues d'abord.
-fn formes_racine(racine: &Path) -> Vec<String> {
+pub(crate) fn formes_racine(racine: &Path) -> Vec<String> {
     let brut = s(racine);
     let mut formes = vec![brut.clone()];
     if let Some(reste) = brut.strip_prefix("\\\\?\\UNC\\") {
@@ -886,13 +915,39 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             let verbeux = a.get("verbeux").and_then(Value::as_bool).unwrap_or(false);
             let dossier = chemin.parent().unwrap_or(racine).join("journaux");
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
-            let options = options_lancement(racine, cfg, verbeux)?;
+            let mut options = options_lancement(racine, cfg, verbeux)?;
+            // v0.5 : origine simulée et durée maximale (lot B).
+            if let Some(d) = a.get("declencheur").and_then(Value::as_str) {
+                options.declencheur = syncrust_core::Declenchement::depuis_argument(d)?;
+            }
+            // Durée maximale : `duree_max_s`, sinon `[planification]
+            // duree_max_min` (comme la CLI).
+            let secondes = match a.get("duree_max_s") {
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=86_400).contains(n))
+                    .ok_or("« duree_max_s » doit être un entier de 1 à 86400")?,
+                None => p
+                    .planification
+                    .as_ref()
+                    .map_or(0, |pl| u64::from(pl.duree_max_min) * 60),
+            };
+            if secondes > 0 {
+                options.echeance =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(secondes));
+            }
             let r = lancer_avec_options(&p, sim, &dossier, &options).map_err(|e| e.to_string())?;
+            // v0.5 : `journal` reste le TEXTE (rendu v0.4 du JSONL) ; les
+            // fichiers produits sont dans `journaux` (chemins relatifs).
             let journal = r
                 .journal
                 .as_ref()
-                .and_then(|j| std::fs::read_to_string(j).ok());
-            Ok(json!({"code_retour":code_retour(&r),"rapport":r,"journal":journal}))
+                .and_then(|j| syncrust_core::journal::lire_texte(j).ok());
+            let rel = |c: &Option<PathBuf>| c.as_ref().map(|c| relatif(racine, c));
+            let journaux = json!({"jsonl":rel(&r.journal),"html":rel(&r.journal_html),"texte":rel(&r.journal_texte)});
+            Ok(
+                json!({"code_retour":code_retour(&r),"rapport":r,"journal":journal,"journaux":journaux}),
+            )
         }
         "syncrust_tester_filtre" => {
             let type_filtre = match a.get("type_filtre").and_then(Value::as_str) {
@@ -955,20 +1010,7 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
         }
         "syncrust_lire_journal" => {
             let c = resoudre(racine, texte(a, "chemin")?)?;
-            if c.is_dir() {
-                let mut v: Vec<String> = std::fs::read_dir(&c)
-                    .map_err(|e| e.to_string())?
-                    .filter_map(|x| x.ok())
-                    .map(|x| x.file_name().to_string_lossy().into_owned())
-                    .filter(|n| n.ends_with(".log"))
-                    .collect();
-                v.sort();
-                Ok(json!(v))
-            } else {
-                Ok(json!(
-                    std::fs::read_to_string(&c).map_err(|e| e.to_string())?
-                ))
-            }
+            outils_journal::lire(&c, a)
         }
         autre => outils_ntfs::appeler(autre, a, racine, cfg)
             .or_else(|| outils_verrous::appeler(autre, a, racine, cfg))
@@ -976,6 +1018,11 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             .or_else(|| outils_zip::appeler(autre, a, racine, cfg))
             .or_else(|| outils_serveurs_test::appeler(autre, a, racine, cfg))
             .or_else(|| outils_distant::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_journal::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_exclusion::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_planificateur::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_veille::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_notifications::appeler(autre, a, racine, cfg))
             .unwrap_or_else(|| Err(format!("outil inconnu : {autre}"))),
     }
 }

@@ -1,0 +1,37 @@
+[package]
+name = "syncrust-notif"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Notifications de SyncRust : toasts Windows, webhooks et e-mail du journal"
+
+[dependencies]
+syncrust-core = { path = "../syncrust-core" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+# Dépendances de la v0.5 déclarées d'avance (lot D) : le lot n'a plus à
+# toucher aux Cargo.toml ni au verrou.
+ureq.workspace = true
+lettre.workspace = true
+rustls.workspace = true
+zip.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Toasts WinRT (lot D).
+windows = { workspace = true, features = ["Foundation", "Data_Xml_Dom", "UI_Notifications"] }
+# Session interactive ; inscription de l'AUMID sous HKCU (P1, commande
+# explicite `syncrust notifications enregistrer` seulement).
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+syncrust-serveurs-test = { path = "../syncrust-serveurs-test" }

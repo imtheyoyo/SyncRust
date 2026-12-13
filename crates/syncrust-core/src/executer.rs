@@ -1,6 +1,7 @@
 //! Exécution du plan sur le disque (ou simulation sans aucune écriture).
 
 use crate::etat;
+use crate::interruption::{controler_action, Interruption};
 use crate::journal::Journal;
 use crate::liens;
 use crate::plan::{Action, Plan};
@@ -44,8 +45,17 @@ pub struct Rapport {
     /// au journal (« Vérification de x échouée (tentative 1/3) »). Même règle
     /// pour l'exécuteur disque et l'exécuteur générique (distant).
     pub verifications_echouees: usize,
-    /// Fichier de journal écrit, le cas échéant.
+    /// Fichier de journal écrit, le cas échéant : depuis la v0.5, le JSON
+    /// Lines (format natif) ; voir aussi `journal_html` et `journal_texte`.
     pub journal: Option<std::path::PathBuf>,
+    /// Rendu HTML du journal (v0.5), s'il a été produit.
+    pub journal_html: Option<std::path::PathBuf>,
+    /// Rendu texte v0.4 du journal (v0.5, `[journal] texte = true`).
+    pub journal_texte: Option<std::path::PathBuf>,
+    /// Origine de l'exécution (v0.5).
+    pub declencheur: crate::session::Declenchement,
+    /// Durée de l'exécution en millisecondes (v0.5).
+    pub duree_ms: u64,
     /// Liens symboliques et jonctions recréés (ou à recréer, en simulation).
     pub liens_copies: usize,
     /// Liens physiques recréés à destination.
@@ -238,7 +248,38 @@ pub fn executer_session(
     journal: &mut Journal,
     session: &Session,
 ) -> Rapport {
-    executer_interne(profil, plan, simulation, journal, session, None)
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        session,
+        None,
+        &Interruption::aucune(),
+    )
+}
+
+/// Comme [`executer_session`], avec contrôle de l'échéance et de
+/// l'annulation avant chaque action (v0.5). Une action commencée se termine ;
+/// en cas d'arrêt, les actions restantes ne sont pas exécutées, l'abandon est
+/// au rapport (code 3) et l'état de base n'est pas enregistré.
+pub fn executer_session_interruptible(
+    profil: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    journal: &mut Journal,
+    session: &Session,
+    interruption: &Interruption,
+) -> Rapport {
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        session,
+        None,
+        interruption,
+    )
 }
 
 /// Comme [`executer`], avec une fonction de copie fournie (tests de corruption).
@@ -257,6 +298,29 @@ pub fn executer_avec_copieur(
         journal,
         &Session::locale(profil),
         Some(copieur),
+        &Interruption::aucune(),
+    )
+}
+
+/// Comme [`executer_avec_copieur`], avec une [`Interruption`] (tests de
+/// l'échéance et de l'annulation : le copieur peut déclencher l'arrêt).
+#[doc(hidden)]
+pub fn executer_avec_copieur_interruptible(
+    profil: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    journal: &mut Journal,
+    copieur: &Copieur<'_>,
+    interruption: &Interruption,
+) -> Rapport {
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        &Session::locale(profil),
+        Some(copieur),
+        interruption,
     )
 }
 
@@ -267,6 +331,7 @@ fn executer_interne(
     journal: &mut Journal,
     session: &Session,
     copieur: Option<&Copieur<'_>>,
+    interruption: &Interruption,
 ) -> Rapport {
     let prevues = |gauche: bool| -> BTreeSet<&str> {
         plan.actions
@@ -295,6 +360,12 @@ fn executer_interne(
         journal.avertissement(avert);
     }
     for (rang, action) in plan.actions.iter().enumerate() {
+        // Échéance et annulation : entre deux actions, jamais au milieu d'une
+        // copie (temporaire puis renommage).
+        if let Some(msg) = controler_action(interruption, journal, plan.actions.len() - rang) {
+            r.abandon = Some(msg);
+            break;
+        }
         match action {
             Action::CopierGaucheVersDroite(c) => copier(
                 &ctx,

@@ -38,7 +38,15 @@ impl Banc {
         p
     }
     fn nb_journaux(&self) -> usize {
-        fs::read_dir(&self.journaux).map(|d| d.count()).unwrap_or(0)
+        fs::read_dir(&self.journaux)
+            .map(|d| {
+                d.filter(|e| {
+                    e.as_ref()
+                        .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+                })
+                .count()
+            })
+            .unwrap_or(0)
     }
 }
 
@@ -371,7 +379,7 @@ fn champ_inconnu_du_profil_signale_au_journal_et_au_plan() {
     assert!(avert.iter().any(|a| a == attendu), "{avert:?}");
 
     let r = lancer_avec_options(&p, true, &b.journaux, &OptionsLancement::default()).unwrap();
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains(attendu), "{journal}");
     // Journal seulement : pas d'effet sur le code de retour.
     assert_eq!(code_retour(&r), 0);

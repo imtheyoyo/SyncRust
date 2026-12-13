@@ -126,6 +126,11 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
     );
     appeler(
         &mut s,
+        "syncrust_journal_purger",
+        json!({"profil":"p/miroir.toml"}),
+    );
+    appeler(
+        &mut s,
         "syncrust_developper",
         json!({"texte":"%PROFILENAME%","profil":"p/miroir.toml"}),
     );
@@ -207,6 +212,7 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         "syncrust_serveurs_test_etat",
         "syncrust_serveurs_test_arreter",
         "syncrust_serveurs_test_configurer",
+        "syncrust_serveurs_test_recus",
     ] {
         appeler(&mut s, o, json!({}));
     }
@@ -232,7 +238,47 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         "syncrust_supprimer",
         json!({"chemin":"d/absent.txt"}),
     );
+    // v0.5, lot B : verrou d'exécution unique (profil existant, puis absent).
+    appeler(
+        &mut s,
+        "syncrust_verrou_tenir",
+        json!({"profil":"p/miroir.toml","secondes":1}),
+    );
+    appeler(
+        &mut s,
+        "syncrust_verrou_tenir",
+        json!({"profil":"p/absent.toml","secondes":1}),
+    );
+    // v0.5, lot D : notification d'essai (profil sans canal, puis absent).
+    appeler(
+        &mut s,
+        "syncrust_notifier_essai",
+        json!({"profil":"p/miroir.toml"}),
+    );
+    appeler(
+        &mut s,
+        "syncrust_notifier_essai",
+        json!({"profil":"p/absent.toml","canal":"toast"}),
+    );
 
+    // Planificateur (v0.5, lot C) : refusés sans --autoriser-planificateur,
+    // sauf les outils purs (profil sans [planification] : erreur citée).
+    for o in [
+        "syncrust_tache_xml",
+        "syncrust_planifier",
+        "syncrust_deplanifier",
+        "syncrust_taches",
+        "syncrust_tache_executer",
+        "syncrust_tache_modifier_externe",
+        "syncrust_taches_nettoyer",
+        "syncrust_executions_manquees",
+    ] {
+        appeler(
+            &mut s,
+            o,
+            json!({"profil":"p/vide.toml","modification":"heure"}),
+        );
+    }
     // Tous les outils annoncés ont été exercés.
     let r = s.envoyer("tools/list", json!({}));
     for o in r["result"]["tools"].as_array().unwrap() {

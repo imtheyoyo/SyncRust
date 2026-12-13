@@ -2,6 +2,7 @@
 
 use crate::distant::{analyser_url, CoteProfil, Protocole, Racine};
 use crate::erreur::{Erreur, Result};
+use crate::profil_v05::{Declencheur, Notifications, OptionsJournal, Planification};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -756,6 +757,8 @@ fn schema_profil() -> serde_json::Value {
     p.dossier_etat = Some(PathBuf::new());
     p.reseau.gauche = Some(ConnexionReseau::default());
     p.reseau.droite = Some(ConnexionReseau::default());
+    // v0.5 : toutes les clés des sections nouvelles (y compris par défaut).
+    p.id = Some(String::new());
     let mut v = to_value(&p).unwrap_or_default();
     // Sections distantes : toutes les clés, même celles omises car par défaut.
     let distant = OptionsDistant {
@@ -778,8 +781,42 @@ fn schema_profil() -> serde_json::Value {
             "distant".into(),
             serde_json::json!({"gauche": distant.clone(), "droite": distant}),
         );
+        o.insert("planification".into(), schema_planification());
+        // Tableau de tables à genres multiples : son contenu n'est pas exploré.
+        o.insert("declencheurs".into(), serde_json::json!([]));
+        o.insert("notifications".into(), schema_notifications());
+        o.insert("journal".into(), schema_journal());
     }
     v
+}
+
+/// Toutes les clés de `[planification]`.
+fn schema_planification() -> serde_json::Value {
+    serde_json::json!({
+        "actif": true, "type": "", "debut": "", "fin": "", "tous_les": 1, "jours": [],
+        "jours_du_mois": [], "semaine_du_mois": "", "mois": [], "repeter_toutes_min": 0,
+        "repeter_pendant_min": 0, "delai_ouverture_min": 0, "compte": "", "reveiller": false,
+        "rattrapage": true, "secteur_seulement": false, "duree_max_min": 0
+    })
+}
+
+/// Toutes les clés de `[notifications]` (les tableaux `webhook` ne sont pas
+/// explorés).
+fn schema_notifications() -> serde_json::Value {
+    serde_json::json!({
+        "quand": "", "pas_en_simulation": true, "pas_manuel": false, "signaler_manquees": false,
+        "toast": {"actif": true, "quand": ""},
+        "webhook": [],
+        "email": {"actif": true, "quand": "", "compte": "", "a": [], "objet": "", "format": "",
+                  "corps": "", "joindre": "", "taille_max_jointe_mo": 0}
+    })
+}
+
+/// Toutes les clés de `[journal]`.
+fn schema_journal() -> serde_json::Value {
+    serde_json::json!({
+        "html": true, "texte": false, "garder_nombre": 0, "garder_jours": 0, "dossier": ""
+    })
 }
 
 /// Toutes les clés d'une section distante (y compris celles que la
@@ -855,6 +892,11 @@ pub fn message_champ_inconnu(chemin: &str) -> String {
 /// Profil de synchronisation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profil {
+    /// Identifiant stable du profil (v0.5) : clé du verrou, de l'historique et
+    /// de la tâche planifiée. Jamais ajouté par [`Profil::sauver`] : inséré en
+    /// tête du fichier par [`crate::profil_v05::inserer_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Nom du profil (sert aux noms de journal et d'état).
     pub nom: String,
     /// Dossier de gauche (source en sauvegarde/miroir).
@@ -935,6 +977,18 @@ pub struct Profil {
     /// Dossier où ranger l'état de base (sinon à côté du fichier de profil).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dossier_etat: Option<PathBuf>,
+    /// Tâche du Planificateur de tâches (v0.5, couche B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planification: Option<Planification>,
+    /// Déclencheurs internes surveillés par `syncrust veille` (v0.5, couche A).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declencheurs: Vec<Declencheur>,
+    /// Notifications de fin d'exécution (v0.5).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub notifications: Notifications,
+    /// Journaux : rendus HTML et texte, rotation, dossier (v0.5).
+    #[serde(default, skip_serializing_if = "est_defaut")]
+    pub journal: OptionsJournal,
     /// Chemin du fichier dont le profil a été chargé (non sérialisé).
     #[serde(skip)]
     pub chemin_fichier: Option<PathBuf>,
@@ -953,6 +1007,7 @@ impl Profil {
         mode: Mode,
     ) -> Self {
         Profil {
+            id: None,
             nom: nom.into(),
             gauche: gauche.into(),
             droite: droite.into(),
@@ -983,6 +1038,10 @@ impl Profil {
             programme_avant: None,
             programme_apres: None,
             dossier_etat: None,
+            planification: None,
+            declencheurs: Vec::new(),
+            notifications: Notifications::default(),
+            journal: OptionsJournal::default(),
             chemin_fichier: None,
             champs_inconnus: Vec::new(),
         }
@@ -1034,12 +1093,15 @@ impl Profil {
     /// - un `niveau` supérieur à 9 ;
     /// - `suivre` en `synchro` ;
     /// - `securite.comparer` sans `copier`, ou en `synchro` ;
-    /// - les règles des côtés distants (v0.4), voir [`Profil::verifier_distant`].
+    /// - les règles des côtés distants (v0.4), voir [`Profil::verifier_distant`] ;
+    /// - les règles des sections v0.5, voir [`Profil::verifier_v05`].
     ///
     /// Un profil v0.2 ou v0.3 (sans URL ni section `distant`) est toujours
     /// cohérent s'il l'était en v0.3.
     pub fn verifier_coherence(&self) -> Result<()> {
         self.verifier_distant()?;
+        // Sections v0.5 (`PLAN_v0.5.md` §3.3) : voir [`Profil::verifier_v05`].
+        self.verifier_v05()?;
         let refus = |m: &str| Err(Erreur::Profil(m.to_string()));
         let c = &self.compression;
         let compresse = c.mode != ModeCompression::Aucune;
