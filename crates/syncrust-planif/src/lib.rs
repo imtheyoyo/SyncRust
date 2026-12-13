@@ -5,8 +5,8 @@
 //!   XML et diagnostic au lot C) ;
 //! - [`calendrier`] et [`manquees`] : occurrences d'une planification et
 //!   exécutions manquées (lot C) ;
-//! - [`veille`] : couche A, `syncrust veille` (traits et faux du lot 0,
-//!   moteur et sources au lot F).
+//! - [`veille`] : couche A, `syncrust veille` (moteur pur, sources,
+//!   exécutant par processus enfant, service).
 //!
 //! Tout ce qui décide est pur et testé sous Linux ; seuls les adaptateurs
 //! Windows (COM du Planificateur, fenêtre cachée, sondages) sont prouvés par
@@ -27,6 +27,7 @@ pub use tache::{
     TacheLue,
 };
 pub use veille::{
-    Decision, Demande, Evenement, Executant, ExecutantMemoire, Horloge, HorlogeSimulee,
-    HorlogeSysteme, Lancement, MoteurVeille, ProfilSurveille, SourceEvenements, SourceInjectee,
+    Decision, Demande, EtatVeille, Evenement, Executant, ExecutantMemoire, ExecutionVeille,
+    Horloge, HorlogeSimulee, HorlogeSysteme, Lancement, MoteurVeille, Pilote, ProfilInvalide,
+    ProfilSurveille, SourceEvenements, SourceInjectee,
 };

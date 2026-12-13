@@ -67,6 +67,10 @@ enum Commande {
         /// du profil ; 0 = illimitée).
         #[arg(long)]
         duree_max: Option<u32>,
+        /// Exécution interactive sans console (déclencheur `interactif` de la
+        /// veille) : la relance en administrateur (invite UAC) est permise.
+        #[arg(long, conflicts_with = "sans_elevation")]
+        interactif: bool,
     },
     /// Enregistre la tâche planifiée d'un profil (Planificateur de tâches).
     Planifier(planifier::ArgsPlanifier),
@@ -82,6 +86,9 @@ enum Commande {
         /// Motifs des profils surveillés (défaut : `[veille] profils`).
         #[arg(long)]
         profils: Vec<String>,
+        /// Dossier des données (défaut : `data` à côté de l'exécutable).
+        #[arg(long, global = true)]
+        donnees: Option<PathBuf>,
         #[command(subcommand)]
         action: Option<veille::CommandeVeille>,
     },
@@ -155,7 +162,7 @@ pub fn principal(binaire: Binaire) -> ExitCode {
         }
     };
     let donnees = match &cli.commande {
-        Commande::Run { donnees, .. } => donnees.clone(),
+        Commande::Run { donnees, .. } | Commande::Veille { donnees, .. } => donnees.clone(),
         _ => None,
     };
     match executer(cli) {
@@ -264,7 +271,11 @@ fn executer(cli: Cli) -> Result<i32, String> {
         Commande::Planifier(a) => planifier::planifier(a),
         Commande::Deplanifier { profil } => planifier::deplanifier(profil),
         Commande::Taches { action } => taches::executer(action),
-        Commande::Veille { profils, action } => veille::executer(profils, action),
+        Commande::Veille {
+            profils,
+            donnees,
+            action,
+        } => veille::executer(profils, donnees, action),
         Commande::Journal {
             action,
             cible,
@@ -280,6 +291,7 @@ fn executer(cli: Cli) -> Result<i32, String> {
             declencheur,
             donnees,
             duree_max,
+            interactif: interactif_force,
         } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
             let dossier = journaux.unwrap_or_else(|| {
@@ -289,9 +301,12 @@ fn executer(cli: Cli) -> Result<i32, String> {
                     .unwrap_or_else(|| PathBuf::from("journaux"))
             });
             std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
-            let interactif = !sans_elevation
-                && std::io::stdin().is_terminal()
-                && std::io::stdout().is_terminal();
+            // `--interactif` : déclencheur interactif de la veille (§5.5),
+            // sans console mais avec invite UAC permise.
+            let interactif = interactif_force
+                || (!sans_elevation
+                    && std::io::stdin().is_terminal()
+                    && std::io::stdout().is_terminal());
             let declencheur = declencheur.unwrap_or_default();
             // Données portables : `--donnees`, sinon `data` à côté de l'exécutable.
             let dossier_donnees = donnees.or_else(syncrust_core::secrets::dossier_donnees);

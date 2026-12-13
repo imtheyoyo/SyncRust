@@ -1,17 +1,41 @@
 //! Couche A : `syncrust veille` (`docs/PLAN_v0.5.md` §5.4).
 //!
-//! Le moteur de la veille ([`MoteurVeille`], lot F) est une machine à états
-//! pure : il reçoit des [`Evenement`]s et rend des [`Decision`]s. L'horloge
+//! Le moteur de la veille ([`MoteurVeille`]) est une machine à états pure :
+//! il reçoit des [`Evenement`]s et rend des [`Decision`]s. L'horloge
 //! ([`Horloge`]), les sources d'événements ([`SourceEvenements`]) et
 //! l'exécutant ([`Executant`]) sont injectés : les tests et le serveur MCP
 //! utilisent [`HorlogeSimulee`], [`SourceInjectee`] et [`ExecutantMemoire`].
+//!
+//! - [`moteur`] : machine à états ; [`filtres`] : jokers, fenêtres, codes
+//!   des raccourcis, suivi des volumes (purs) ;
+//! - [`pilote`] : exécution des décisions, journal, chargement des profils,
+//!   boucle ;
+//! - sources : [`fichiers`] (`notify`), [`processus`] (ToolHelp),
+//!   [`inactivite`] (`GetLastInputInfo`), [`sources_win`] (fenêtre cachée :
+//!   raccourcis, volumes, reprise) ;
+//! - [`executant`] : processus enfant `syncrustw run` (P16) ;
+//! - [`instance`] : instance unique et événement d'arrêt ; [`service`] :
+//!   `syncrust veille`.
+
+pub mod executant;
+pub mod fichiers;
+pub mod filtres;
+pub mod inactivite;
+pub mod instance;
+pub mod moteur;
+pub mod pilote;
+pub mod processus;
+pub mod service;
+pub mod sources_win;
+
+pub use moteur::{MoteurVeille, ProfilInvalide};
+pub use pilote::Pilote;
 
 use chrono::{DateTime, Duration, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
-use syncrust_core::config_globale::ConfigVeille;
 use syncrust_core::{CleProfil, CoteProfil, Declenchement, Erreur, Profil, Result};
 
 /// Source du temps de la veille.
@@ -171,8 +195,19 @@ pub enum Evenement {
     Inactivite { secondes: u64 },
     /// Sortie de veille de l'ordinateur.
     Reprise,
-    /// Fin d'une exécution lancée par la veille.
-    FinExecution { profil: CleProfil, code: i32 },
+    /// Instantané initial des processus (nom d'image, PID) : les instances
+    /// déjà présentes au démarrage de la veille sont connues sans rien lancer.
+    ProcessusPresents { processus: Vec<(String, u32)> },
+    /// Enregistrement d'un raccourci refusé par Windows (déjà pris par un autre
+    /// programme) : déclencheur inactif.
+    RaccourciRefuse { id: u32, erreur: String },
+    /// Fin d'une exécution lancée par la veille (`journal` : fichier JSONL,
+    /// s'il est connu de l'exécutant).
+    FinExecution {
+        profil: CleProfil,
+        code: i32,
+        journal: Option<String>,
+    },
     /// Profils ou configuration modifiés.
     Recharger,
     /// Arrêt de la veille.
@@ -252,7 +287,7 @@ pub struct ProfilSurveille {
 }
 
 /// État d'un profil surveillé (pour `data\veille\etat.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtatProfilVeille {
     /// Nom du profil.
     pub nom: String,
@@ -273,46 +308,44 @@ pub struct EtatProfilVeille {
 }
 
 /// État de la veille (`syncrust veille etat`, MCP `syncrust_veille_etat`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct EtatVeille {
     pub profils: Vec<EtatProfilVeille>,
     /// Prochaine échéance globale (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prochaine_echeance: Option<String>,
+    /// Noms des profils en file d'attente, dans l'ordre.
+    #[serde(default)]
+    pub file: Vec<String>,
+    /// Dernières exécutions lancées par la veille (les plus anciennes d'abord).
+    #[serde(default)]
+    pub executions: Vec<ExecutionVeille>,
 }
 
-/// Moteur pur de la veille (lot F).
-#[derive(Debug)]
-pub struct MoteurVeille {
-    _prive: (),
+fn cle_vide() -> CleProfil {
+    CleProfil::depuis_id("")
 }
 
-impl MoteurVeille {
-    /// Moteur pour ces profils (doublons d'`id` ou de raccourci refusés).
-    pub fn nouveau(
-        config: &ConfigVeille,
-        profils: Vec<ProfilSurveille>,
-        horloge: Arc<dyn Horloge>,
-    ) -> Result<Self> {
-        let _ = (config, profils, horloge);
-        Err(Erreur::NonImplemente("moteur de la veille (lot F)".into()))
-    }
-
-    /// Traite un événement.
-    pub fn traiter(&mut self, e: Evenement) -> Vec<Decision> {
-        let _ = e;
-        Vec::new()
-    }
-
-    /// Prochaine échéance (réveil de la boucle).
-    pub fn prochaine_echeance(&self) -> Option<DateTime<Local>> {
-        None
-    }
-
-    /// État courant.
-    pub fn etat(&self) -> EtatVeille {
-        EtatVeille::default()
-    }
+/// Exécution lancée par la veille.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionVeille {
+    #[serde(skip, default = "cle_vide")]
+    pub cle: CleProfil,
+    /// Nom du profil.
+    pub profil: String,
+    /// Déclencheur (forme `--declencheur`).
+    pub declencheur: String,
+    pub debut: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fin: Option<String>,
+    /// Code de sortie (0 à 3) ; absent : en cours ou refusée.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal: Option<String>,
+    /// Exécution refusée avant le lancement (raison).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refus: Option<String>,
 }
 
 #[cfg(test)]
@@ -360,11 +393,5 @@ mod tests {
         assert!(x.est_occupe(&cle));
         x.lancer(&d).unwrap();
         assert_eq!(x.demandes(), vec![d]);
-        assert!(MoteurVeille::nouveau(
-            &ConfigVeille::default(),
-            Vec::new(),
-            Arc::new(HorlogeSysteme)
-        )
-        .is_err());
     }
 }

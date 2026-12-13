@@ -57,7 +57,12 @@ pub fn ligne_de_commande(args: &[String]) -> String {
 /// s'il n'y est pas déjà. Fonction pure.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn parametres_relance(args: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = args.to_vec();
+    // `--interactif` (veille) est incompatible avec `--sans-elevation`.
+    let mut v: Vec<String> = args
+        .iter()
+        .filter(|a| a.as_str() != "--interactif")
+        .cloned()
+        .collect();
     if !v.iter().any(|a| a == "--sans-elevation") {
         if v.first().map(String::as_str) == Some("run") {
             v.insert(1, "--sans-elevation".to_string());
@@ -210,6 +215,11 @@ mod tests {
         assert_eq!(
             parametres_relance(&v(&["plan", "p.toml"])),
             v(&["plan", "p.toml", "--sans-elevation"])
+        );
+        // `--interactif` (veille) retiré : incompatible avec `--sans-elevation`.
+        assert_eq!(
+            parametres_relance(&v(&["run", "p.toml", "--interactif"])),
+            v(&["run", "--sans-elevation", "p.toml"])
         );
     }
 
