@@ -13,8 +13,129 @@ use crate::reseau::Connexion;
 use crate::secrets::Coffre;
 use crate::securite::Capacites;
 use crate::vss::Instantanes;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Ce qui a déclenché une exécution (v0.5) : écrit dans l'en-tête du journal,
+/// le rapport et l'historique ; sert au filtre `notifications.pas_manuel`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Declenchement {
+    /// Lancement à la main (CLI dans une console).
+    #[default]
+    Manuel,
+    /// Tâche du Planificateur de tâches de Windows (couche B).
+    Planificateur,
+    /// Déclencheur périodique de la veille.
+    Periodique,
+    /// Changements de fichiers (`cote` : `gauche` ou `droite`).
+    Fichiers { cote: String },
+    /// Insertion d'un volume (`lettre` : `E:`).
+    Peripherique { lettre: String },
+    /// Raccourci clavier (`touches` normalisées).
+    Raccourci { touches: String },
+    /// Démarrage ou arrêt d'un programme.
+    Programme { nom: String, evenement: String },
+    /// Ouverture de session (tâche planifiée).
+    OuvertureSession,
+    /// Serveur MCP (sans déclencheur simulé).
+    Mcp,
+}
+
+impl Declenchement {
+    /// Nom du type (`manuel`, `planificateur`…).
+    pub fn nom(&self) -> &'static str {
+        match self {
+            Declenchement::Manuel => "manuel",
+            Declenchement::Planificateur => "planificateur",
+            Declenchement::Periodique => "periodique",
+            Declenchement::Fichiers { .. } => "fichiers",
+            Declenchement::Peripherique { .. } => "peripherique",
+            Declenchement::Raccourci { .. } => "raccourci",
+            Declenchement::Programme { .. } => "programme",
+            Declenchement::OuvertureSession => "ouverture_session",
+            Declenchement::Mcp => "mcp",
+        }
+    }
+
+    /// Lancement interactif par une personne (`manuel` ou `mcp`).
+    pub fn est_manuel(&self) -> bool {
+        matches!(self, Declenchement::Manuel | Declenchement::Mcp)
+    }
+
+    /// Analyse l'argument `--declencheur` de la CLI : `type` ou `type=détail`
+    /// (`fichiers=gauche`, `peripherique=E:`, `raccourci=Ctrl+Alt+S`,
+    /// `programme=arret:outlook.exe`). Voir [`Declenchement::vers_argument`].
+    pub fn depuis_argument(texte: &str) -> std::result::Result<Declenchement, String> {
+        let (genre, detail) = match texte.split_once('=') {
+            Some((g, d)) => (g.trim(), Some(d.trim())),
+            None => (texte.trim(), None),
+        };
+        let exige = |d: Option<&str>| -> std::result::Result<String, String> {
+            match d {
+                Some(x) if !x.is_empty() => Ok(x.to_string()),
+                _ => Err(format!(
+                    "déclencheur « {genre} » : détail attendu ({genre}=…)"
+                )),
+            }
+        };
+        let sans_detail = |d: Declenchement| match detail {
+            None => Ok(d),
+            Some(_) => Err(format!("déclencheur « {genre} » : aucun détail attendu")),
+        };
+        match genre {
+            "manuel" => sans_detail(Declenchement::Manuel),
+            "planificateur" => sans_detail(Declenchement::Planificateur),
+            "periodique" => sans_detail(Declenchement::Periodique),
+            "ouverture_session" => sans_detail(Declenchement::OuvertureSession),
+            "mcp" => sans_detail(Declenchement::Mcp),
+            "fichiers" => {
+                let cote = exige(detail)?;
+                if cote != "gauche" && cote != "droite" {
+                    return Err("déclencheur « fichiers » : gauche ou droite attendu".into());
+                }
+                Ok(Declenchement::Fichiers { cote })
+            }
+            "peripherique" => Ok(Declenchement::Peripherique {
+                lettre: exige(detail)?,
+            }),
+            "raccourci" => Ok(Declenchement::Raccourci {
+                touches: exige(detail)?,
+            }),
+            "programme" => {
+                let d = exige(detail)?;
+                let (evenement, nom) = d
+                    .split_once(':')
+                    .filter(|(e, n)| (*e == "demarrage" || *e == "arret") && !n.is_empty())
+                    .ok_or(
+                        "déclencheur « programme » : programme=demarrage:<nom> ou \
+                            programme=arret:<nom> attendu",
+                    )?;
+                Ok(Declenchement::Programme {
+                    nom: nom.to_string(),
+                    evenement: evenement.to_string(),
+                })
+            }
+            autre => Err(format!(
+                "déclencheur inconnu : « {autre} » (manuel, planificateur, periodique, fichiers, \
+                 peripherique, raccourci, programme, ouverture_session, mcp)"
+            )),
+        }
+    }
+
+    /// Argument `--declencheur` équivalent (inverse de
+    /// [`Declenchement::depuis_argument`]).
+    pub fn vers_argument(&self) -> String {
+        match self {
+            Declenchement::Fichiers { cote } => format!("fichiers={cote}"),
+            Declenchement::Peripherique { lettre } => format!("peripherique={lettre}"),
+            Declenchement::Raccourci { touches } => format!("raccourci={touches}"),
+            Declenchement::Programme { nom, evenement } => format!("programme={evenement}:{nom}"),
+            autre => autre.nom().to_string(),
+        }
+    }
+}
 
 /// Options d'une exécution qui ne sont pas dans le profil.
 #[derive(Clone, Default)]
@@ -120,6 +241,57 @@ mod tests {
         s.racine_lecture_gauche = PathBuf::from("snap");
         s.liberer_instantanes(&p);
         assert_eq!(s.racine_lecture_gauche, PathBuf::from("g"));
+    }
+
+    #[test]
+    fn declenchement_argument_aller_retour() {
+        let tous = [
+            Declenchement::Manuel,
+            Declenchement::Planificateur,
+            Declenchement::Periodique,
+            Declenchement::Fichiers {
+                cote: "gauche".into(),
+            },
+            Declenchement::Peripherique {
+                lettre: "E:".into(),
+            },
+            Declenchement::Raccourci {
+                touches: "Ctrl+Alt+S".into(),
+            },
+            Declenchement::Programme {
+                nom: "outlook.exe".into(),
+                evenement: "arret".into(),
+            },
+            Declenchement::OuvertureSession,
+            Declenchement::Mcp,
+        ];
+        for d in tous {
+            assert_eq!(
+                Declenchement::depuis_argument(&d.vers_argument()),
+                Ok(d.clone())
+            );
+        }
+        for mauvais in [
+            "minuteur",
+            "fichiers",
+            "fichiers=haut",
+            "manuel=x",
+            "programme=outlook.exe",
+            "programme=arret:",
+        ] {
+            assert!(
+                Declenchement::depuis_argument(mauvais).is_err(),
+                "{mauvais}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&Declenchement::Peripherique {
+                lettre: "E:".into()
+            })
+            .unwrap(),
+            r#"{"type":"peripherique","lettre":"E:"}"#
+        );
+        assert!(Declenchement::Mcp.est_manuel() && !Declenchement::Periodique.est_manuel());
     }
 
     #[test]

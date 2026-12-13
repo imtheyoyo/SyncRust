@@ -24,6 +24,7 @@ pub mod garde;
 pub mod journal;
 pub mod liens;
 pub mod moteur;
+pub mod notification;
 pub mod plan;
 pub mod privileges;
 pub mod profil;

@@ -50,6 +50,11 @@ pub enum Erreur {
     /// jamais de secret.
     #[error("Distant : {0}")]
     Distant(String),
+    /// Fonction prévue par le plan de version mais pas encore livrée (le
+    /// message cite le lot qui la livre). Jamais renvoyée par une version
+    /// publiée.
+    #[error("Non implémenté : {0}")]
+    NonImplemente(String),
 }
 
 impl Erreur {
