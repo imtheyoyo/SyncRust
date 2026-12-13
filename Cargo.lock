@@ -2809,6 +2809,7 @@ name = "syncrust-serveurs-test"
 version = "0.5.0"
 dependencies = [
  "getrandom 0.4.3",
+ "lettre",
  "rcgen",
  "russh",
  "russh-sftp",
