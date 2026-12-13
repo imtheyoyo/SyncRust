@@ -268,6 +268,25 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
             json!({"profil":"p/vide.toml","modification":"heure"}),
         );
     }
+    // Veille (v0.5, lot F) : motif hors racine refusé, puis cycle complet.
+    appeler(
+        &mut s,
+        "syncrust_veille_demarrer",
+        json!({"profils":["../p/vide.toml"]}),
+    );
+    appeler(
+        &mut s,
+        "syncrust_veille_demarrer",
+        json!({"profils":["p/*.toml"],"horloge":"simulee","debut":"2026-12-14T10:00"}),
+    );
+    appeler(
+        &mut s,
+        "syncrust_veille_injecter",
+        json!({"evenement":{"type":"reprise"}}),
+    );
+    appeler(&mut s, "syncrust_veille_avancer", json!({"minutes":1}));
+    appeler(&mut s, "syncrust_veille_etat", json!({}));
+    appeler(&mut s, "syncrust_veille_arreter", json!({}));
     // Tous les outils annoncés ont été exercés.
     let r = s.envoyer("tools/list", json!({}));
     for o in r["result"]["tools"].as_array().unwrap() {
