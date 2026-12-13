@@ -22,6 +22,7 @@
 - La CI utilise la toolchain stable la plus récente : un avertissement absent en local peut casser la CI (exemple v0.1 : API `filetime` dépréciées). Regarder le résultat de la CI après chaque push.
 - **GitHub** : l'API GraphQL est indisponible. Utiliser `gh api` (REST) : `gh api repos/imtheyoyo/SyncRust/pulls -f title=… -f head=… -f base=main -f body=…` pour une PR, `gh run list` / `gh run view --log-failed` pour la CI.
 - **Le push de tags est refusé (403)** depuis la session. Une release se crée depuis l'interface GitHub (Releases → Draft a new release → tag `vX.Y.Z` sur `main`), ce qui déclenche `release.yml`.
+- **Notes de release** : la description de chaque release est la section de `CHANGELOG.md` de sa version (`scripts/notes_version.py`), posée automatiquement par `release.yml`. La session ne peut pas modifier une release (403) : pour mettre à jour les releases existantes, déclencher le workflow « Notes des releases » (`notes-releases.yml`, `workflow_dispatch`). Toujours dater la section du CHANGELOG avant de créer la release.
 - **Limite d'utilisation** : quand elle approche, sauvegarder (commit et push de la branche en cours, mise à jour du suivi), puis reprendre après réinitialisation et relancer les sous-agents interrompus.
 
 ---
