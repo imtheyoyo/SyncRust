@@ -1,5 +1,8 @@
 //! Outils MCP des serveurs de test (lot E) : `syncrust_serveurs_test_demarrer`,
-//! `_etat`, `_arreter`, `_configurer`, `_regenerer` (option `--serveurs-test`).
+//! `_etat`, `_arreter`, `_configurer`, `_regenerer` et `_recus` (option
+//! `--serveurs-test`). Depuis la v0.5, les récepteurs HTTP et SMTP (webhooks et
+//! e-mail) sont démarrés avec les serveurs FTP et SFTP ; `_recus` relit les
+//! requêtes et messages reçus.
 //!
 //! Les serveurs démarrés inscrivent leurs URL exactes dans
 //! `Config::serveurs_actifs` : ce sont les seules URL locales autorisées
@@ -16,8 +19,8 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use syncrust_core::{Coffre, PrefixeDistant, Protection, Secret};
 use syncrust_serveurs_test::{
-    InfosServeurs, OptionsServeurs, Pannes, PortsPreferes, Protocoles, Regeneration, Serveurs,
-    PORTS_RECETTE,
+    InfosServeurs, MessageRecu, OptionsServeurs, Pannes, PannesHttp, PannesSmtp, PortsPreferes,
+    Protocoles, Regeneration, RequeteRecue, Serveurs, PORTS_RECETTE,
 };
 
 /// Serveurs démarrés par ce processus et préfixe des secrets déposés.
@@ -35,6 +38,14 @@ fn verrou() -> MutexGuard<'static, Option<Demarres>> {
 }
 
 /// Champs de [`Pannes`] acceptés par `syncrust_serveurs_test_configurer`.
+const CHAMPS_RECEPTEURS: [&str; 5] = [
+    "refuser",
+    "rediriger",
+    "sans_starttls",
+    "refuser_auth",
+    "code_temporaire",
+];
+
 const CHAMPS_BOOL: [&str; 16] = [
     "une_fois",
     "refuser_connexions",
@@ -60,7 +71,7 @@ pub fn liste() -> Vec<Value> {
     let mut pannes = Map::new();
     pannes.insert(
         "protocole".into(),
-        json!({"type":"string","enum":["ftp","sftp","tous"],"description":"Serveur visé (défaut : tous). « ftp » couvre FTP, FTPS explicite et FTPS implicite."}),
+        json!({"type":"string","enum":["ftp","sftp","http","smtp","tous"],"description":"Serveur visé (défaut : tous = FTP et SFTP ; « {} » remet aussi à zéro les récepteurs). « ftp » couvre FTP, FTPS explicite et FTPS implicite. « http » : statut, delai_ms, refuser, rediriger, echecs_avant_succes. « smtp » : sans_starttls, refuser_auth, code_temporaire, delai_ms."}),
     );
     pannes.insert("couper_apres_octets".into(), json!({"type":"integer","minimum":0,"description":"Un transfert de plus de N octets est coupé après N octets (les N premiers restent écrits), connexion fermée sans réponse."}));
     for c in CHAMPS_BOOL {
@@ -76,17 +87,25 @@ pub fn liste() -> Vec<Value> {
         "dates_millisecondes".into(),
         json!({"type":"boolean","description":"FTP : dates MDTM et MLSD avec millisecondes."}),
     );
+    pannes.insert("statut".into(), json!({"type":"integer","minimum":100,"maximum":599,"description":"HTTP : statut renvoyé (défaut 200)."}));
+    pannes.insert("delai_ms".into(), json!({"type":"integer","minimum":0,"description":"HTTP et SMTP : temporisation avant chaque réponse (60 000 au plus)."}));
+    for c in CHAMPS_RECEPTEURS {
+        pannes.insert(c.into(), json!({"type":"boolean"}));
+    }
+    pannes.insert("echecs_avant_succes".into(), json!({"type":"integer","minimum":0,"description":"HTTP : les N premières requêtes reçoivent 500."}));
     vec![
         o(
             "syncrust_serveurs_test_demarrer",
-            "Démarre (idempotent) les serveurs FTP, FTPS (explicite et implicite) et SFTP de test sur 127.0.0.1 \
-             (option --serveurs-test). Racines : <racine>/serveurs_test/ftp et /sftp. Renvoie les ports, les URL, \
+            "Démarre (idempotent) les serveurs FTP, FTPS (explicite et implicite) et SFTP de test, ainsi que les \
+             récepteurs HTTP (webhooks) et SMTP (STARTTLS et TLS implicite) sur 127.0.0.1 \
+             (option --serveurs-test). Racines : <racine>/serveurs_test/ftp et /sftp. Renvoie les ports (dont http, \
+             smtp, smtps), le chemin de l'AC de test SMTP (ac_smtp, à citer en certificat_ac), le compte SMTP, les URL, \
              l'empreinte de la clé d'hôte SFTP (SHA256:…), l'empreinte du certificat FTPS (SHA-256 hexadécimal) et \
              les comptes, avec les NOMS de secrets du coffre (<racine>/data/secrets) où leurs identifiants sont \
              déposés : aucun mot de passe n'est renvoyé.",
             json!({"deposer_secrets":{"type":"boolean","description":"Dépose les comptes dans le coffre MCP (défaut : vrai)."},
-                   "ports_libres":{"type":"boolean","description":"Ports libres choisis par le système au lieu des ports de la recette 52121, 52990 et 52222 (tests en parallèle). Sans effet si les serveurs tournent déjà."},
-                   "prefixe_secrets":{"type":"string","description":"Préfixe des noms de secrets (défaut : test) : <préfixe>-ftp, <préfixe>-sftp, <préfixe>-sftp-phrase, <préfixe>-sftp-nue."}}),
+                   "ports_libres":{"type":"boolean","description":"Ports libres choisis par le système au lieu des ports de la recette 52121, 52990, 52222, 52080 (HTTP), 52025 (SMTP) et 52465 (SMTPS) (tests en parallèle). Sans effet si les serveurs tournent déjà."},
+                   "prefixe_secrets":{"type":"string","description":"Préfixe des noms de secrets (défaut : test) : <préfixe>-ftp, <préfixe>-sftp, <préfixe>-sftp-phrase, <préfixe>-sftp-nue, <préfixe>-smtp (compte du récepteur SMTP : test-smtp par défaut)."}}),
             json!([]),
         ),
         o(
@@ -110,10 +129,21 @@ pub fn liste() -> Vec<Value> {
             json!([]),
         ),
         o(
+            "syncrust_serveurs_test_recus",
+            "Relit ce que les récepteurs de test ont reçu. HTTP : méthode, chemin et requête bruts, en-têtes \
+             (Authorization masqué : « Bearer ***(n) »), corps. SMTP : expéditeur et destinataires de l'enveloppe, \
+             objet, chiffré ou non, utilisateur authentifié, en-têtes, texte, parties (nom, type, taille, fichier \
+             extrait des pièces jointes, lisibles par syncrust_lister et syncrust_lister_zip) et fichier .eml. \
+             « vider » oublie ce qui est renvoyé (les fichiers restent sur disque). Les textes très longs sont tronqués.",
+            json!({"recepteur":{"type":"string","enum":["http","smtp","tous"],"description":"Récepteur lu (défaut : tous)."},
+                   "vider":{"type":"boolean","description":"Oublie les éléments renvoyés (défaut : faux)."}}),
+            json!([]),
+        ),
+        o(
             "syncrust_serveurs_test_regenerer",
             "Génère une nouvelle clé d'hôte SFTP ou un nouveau certificat FTPS (nouvelles empreintes), pour tester \
              le refus d'une clé ou d'un certificat qui change.",
-            json!({"objet":{"type":"string","enum":["cle_hote","certificat"]}}),
+            json!({"objet":{"type":"string","enum":["cle_hote","certificat","ac_smtp"],"description":"ac_smtp : nouvelle AC de test et nouveau certificat du récepteur SMTP."}}),
             json!(["objet"]),
         ),
     ]
@@ -128,6 +158,31 @@ pub fn hote_sftp_actif() -> Option<String> {
         .map(|d| format!("[127.0.0.1]:{}", d.serveurs.infos().sftp))
 }
 
+/// Ports des récepteurs de test démarrés par ce processus (webhooks et e-mail),
+/// pour restreindre les destinations des notifications (lot D) : seules
+/// `127.0.0.1:<http>` (URL `http://`), et `127.0.0.1:<smtp>` ou
+/// `127.0.0.1:<smtps>` (serveurs SMTP) sont permis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // consommé par les notifications (lot D)
+pub struct RecepteursActifs {
+    pub http: u16,
+    pub smtp: u16,
+    pub smtps: u16,
+}
+
+/// Récepteurs de test actifs, ou `None` s'ils ne sont pas démarrés.
+#[allow(dead_code)] // consommé par les notifications (lot D)
+pub fn recepteurs_actifs() -> Option<RecepteursActifs> {
+    verrou().as_ref().map(|d| {
+        let i = d.serveurs.infos();
+        RecepteursActifs {
+            http: i.http,
+            smtp: i.smtp,
+            smtps: i.smtps,
+        }
+    })
+}
+
 pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Option<Result<Value, String>> {
     let f: fn(&Value, &Path, &Config) -> Result<Value, String> = match nom {
         "syncrust_serveurs_test_demarrer" => demarrer,
@@ -135,6 +190,7 @@ pub fn appeler(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Option<Resu
         "syncrust_serveurs_test_arreter" => arreter,
         "syncrust_serveurs_test_configurer" => configurer,
         "syncrust_serveurs_test_regenerer" => regenerer,
+        "syncrust_serveurs_test_recus" => recus,
         _ => return None,
     };
     Some(if cfg.serveurs_test {
@@ -183,6 +239,13 @@ fn deposer(racine: &Path, infos: &InfosServeurs, prefixe: &str) -> Result<(), St
                 .map_err(echec)?;
         }
     }
+    let smtp = &infos.compte_smtp;
+    coffre
+        .definir(
+            &format!("{prefixe}-smtp"),
+            Secret::nouveau(&smtp.utilisateur, smtp.mot_de_passe.as_str()),
+        )
+        .map_err(echec)?;
     Ok(())
 }
 
@@ -233,6 +296,22 @@ fn pannes_json(p: &Pannes) -> Value {
     })
 }
 
+fn pannes_http_json(p: &PannesHttp) -> Value {
+    json!({"statut": p.statut, "delai_ms": p.delai_ms, "refuser": p.refuser,
+           "rediriger": p.rediriger, "echecs_avant_succes": p.echecs_avant_succes})
+}
+
+fn pannes_smtp_json(p: &PannesSmtp) -> Value {
+    json!({"sans_starttls": p.sans_starttls, "refuser_auth": p.refuser_auth,
+           "code_temporaire": p.code_temporaire, "delai_ms": p.delai_ms})
+}
+
+fn stats_json(s: &Serveurs) -> Value {
+    let t = s.stats_smtp();
+    json!({"connexions": t.connexions, "starttls": t.starttls, "starttls_refuses": t.starttls_refuses,
+           "auth_reussies": t.auth_reussies, "auth_refusees": t.auth_refusees, "messages": t.messages})
+}
+
 /// Réponse commune : ports, URL, empreintes, comptes (noms de secrets), racines.
 fn reponse(s: &Serveurs, racine: &Path, prefixe: Option<&str>) -> Value {
     let i = s.infos();
@@ -260,19 +339,32 @@ fn reponse(s: &Serveurs, racine: &Path, prefixe: Option<&str>) -> Value {
         .collect();
     json!({
         "actifs": true,
-        "ports": {"ftp": i.ftp, "ftps_implicite": i.ftps_implicite, "sftp": i.sftp},
+        "ports": {"ftp": i.ftp, "ftps_implicite": i.ftps_implicite, "sftp": i.sftp,
+                  "http": i.http, "smtp": i.smtp, "smtps": i.smtps},
         "urls": {
             "ftp": format!("ftp://127.0.0.1:{}/", i.ftp),
             "ftpes": format!("ftpes://127.0.0.1:{}/", i.ftp),
             "ftps": format!("ftps://127.0.0.1:{}/", i.ftps_implicite),
             "sftp": format!("sftp://127.0.0.1:{}/", i.sftp),
+            "http": format!("http://127.0.0.1:{}/", i.http),
+        },
+        "smtp": {
+            "serveur": "127.0.0.1",
+            "port_starttls": i.smtp,
+            "port_tls": i.smtps,
+            "ac_smtp": relatif(racine, &i.ac_smtp),
+            "empreinte_ac": i.empreinte_ac_smtp,
+            "utilisateur": i.compte_smtp.utilisateur,
+            "secret": prefixe.map(|p| format!("{p}-smtp")),
+            "stats": stats_json(s),
         },
         "empreinte_cle_hote": i.empreinte_cle_hote,
         "empreinte_certificat": i.empreinte_certificat,
         "comptes": comptes,
         "racines": {"ftp": relatif(racine, &i.racine_ftp), "sftp": relatif(racine, &i.racine_sftp)},
         "secrets_deposes": prefixe.is_some(),
-        "pannes": {"ftp": pannes_json(&s.pannes(Protocoles::Ftp)), "sftp": pannes_json(&s.pannes(Protocoles::Sftp))},
+        "pannes": {"ftp": pannes_json(&s.pannes(Protocoles::Ftp)), "sftp": pannes_json(&s.pannes(Protocoles::Sftp)),
+                   "http": pannes_http_json(&s.pannes_http()), "smtp": pannes_smtp_json(&s.pannes_smtp())},
     })
 }
 
@@ -418,27 +510,197 @@ fn lire_pannes(a: &Value) -> Result<Pannes, String> {
     })
 }
 
+fn lire_pannes_http(a: &Value) -> Result<PannesHttp, String> {
+    const CLES: [&str; 6] = [
+        "protocole",
+        "statut",
+        "delai_ms",
+        "refuser",
+        "rediriger",
+        "echecs_avant_succes",
+    ];
+    cles_connues(a, &CLES)?;
+    let statut = match entier(a, "statut")? {
+        None => None,
+        Some(n) if (100..=599).contains(&n) => Some(n as u16),
+        Some(_) => return Err("« statut » : 100 à 599".into()),
+    };
+    let echecs = entier(a, "echecs_avant_succes")?.unwrap_or(0);
+    if !(0..=1000).contains(&echecs) {
+        return Err("« echecs_avant_succes » : 0 à 1000".into());
+    }
+    Ok(PannesHttp {
+        statut,
+        delai_ms: delai(a)?,
+        refuser: booleen(a, "refuser")?,
+        rediriger: booleen(a, "rediriger")?,
+        echecs_avant_succes: echecs as u32,
+    })
+}
+
+fn lire_pannes_smtp(a: &Value) -> Result<PannesSmtp, String> {
+    const CLES: [&str; 5] = [
+        "protocole",
+        "sans_starttls",
+        "refuser_auth",
+        "code_temporaire",
+        "delai_ms",
+    ];
+    cles_connues(a, &CLES)?;
+    Ok(PannesSmtp {
+        sans_starttls: booleen(a, "sans_starttls")?,
+        refuser_auth: booleen(a, "refuser_auth")?,
+        code_temporaire: booleen(a, "code_temporaire")?,
+        delai_ms: delai(a)?,
+    })
+}
+
+fn cles_connues(a: &Value, permises: &[&str]) -> Result<(), String> {
+    let Some(o) = a.as_object() else {
+        return Err("les paramètres doivent être un objet".into());
+    };
+    match o.keys().find(|k| !permises.contains(&k.as_str())) {
+        Some(k) => Err(format!("paramètre inconnu pour ce serveur : « {k} »")),
+        None => Ok(()),
+    }
+}
+
+fn delai(a: &Value) -> Result<u32, String> {
+    match entier(a, "delai_ms")? {
+        None => Ok(0),
+        Some(n) if (0..=60_000).contains(&n) => Ok(n as u32),
+        Some(_) => Err("« delai_ms » : 0 à 60 000".into()),
+    }
+}
+
 fn configurer(a: &Value, racine: &Path, _cfg: &Config) -> Result<Value, String> {
-    let protocoles = match a.get("protocole").and_then(Value::as_str) {
+    let protocole = a.get("protocole").and_then(Value::as_str);
+    if let Some(p @ ("http" | "smtp")) = protocole {
+        let g = verrou();
+        let Some(d) = g.as_ref() else {
+            return Err("serveurs de test non démarrés (syncrust_serveurs_test_demarrer)".into());
+        };
+        if p == "http" {
+            d.serveurs.configurer_http(lire_pannes_http(a)?);
+        } else {
+            d.serveurs.configurer_smtp(lire_pannes_smtp(a)?);
+        }
+        return Ok(reponse(&d.serveurs, racine, d.prefixe.as_deref()));
+    }
+    let protocoles = match protocole {
         None | Some("tous") => Protocoles::Tous,
         Some("ftp") => Protocoles::Ftp,
         Some("sftp") => Protocoles::Sftp,
-        Some(_) => return Err("« protocole » : ftp, sftp ou tous".into()),
+        Some(_) => return Err("« protocole » : ftp, sftp, http, smtp ou tous".into()),
     };
+    // « {} » (ou seulement « protocole »: "tous") remet aussi les récepteurs à zéro.
+    let remise_a_zero = a
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| k == "protocole"))
+        && matches!(protocoles, Protocoles::Tous);
     let pannes = lire_pannes(a)?;
     let g = verrou();
     let Some(d) = g.as_ref() else {
         return Err("serveurs de test non démarrés (syncrust_serveurs_test_demarrer)".into());
     };
     d.serveurs.configurer(protocoles, pannes);
+    if remise_a_zero {
+        d.serveurs.configurer_http(PannesHttp::default());
+        d.serveurs.configurer_smtp(PannesSmtp::default());
+    }
     Ok(reponse(&d.serveurs, racine, d.prefixe.as_deref()))
+}
+
+/// Taille maximale d'un texte renvoyé par `syncrust_serveurs_test_recus`.
+const TEXTE_MAX: usize = 8 * 1024;
+
+fn tronquer(t: &str) -> Value {
+    if t.len() <= TEXTE_MAX {
+        return json!(t);
+    }
+    let mut n = TEXTE_MAX;
+    while !t.is_char_boundary(n) {
+        n -= 1;
+    }
+    json!(format!(
+        "{}… [tronqué, {} octets au total]",
+        &t[..n],
+        t.len()
+    ))
+}
+
+fn requete_json(r: &RequeteRecue) -> Value {
+    json!({
+        "methode": r.methode,
+        "chemin": r.chemin,
+        "en_tetes": r.en_tetes.iter().map(|(n, v)| json!({"nom": n, "valeur": v})).collect::<Vec<_>>(),
+        "corps": tronquer(&r.corps),
+    })
+}
+
+fn message_json(m: &MessageRecu, racine: &Path) -> Value {
+    json!({
+        "id": m.id,
+        "de": m.de,
+        "a": m.a,
+        "objet": m.objet,
+        "chiffre": m.chiffre,
+        "authentifie": m.authentifie,
+        "en_tetes": m.en_tetes.iter().map(|(n, v)| json!({"nom": n, "valeur": v})).collect::<Vec<_>>(),
+        "texte": tronquer(&m.texte),
+        "html": m.html.as_deref().map(tronquer),
+        "parties": m.parties.iter().map(|p| json!({
+            "nom": p.nom,
+            "type": p.type_mime,
+            "taille": p.taille,
+            "piece_jointe": p.piece_jointe,
+            "chemin": p.chemin.as_deref().map(|c| relatif(racine, c)),
+        })).collect::<Vec<_>>(),
+        "eml": relatif(racine, &m.eml),
+    })
+}
+
+fn recus(a: &Value, racine: &Path, _cfg: &Config) -> Result<Value, String> {
+    let (http, smtp) = match a.get("recepteur").and_then(Value::as_str) {
+        None | Some("tous") => (true, true),
+        Some("http") => (true, false),
+        Some("smtp") => (false, true),
+        Some(_) => return Err("« recepteur » : http, smtp ou tous".into()),
+    };
+    let vider = booleen(a, "vider")?;
+    let g = verrou();
+    let Some(d) = g.as_ref() else {
+        return Err("serveurs de test non démarrés (syncrust_serveurs_test_demarrer)".into());
+    };
+    let mut o = Map::new();
+    if http {
+        let v: Vec<Value> = d
+            .serveurs
+            .requetes_recues(vider)
+            .iter()
+            .map(requete_json)
+            .collect();
+        o.insert("http".into(), json!({"nombre": v.len(), "requetes": v}));
+    }
+    if smtp {
+        let v: Vec<Value> = d
+            .serveurs
+            .messages_recus(vider)
+            .iter()
+            .map(|m| message_json(m, racine))
+            .collect();
+        o.insert("smtp".into(), json!({"nombre": v.len(), "messages": v}));
+    }
+    o.insert("vide".into(), json!(vider));
+    Ok(Value::Object(o))
 }
 
 fn regenerer(a: &Value, racine: &Path, _cfg: &Config) -> Result<Value, String> {
     let objet = match crate::outils::texte(a, "objet")? {
         "cle_hote" => Regeneration::CleHote,
         "certificat" => Regeneration::Certificat,
-        _ => return Err("« objet » : cle_hote ou certificat".into()),
+        "ac_smtp" => Regeneration::AcSmtp,
+        _ => return Err("« objet » : cle_hote, certificat ou ac_smtp".into()),
     };
     let mut g = verrou();
     let Some(d) = g.as_mut() else {

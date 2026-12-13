@@ -207,6 +207,7 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         "syncrust_serveurs_test_etat",
         "syncrust_serveurs_test_arreter",
         "syncrust_serveurs_test_configurer",
+        "syncrust_serveurs_test_recus",
     ] {
         appeler(&mut s, o, json!({}));
     }
