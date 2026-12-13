@@ -10,10 +10,14 @@ use crate::elevation;
 use crate::emplacement::{executer_vers_emplacement, Emplacement};
 use crate::erreur::{Erreur, Result};
 use crate::etat::Etat;
+use crate::exclusion::{self, PriseVerrou, VerrouProfil};
+use crate::executer::code_retour;
 use crate::executer::{executer_session, Rapport};
 use crate::filtre::{avertissements_barre_oblique, Filtre};
 use crate::garde;
-use crate::journal::{horodatage_compact_maintenant, Journal};
+use crate::historique::{self, EntreeHistorique};
+use crate::journal::{formater_compact, rotation, Entete, Fin, Journal};
+use crate::notification::FinExecution;
 use crate::plan::{planifier, planifier_avec, Plan};
 use crate::profil::{message_champ_inconnu, Mode, ModeVss, Profil};
 use crate::programmes::{self, DecisionAvant};
@@ -21,13 +25,16 @@ use crate::reseau;
 use crate::scan::{
     combiner_scans, scanner_avec, valider_exclusions_versions, CarteEntrees, OptionsScan,
 };
+use crate::secrets;
 use crate::securite;
-use crate::session::{OptionsLancement, Session};
+use crate::session::{ModeVerrou, OptionsLancement, Session};
 use crate::variables::{autoinc_incrementer, developper_profil_verifie, Contexte};
 use crate::verrous::LecteurSource;
 use crate::vss::Instantanes;
+use chrono::{DateTime, Local};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 /// Lance un profil (journal non verbeux). Voir [`lancer_avec`].
 pub fn lancer(profil: &Profil, simulation: bool, dossier_journaux: &Path) -> Result<Rapport> {
@@ -57,20 +64,47 @@ pub fn lancer_avec(
 /// Lance un profil de bout en bout. Une erreur d'exécution fichier par fichier
 /// ou un abandon du garde-fou ne sont pas des `Err` : ils sont décrits dans le
 /// [`Rapport`] (voir [`crate::code_retour`]). Le journal est toujours écrit
-/// dans `dossier_journaux`, même en simulation, sous un nom unique.
+/// dans `dossier_journaux` (ou `[journal] dossier`), même en simulation, sous
+/// un nom unique.
 ///
-/// Enchaînement (voir `docs/ARCHITECTURE.md`) : journal « Début », variables et
-/// cohérence du profil, élévation, programme « avant », connexions réseau,
-/// contrôle des dossiers, instantanés VSS, sécurité, scans, plan, garde-fous,
-/// exécution, état et `%AUTOINC%`, libération des instantanés, programme
-/// « après », déconnexion, journal.
+/// Enchaînement (voir `docs/ARCHITECTURE.md` et `docs/PLAN_v0.5.md` §1.4) :
+/// journal « Début » (JSONL ouvert au fil de l'eau), **verrou du profil**
+/// (occupé : abandon, code 3, sans aucune autre étape), historique (début),
+/// variables et cohérence du profil, élévation, programme « avant »,
+/// connexions réseau, contrôle des dossiers, instantanés VSS, sécurité,
+/// scans, plan, garde-fous, exécution, état et `%AUTOINC%`, libération des
+/// instantanés, programme « après », déconnexion, journal « Fin » et
+/// événement `fin`, rendus, notifications, rotation, historique (fin),
+/// libération du verrou. Une exécution qui échoue (`Err`) suit la même fin.
 pub fn lancer_avec_options(
     profil: &Profil,
     simulation: bool,
     dossier_journaux: &Path,
     o: &OptionsLancement,
 ) -> Result<Rapport> {
-    let mut journal = Journal::new().avec_verbeux(o.verbeux);
+    let debut = Local::now();
+    let chrono_debut = Instant::now();
+    // Journal : JSONL ouvert sous un nom unique (horodatage du début). S'il ne
+    // peut pas l'être, le journal reste en mémoire et le rapport le signale.
+    let (dossier_effectif, refus_dossier) = dossier_des_journaux(profil, dossier_journaux, o);
+    let entete = Entete::nouveau(
+        &profil.nom,
+        profil.id.as_deref(),
+        profil.mode.nom(),
+        simulation,
+        o.declencheur.clone(),
+    );
+    let (journal, erreur_ouverture) = match Journal::ouvrir(
+        &dossier_effectif,
+        &profil.nom_fichier(),
+        &formater_compact(&debut),
+        entete,
+        &profil.journal,
+    ) {
+        Ok(j) => (j, None),
+        Err(e) => (Journal::en_memoire(), Some(e.to_string())),
+    };
+    let mut journal = journal.avec_verbeux(o.verbeux);
     journal.info("Début");
     journal.info(&format!("Profil : {}", profil.nom));
     journal.info(&format!("Mode : {}", profil.mode.nom()));
@@ -82,30 +116,303 @@ pub fn lancer_avec_options(
     for c in &profil.champs_inconnus {
         journal.avertissement(&message_champ_inconnu(c));
     }
+    if let Some(m) = &refus_dossier {
+        journal.avertissement(m);
+    }
 
-    // Nom du journal : horodatage du début, suffixe en cas de collision.
-    let nom_journal = Nommage {
-        dossier: dossier_journaux,
-        base: profil.nom_fichier(),
-        horodatage: horodatage_compact_maintenant(),
+    // Verrou d'exécution unique (§5.1) : pris avant toute action.
+    let _verrou = match o.verrou {
+        ModeVerrou::DejaPris => None,
+        ModeVerrou::Prendre => match VerrouProfil::prendre(&VerrouProfil::cle(profil, None)) {
+            Ok(PriseVerrou::Pris(v)) => Some(v),
+            Ok(PriseVerrou::PrisApresAbandon(v)) => {
+                journal.avertissement(exclusion::MESSAGE_ABANDONNE);
+                Some(v)
+            }
+            Ok(PriseVerrou::Occupe) => {
+                // Aucune autre étape : ni historique, ni notification, ni rotation.
+                let rapport = Rapport {
+                    abandon: Some(exclusion::MESSAGE_OCCUPE.to_string()),
+                    simulation,
+                    ..Rapport::default()
+                };
+                journal.erreur(exclusion::MESSAGE_OCCUPE);
+                journal.info("Fin");
+                let fin = Cloture {
+                    debut,
+                    chrono_debut,
+                    erreur_ouverture,
+                    sans_suite: true,
+                };
+                return fin.terminer(profil, simulation, o, &mut journal, Ok(rapport));
+            }
+            Err(e) => {
+                journal.erreur(&e.to_string());
+                journal.info("Fin (échec)");
+                let fin = Cloture {
+                    debut,
+                    chrono_debut,
+                    erreur_ouverture,
+                    sans_suite: true,
+                };
+                return fin.terminer(profil, simulation, o, &mut journal, Err(e));
+            }
+        },
     };
+    for a in profil.avertissements_v05() {
+        journal.avertissement(&a);
+    }
+    let dossier_donnees = o.dossier_donnees.clone().or_else(secrets::dossier_donnees);
+    if let (Some(id), Some(dd)) = (profil.id.as_deref(), dossier_donnees.as_deref()) {
+        let e = EntreeHistorique {
+            debut,
+            fin: None,
+            code: None,
+            declencheur: o.declencheur.clone(),
+            simulation,
+        };
+        if let Err(err) = historique::ajouter(dd, id, &e) {
+            journal.avertissement(&format!("Historique des exécutions non mis à jour : {err}"));
+        }
+    }
 
+    let resultat = executer_profil(profil, simulation, o, &mut journal);
+    match &resultat {
+        Ok(_) => journal.info("Fin"),
+        Err(e) => {
+            journal.erreur(&e.to_string());
+            journal.info("Fin (échec)");
+        }
+    }
+    let fin = Cloture {
+        debut,
+        chrono_debut,
+        erreur_ouverture,
+        sans_suite: false,
+    };
+    fin.terminer(profil, simulation, o, &mut journal, resultat)
+}
+
+/// Fin commune d'une exécution (réussie, abandonnée ou en échec).
+struct Cloture {
+    debut: DateTime<Local>,
+    chrono_debut: Instant,
+    /// Ouverture du JSONL impossible (message).
+    erreur_ouverture: Option<String>,
+    /// Profil occupé ou verrou illisible : pas de notification, de rotation
+    /// ni d'historique.
+    sans_suite: bool,
+}
+
+impl Cloture {
+    /// Événement `fin`, rendus, notifications, rotation et historique ;
+    /// complète le rapport (journaux, déclencheur, durée) ou rend l'erreur.
+    fn terminer(
+        self,
+        profil: &Profil,
+        simulation: bool,
+        o: &OptionsLancement,
+        journal: &mut Journal,
+        resultat: Result<Rapport>,
+    ) -> Result<Rapport> {
+        let duree_ms = u64::try_from(self.chrono_debut.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (mut rapport, erreur) = match resultat {
+            Ok(r) => (r, None),
+            Err(e) => (
+                Rapport {
+                    erreurs: vec![e.to_string()],
+                    simulation,
+                    ..Rapport::default()
+                },
+                Some(e),
+            ),
+        };
+        rapport.declencheur = o.declencheur.clone();
+        rapport.duree_ms = duree_ms;
+        rapport.journal = journal.chemin_jsonl();
+        let code = if erreur.is_some() {
+            2
+        } else {
+            code_retour(&rapport)
+        };
+        let rapport_json = if erreur.is_some() {
+            serde_json::Value::Null
+        } else {
+            serde_json::to_value(&rapport).unwrap_or(serde_json::Value::Null)
+        };
+        let _ = journal.terminer(Fin::nouveau(code, duree_ms, rapport_json));
+        // Rendus avant les notifications (pièce jointe de l'e-mail : état du
+        // journal avant l'envoi), puis de nouveau après, pour y inclure les
+        // événements `notification`.
+        let mut fichiers = journal.rendre().ok();
+        let nb_rendus = journal.evenements().len();
+        let mut avertissements_fin = Vec::new();
+        if !self.sans_suite {
+            if let Some(n) = &o.notificateur {
+                let fin = FinExecution {
+                    profil,
+                    rapport: &rapport,
+                    code,
+                    declencheur: &o.declencheur,
+                    simulation,
+                    debut: self.debut,
+                    fin: Local::now(),
+                    journal_jsonl: fichiers.as_ref().map(|f| f.jsonl.as_path()),
+                    journal_html: fichiers.as_ref().and_then(|f| f.html.as_deref()),
+                };
+                for r in &n.notifier(&fin) {
+                    let _ = journal.ajouter_notification(r);
+                }
+            }
+            let oj = &profil.journal;
+            if oj.garder_nombre > 0 || oj.garder_jours > 0 {
+                if let Some(dossier) = journal
+                    .chemin_jsonl()
+                    .and_then(|c| c.parent().map(Path::to_path_buf))
+                {
+                    match rotation::appliquer(
+                        &dossier,
+                        &profil.nom_fichier(),
+                        oj.garder_nombre,
+                        oj.garder_jours,
+                        journal.nom_base(),
+                    ) {
+                        Ok((_, avert)) => avertissements_fin.extend(avert),
+                        Err(Erreur::NonImplemente(_)) => {}
+                        Err(e) => avertissements_fin.push(format!("Rotation des journaux : {e}")),
+                    }
+                }
+            }
+            let dossier_donnees = o.dossier_donnees.clone().or_else(secrets::dossier_donnees);
+            if let (Some(id), Some(dd)) = (profil.id.as_deref(), dossier_donnees.as_deref()) {
+                let e = EntreeHistorique {
+                    debut: self.debut,
+                    fin: Some(Local::now()),
+                    code: Some(code),
+                    declencheur: o.declencheur.clone(),
+                    simulation,
+                };
+                if let Err(err) = historique::ajouter(dd, id, &e) {
+                    avertissements_fin
+                        .push(format!("Historique des exécutions non mis à jour : {err}"));
+                }
+            }
+        }
+        // Avertissements de rotation et d'historique : au journal, après la
+        // fin, jamais au rapport (le code de retour est déjà fixé, PLAN §4.4).
+        for a in &avertissements_fin {
+            journal.avertissement(a);
+        }
+        // Nouveaux événements après le premier rendu : rendus refaits.
+        if journal.evenements().len() > nb_rendus {
+            fichiers = journal.rendre().ok().or(fichiers);
+        }
+        if let Some(f) = fichiers {
+            rapport.journal = Some(f.jsonl);
+            rapport.journal_html = f.html;
+            rapport.journal_texte = f.texte;
+        }
+        // Journal impossible à écrire : signalé au rapport, comme en v0.4.
+        if let Some(e) = self
+            .erreur_ouverture
+            .or_else(|| journal.erreur_ecriture().map(str::to_string))
+        {
+            rapport.journal = None;
+            rapport
+                .avertissements
+                .push(format!("Écriture du journal impossible : {e}"));
+        }
+        match erreur {
+            Some(e) => Err(e),
+            None => Ok(rapport),
+        }
+    }
+}
+
+/// Dossier des journaux : `[journal] dossier` s'il est renseigné (absolu, ou
+/// relatif au dossier du fichier profil, sinon au dossier fourni), sinon
+/// `dossier_journaux`. Sous confinement (serveur MCP), un dossier qui sort de
+/// la racine est ignoré, avec un avertissement.
+fn dossier_des_journaux(
+    profil: &Profil,
+    dossier_journaux: &Path,
+    o: &OptionsLancement,
+) -> (PathBuf, Option<String>) {
+    let d = profil.journal.dossier.trim();
+    if d.is_empty() {
+        return (dossier_journaux.to_path_buf(), None);
+    }
+    let brut = Path::new(d);
+    let base = profil
+        .chemin_fichier
+        .as_deref()
+        .and_then(Path::parent)
+        .or_else(|| dossier_journaux.parent())
+        .unwrap_or(dossier_journaux);
+    let choisi = if brut.is_absolute() {
+        brut.to_path_buf()
+    } else {
+        base.join(brut)
+    };
+    if let Some(racine) = &o.confinement {
+        let remonte = choisi.components().any(|c| c == Component::ParentDir);
+        if remonte || !choisi.starts_with(racine) {
+            return (
+                dossier_journaux.to_path_buf(),
+                Some(format!(
+                    "journal.dossier ignoré : hors du dossier autorisé ({d})"
+                )),
+            );
+        }
+    }
+    (choisi, None)
+}
+
+/// Contrôle de l'échéance (`duree_max`) et de l'annulation : message
+/// d'abandon si l'exécution doit s'arrêter. Appelé avant le scan (lot 0) ;
+/// le lot B l'appelle aussi entre deux dossiers du scan et entre deux actions.
+pub(crate) fn interruption(o: &OptionsLancement) -> Option<String> {
+    if o.annulation
+        .as_ref()
+        .is_some_and(|a| a.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return Some("exécution annulée".into());
+    }
+    if o.echeance.is_some_and(|e| Instant::now() >= e) {
+        return Some("durée maximale dépassée".into());
+    }
+    None
+}
+
+/// Corps de l'exécution (v0.4 inchangé) : variables, cohérence, programme
+/// « avant », connexions, préparation et exécution, programme « après ».
+/// Les lignes de début et de fin du journal sont écrites par l'appelant.
+fn executer_profil(
+    profil: &Profil,
+    simulation: bool,
+    o: &OptionsLancement,
+    journal: &mut Journal,
+) -> Result<Rapport> {
     // Variables, cohérence, autorisations et élévation : avant le programme
     // « avant » (qui ne s'exécute jamais si le profil est refusé).
     let ctx = Contexte::depuis_profil(profil);
-    let profil_dev = match developper_profil_verifie(profil, &ctx) {
-        Ok(p) => p,
-        Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
-    };
-    if let Err(e) = verifier_profil(&profil_dev, o) {
-        return Err(echec(&mut journal, &nom_journal, e));
+    let profil_dev = developper_profil_verifie(profil, &ctx)?;
+    verifier_profil(&profil_dev, o)?;
+
+    // Échéance déjà dépassée ou annulation demandée : rien n'est lancé.
+    if let Some(msg) = interruption(o) {
+        return Ok(Rapport {
+            abandon: Some(msg),
+            simulation,
+            ..Rapport::default()
+        });
     }
 
     // Programme « avant » : avant tout accès aux dossiers (il peut les monter).
     let mut avertissements_avant = Vec::new();
     let mut abandon_avant = None;
     if let Some(p) = &profil_dev.programme_avant {
-        match programmes::executer_avant(p, simulation, &mut journal) {
+        match programmes::executer_avant(p, simulation, journal) {
             DecisionAvant::Continuer(avert) => avertissements_avant.extend(avert),
             DecisionAvant::Abandonner(msg) => abandon_avant = Some(msg),
         }
@@ -120,23 +427,9 @@ pub fn lancer_avec_options(
         },
         None => {
             // Connexions réseau : avant tout accès aux dossiers.
-            let connexions =
-                reseau::connecter_profil(&profil_dev, o.coffre.as_deref(), o, &mut journal);
-            match connexions {
-                Ok(c) => session.connexions = c,
-                Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
-            }
-            match preparer_et_executer(
-                profil,
-                &profil_dev,
-                simulation,
-                &mut journal,
-                o,
-                &mut session,
-            ) {
-                Ok(r) => r,
-                Err(e) => return Err(echec(&mut journal, &nom_journal, e)),
-            }
+            session.connexions =
+                reseau::connecter_profil(&profil_dev, o.coffre.as_deref(), o, journal)?;
+            preparer_et_executer(profil, &profil_dev, simulation, journal, o, &mut session)?
         }
     };
     rapport.avertissements.extend(avertissements_avant);
@@ -156,7 +449,7 @@ pub fn lancer_avec_options(
     match developper_profil_verifie(profil, &ctx_apres) {
         Ok(dev) => {
             if let Some(p) = &dev.programme_apres {
-                let avert = programmes::executer_apres(p, simulation, &rapport, &mut journal);
+                let avert = programmes::executer_apres(p, simulation, &rapport, journal);
                 rapport.avertissements.extend(avert);
             }
         }
@@ -168,27 +461,7 @@ pub fn lancer_avec_options(
     }
     // Déconnexion réseau (connexions créées ici), après le programme « après ».
     drop(session);
-    journal.info("Fin");
-    match nom_journal.ecrire(&journal) {
-        Ok(chemin) => rapport.journal = Some(chemin),
-        Err(e) => rapport
-            .avertissements
-            .push(format!("Écriture du journal impossible : {e}")),
-    }
     Ok(rapport)
-}
-
-/// Où et sous quel nom écrire le journal.
-struct Nommage<'a> {
-    dossier: &'a Path,
-    base: String,
-    horodatage: String,
-}
-
-impl Nommage<'_> {
-    fn ecrire(&self, journal: &Journal) -> std::io::Result<PathBuf> {
-        journal.ecrire_fichier_unique_horodate(self.dossier, &self.base, &self.horodatage)
-    }
 }
 
 /// Contrôles du profil développé, avant tout effet : cohérence des options,
@@ -260,14 +533,6 @@ fn verifier_contexte_distant(profil: &Profil, o: &OptionsLancement) -> Result<()
         }
     }
     Ok(())
-}
-
-/// Écrit l'erreur dans le journal (écriture au mieux) puis la rend à l'appelant.
-fn echec(journal: &mut Journal, nom: &Nommage, e: Erreur) -> Erreur {
-    journal.erreur(&e.to_string());
-    journal.info("Fin (échec)");
-    let _ = nom.ecrire(journal);
-    e
 }
 
 /// Scan des deux côtés : la gauche depuis `racine_gauche`, la droite depuis

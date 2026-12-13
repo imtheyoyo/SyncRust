@@ -72,7 +72,7 @@ fn est_lecture_seule(chemin: &Path) -> bool {
 }
 
 fn journal(r: &Rapport) -> String {
-    fs::read_to_string(r.journal.as_ref().unwrap()).unwrap()
+    syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap()
 }
 
 // ---------------------------------------------------------------- B3

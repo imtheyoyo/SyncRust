@@ -52,6 +52,28 @@ jobs:
             Write-Error "syncrust-cli dépend des serveurs de test (syncrust-serveurs-test ou rcgen)"
             exit 1
           }
+      - name: syncrust-core sans réseau ni surveillance de fichiers (v0.5)
+        shell: pwsh
+        run: |
+          $t = cargo tree -p syncrust-core -e normal --prefix none
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($t -match '^(ureq|lettre|notify|roxmltree) ') {
+            Write-Error "syncrust-core dépend d'un crate réseau ou de surveillance (ureq, lettre, notify, roxmltree)"
+            exit 1
+          }
+      - name: syncrustw.exe sans console, syncrust.exe en console (v0.5)
+        shell: pwsh
+        run: |
+          function Get-Subsystem($chemin) {
+            $o = [System.IO.File]::ReadAllBytes($chemin)
+            $pe = [BitConverter]::ToInt32($o, 0x3C)
+            return [BitConverter]::ToUInt16($o, $pe + 0x5C)
+          }
+          $w = Get-Subsystem 'target/release/syncrustw.exe'
+          $c = Get-Subsystem 'target/release/syncrust.exe'
+          Write-Host "syncrustw.exe : sous-système $w ; syncrust.exe : sous-système $c"
+          # 2 = IMAGE_SUBSYSTEM_WINDOWS_GUI, 3 = IMAGE_SUBSYSTEM_WINDOWS_CUI
+          if ($w -ne 2 -or $c -ne 3) { exit 1 }
       - name: rustls sans aws-lc-rs
         shell: pwsh
         run: |
@@ -73,4 +95,5 @@ jobs:
           name: syncrust-windows-x64
           path: |
             target/release/syncrust.exe
+            target/release/syncrustw.exe
             target/release/syncrust-mcp.exe

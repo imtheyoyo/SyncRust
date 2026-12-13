@@ -576,7 +576,7 @@ fn liens_physiques_recrees_a_destination() {
         fs::metadata(b.d.join("b.txt")).unwrap().ino()
     );
     assert_eq!(fs::metadata(b.d.join("seul.txt")).unwrap().nlink(), 1);
-    let journal = fs::read_to_string(r.journal.unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(&r.journal.unwrap()).unwrap();
     assert!(journal.contains("lien physique créé"), "{journal}");
     // Deuxième passage : plus de groupe à recréer, plan vide.
     let (plan, _) = calculer_plan(&p, &OptionsLancement::default()).unwrap();

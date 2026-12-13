@@ -4,7 +4,7 @@
 //! sont confinées à un dossier racine de test (`--racine <dossier>`).
 //!
 //! Usage : `syncrust-mcp --racine C:\chemin\vers\_tests [--autoriser-programmes]
-//! [--autoriser-vss] [--racine-reseau \\hote\partage]...`
+//! [--autoriser-vss] [--racine-reseau \\hote\partage]... [--autoriser-planificateur]`
 //!
 //! `--autoriser-programmes` : accepte les profils qui lancent des programmes
 //! (`programme_avant`, `programme_apres`). Refusé par défaut ; à n'activer
@@ -25,12 +25,22 @@
 //!
 //! `--serveurs-test` : active les outils des serveurs FTP/FTPS/SFTP de test
 //! (127.0.0.1 seulement) ; leurs URL exactes sont alors autorisées.
+//!
+//! `--autoriser-planificateur` (v0.5) : active les outils du Planificateur de
+//! tâches de Windows qui touchent le système, limités au dossier
+//! `\SyncRust\Tests` (au plus 10 tâches, comptes `connecte` et
+//! `sans_mot_de_passe` seulement). Coupée par défaut.
 
 mod outils;
 mod outils_distant;
+mod outils_exclusion;
+mod outils_journal;
+mod outils_notifications;
 mod outils_ntfs;
+mod outils_planificateur;
 mod outils_secrets;
 mod outils_serveurs_test;
+mod outils_veille;
 mod outils_verrous;
 mod outils_zip;
 
@@ -59,6 +69,7 @@ fn main() {
                 }
             },
             "--serveurs-test" => config.serveurs_test = true,
+            "--autoriser-planificateur" => config.autoriser_planificateur = true,
             "--hote-distant" => {
                 match args
                     .next()

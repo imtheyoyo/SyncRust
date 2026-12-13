@@ -6,15 +6,28 @@ rust-version.workspace = true
 license.workspace = true
 description = "Ligne de commande de SyncRust"
 
+# v0.5 (P2) : bibliothèque + deux binaires. `syncrust` (console) et
+# `syncrustw` (sous-système Windows, sans console : tâches planifiées et veille).
+[lib]
+name = "syncrust_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "syncrust"
 path = "src/main.rs"
 
+[[bin]]
+name = "syncrustw"
+path = "src/bin/syncrustw.rs"
+
 [dependencies]
 syncrust-core = { path = "../syncrust-core" }
 syncrust-distant = { path = "../syncrust-distant" }
+syncrust-planif = { path = "../syncrust-planif" }
+syncrust-notif = { path = "../syncrust-notif" }
 clap.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 rpassword.workspace = true
 
 [target.'cfg(windows)'.dependencies]

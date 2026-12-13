@@ -155,7 +155,7 @@ fn si_verrouille_copie_depuis_l_instantane_puis_le_libere() {
         "date de destination = date dans l'instantané"
     );
     assert_eq!(fs::read_to_string(d.join("libre.txt")).unwrap(), "libre");
-    let journal = fs::read_to_string(r.journal.as_ref().expect("journal")).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().expect("journal")).unwrap();
     assert!(journal.contains("Instantané VSS créé"), "{journal}");
     assert!(attendre_retour(avant) <= avant, "un instantané est resté");
 }
