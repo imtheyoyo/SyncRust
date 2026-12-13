@@ -251,7 +251,7 @@
    "s": "Connexion",
    "t": "Connexion perdue définitivement : abandon, code 3, état non enregistré",
    "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r04/r35/g/a.bin\",\"contenu\":\"abcdefghij\",\"mtime\":1700000000,\"repeter\":209716}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r04/r35/g/b.txt\",\"contenu\":\"b\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r04/r35/p.toml\",\"gauche\":\"r04/r35/g\",\"droite\":\"sftp://127.0.0.1:52222/r35\",\"mode\":\"synchro\",\"options\":{\"distant\":{\"droite\":{\"identifiant\":\"test-sftp\",\"essais\":1,\"pause_s\":1}}}}\nMCP syncrust_serveurs_test_configurer {\"protocole\":\"sftp\",\"couper_apres_octets\":500000,\"une_fois\":false,\"refuser_connexions_apres_coupure\":true}\nMCP syncrust_executer {\"profil\":\"r04/r35/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r04/r35\",\"avec_temporaires\":true}\nMCP syncrust_serveurs_test_configurer {}",
-   "att": "Abandon « Copie de a.bin : connexion perdue avec sftp://127.0.0.1:52222/r35 : exécution interrompue », code_retour 3 ; le journal indique « 1 action(s) non exécutée(s) » ; pas de p.etat.json dans r04/r35."
+   "att": "Abandon « Copie de a.bin : connexion perdue avec sftp://127.0.0.1:52222/r35 : exécution interrompue », code_retour 3 ; le journal indique « 1 action(s) non exécutée(s) » ; pas de p.etat.json dans r04/r35. La ligne « ERREUR : Copie de a.bin : connexion perdue… » n'apparaît qu'UNE fois au journal."
   },
   {
    "id": "R-36",
@@ -262,10 +262,38 @@
   },
   {
    "id": "R-37",
+   "s": "Distant",
+   "t": "Distant ↔ distant : SFTP vers SFTP (deux côtés SFTP)",
+   "steps": "MCP syncrust_creer_profil {\"profil\":\"r04/r37/p.toml\",\"gauche\":\"sftp://127.0.0.1:52222/r20\",\"droite\":\"sftp://127.0.0.1:52222/r37\",\"mode\":\"sauvegarde\",\"options\":{\"distant\":{\"gauche\":{\"identifiant\":\"test-sftp\"},\"droite\":{\"identifiant\":\"test-sftp\"}}}}\nMCP syncrust_executer {\"profil\":\"r04/r37/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"serveurs_test/sftp/r37\"}\nMCP syncrust_plan {\"profil\":\"r04/r37/p.toml\"}",
+   "att": "Aucune panique ni erreur MCP (correctif : la copie SFTP → SFTP faisait planter le serveur MCP). code_retour 0, copies 4 ; serveurs_test/sftp/r37 contient a.txt, b.txt, c.txt et d.txt avec le mtime 1700000000 ; plan suivant vide."
+  },
+  {
+   "id": "R-38",
+   "s": "Distant",
+   "t": "Racine distante absente : gauche refusée (plan et exécution), droite créée",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r04/r38/d/precieux.txt\",\"contenu\":\"à garder\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r04/r38/s.toml\",\"gauche\":\"sftp://127.0.0.1:52222/absent\",\"droite\":\"r04/r38/d\",\"mode\":\"miroir\",\"options\":{\"distant\":{\"gauche\":{\"identifiant\":\"test-sftp\"}}}}\nMCP syncrust_plan {\"profil\":\"r04/r38/s.toml\"}\nMCP syncrust_executer {\"profil\":\"r04/r38/s.toml\",\"simulation\":true}\nMCP syncrust_executer {\"profil\":\"r04/r38/s.toml\",\"simulation\":false}\nMCP syncrust_creer_profil {\"profil\":\"r04/r38/f.toml\",\"gauche\":\"ftp://127.0.0.1:52121/absent\",\"droite\":\"r04/r38/d\",\"mode\":\"miroir\",\"options\":{\"distant\":{\"gauche\":{\"identifiant\":\"test-ftp\"}}}}\nMCP syncrust_executer {\"profil\":\"r04/r38/f.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r04/r38/d\"}\nMCP syncrust_creer_profil {\"profil\":\"r04/r38/n.toml\",\"gauche\":\"r04/r38/d\",\"droite\":\"sftp://127.0.0.1:52222/r38/neuf\",\"mode\":\"miroir\",\"options\":{\"distant\":{\"droite\":{\"identifiant\":\"test-sftp\"}}}}\nMCP syncrust_executer {\"profil\":\"r04/r38/n.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"serveurs_test/sftp/r38/neuf\"}",
+   "att": "Plan, simulation et exécution de s.toml : erreur MCP « le dossier de gauche n'existe pas : sftp://127.0.0.1:52222/absent » (sans identifiant) ; f.toml : même erreur avec ftp://127.0.0.1:52121/absent. r04/r38/d contient toujours precieux.txt (rien supprimé). n.toml (droite absente) : code_retour 0, copies 1, la droite est créée et contient precieux.txt."
+  },
+  {
+   "id": "R-39",
+   "s": "FTP",
+   "t": "Ligne de liste FTP non reconnue : dossier écarté des deux côtés, aucune suppression",
+   "steps": "MCP syncrust_ecrire_fichier {\"chemin\":\"r04/r39/g/a.txt\",\"contenu\":\"a\",\"mtime\":1700000000}\nMCP syncrust_ecrire_fichier {\"chemin\":\"r04/r39/g/sous/x_illisible.txt\",\"contenu\":\"x\",\"mtime\":1700000000}\nMCP syncrust_creer_profil {\"profil\":\"r04/r39/p.toml\",\"gauche\":\"r04/r39/g\",\"droite\":\"ftp://127.0.0.1:52121/r39\",\"mode\":\"synchro\",\"options\":{\"distant\":{\"droite\":{\"identifiant\":\"test-ftp\"}}}}\nMCP syncrust_executer {\"profil\":\"r04/r39/p.toml\",\"simulation\":false}\nMCP syncrust_serveurs_test_configurer {\"protocole\":\"ftp\",\"lignes_illisibles\":true}\nMCP syncrust_executer {\"profil\":\"r04/r39/p.toml\",\"simulation\":false}\nMCP syncrust_lister {\"dossier\":\"r04/r39/g/sous\"}\nMCP syncrust_serveurs_test_configurer {\"protocole\":\"ftp\",\"sans_mlsd\":true,\"list_mois_allemands\":true}\nMCP syncrust_executer {\"profil\":\"r04/r39/p.toml\",\"simulation\":false}\nMCP syncrust_serveurs_test_configurer {}",
+   "att": "Première exécution : copies 2. Avec une ligne illisible : code_retour 1, suppressions 0, avertissement « dossier distant illisible, ignoré avec son contenu : sous (… ligne non reconnue …) » ; r04/r39/g/sous/x_illisible.txt est toujours présent. LIST avec mois allemands : code_retour 0, aucune suppression, aucune copie."
+  },
+  {
+   "id": "R-40",
+   "s": "Hôtes",
+   "t": "syncrust_hote_oublier limité à l'hôte du serveur SFTP de test",
+   "steps": "MCP syncrust_hote_oublier {\"hote\":\"[nas.local]:22\"}\nMCP syncrust_hotes_lister {}",
+   "att": "Erreur MCP « syncrust_hote_oublier : seul l'hôte du serveur SFTP de test démarré ([127.0.0.1]:52222) peut être oublié ; pour un autre hôte, utilisez « syncrust hote oublier » en ligne de commande » ; hotes_lister inchangé."
+  },
+  {
+   "id": "R-41",
    "s": "Nettoyage",
    "t": "Arrêter les serveurs et nettoyer",
-   "steps": "MCP syncrust_serveurs_test_arreter {}\nMCP syncrust_hote_oublier {\"hote\":\"[127.0.0.1]:52222\"}\nMCP syncrust_secret_supprimer {\"nom\":\"faux-ftp\"}\nMCP syncrust_secret_supprimer {\"nom\":\"phrase-fausse\"}\nMCP syncrust_secret_supprimer {\"nom\":\"cle-seule\"}\nMCP syncrust_secret_supprimer {\"nom\":\"cle-seule-nue\"}\nMCP syncrust_secret_lister {}\nMCP syncrust_hotes_lister {}\nMCP syncrust_supprimer {\"chemin\":\"r04\"}\nMCP syncrust_supprimer {\"chemin\":\"serveurs_test\"}",
-   "att": "Aucune erreur ; serveurs arrêtés ; hotes_lister vide ; syncrust_secret_lister ne contient plus que les secrets de test (test-ftp, test-sftp, test-sftp-phrase, test-sftp-nue), recréés au prochain démarrage ; r04 et serveurs_test sont supprimés."
+   "steps": "MCP syncrust_hote_oublier {\"hote\":\"[127.0.0.1]:52222\"}\nMCP syncrust_serveurs_test_arreter {}\nMCP syncrust_secret_supprimer {\"nom\":\"faux-ftp\"}\nMCP syncrust_secret_supprimer {\"nom\":\"phrase-fausse\"}\nMCP syncrust_secret_supprimer {\"nom\":\"cle-seule\"}\nMCP syncrust_secret_supprimer {\"nom\":\"cle-seule-nue\"}\nMCP syncrust_secret_lister {}\nMCP syncrust_hotes_lister {}\nMCP syncrust_supprimer {\"chemin\":\"r04\"}\nMCP syncrust_supprimer {\"chemin\":\"serveurs_test\"}",
+   "att": "Aucune erreur (l'hôte est oublié AVANT l'arrêt : sans serveur de test démarré, syncrust_hote_oublier refuse) ; serveurs arrêtés ; hotes_lister vide ; syncrust_secret_lister ne contient plus que les secrets de test (test-ftp, test-sftp, test-sftp-phrase, test-sftp-nue), recréés au prochain démarrage ; r04 et serveurs_test sont supprimés."
   }
  ]
 }

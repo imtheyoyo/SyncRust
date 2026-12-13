@@ -1,8 +1,6 @@
 //! Correctifs de la relecture indépendante de la v0.4 : moteur complet avec la
 //! vraie fabrique, contre les serveurs de test (FTP et SFTP).
 
-#![allow(dead_code, unused_imports)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
