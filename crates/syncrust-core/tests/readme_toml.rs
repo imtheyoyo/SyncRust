@@ -14,8 +14,14 @@ fn les_exemples_toml_du_readme_sont_des_profils_valides() {
         let apres = &rest[debut + "```toml\n".len()..];
         let fin = apres.find("```").expect("bloc toml non fermé");
         let bloc = &apres[..fin];
-        let texte =
-            format!("nom = \"t\"\ngauche = \"a\"\ndroite = \"b\"\nmode = \"sauvegarde\"\n{bloc}");
+        // Un bloc qui commence par `nom = ` est un profil complet (exemples
+        // distants : les champs `gauche` et `droite` y sont des URL) ; les
+        // autres s'ajoutent aux champs de base.
+        let texte = if bloc.starts_with("nom = ") {
+            bloc.to_string()
+        } else {
+            format!("nom = \"t\"\ngauche = \"a\"\ndroite = \"b\"\nmode = \"sauvegarde\"\n{bloc}")
+        };
         let p: Profil = toml::from_str(&texte).unwrap_or_else(|e| panic!("{e}\n{texte}"));
         p.verifier_coherence()
             .unwrap_or_else(|e| panic!("{e}\n{texte}"));
@@ -28,5 +34,5 @@ fn les_exemples_toml_du_readme_sont_des_profils_valides() {
         nb += 1;
         rest = &apres[fin..];
     }
-    assert!(nb >= 7, "{nb} blocs TOML trouvés");
+    assert!(nb >= 10, "{nb} blocs TOML trouvés");
 }

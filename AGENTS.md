@@ -6,7 +6,7 @@
 ## Rappel du projet
 
 - **SyncRust** : sauvegarde et synchronisation de fichiers en Rust, **Windows 11 x64**, application **portable** (tout dans `data\` à côté de l'exécutable).
-- **Workspace Cargo** : `syncrust-core` (moteur, sans interface), `syncrust-cli` (binaire `syncrust`), `syncrust-mcp` (serveur MCP de test, confiné à un dossier racine).
+- **Workspace Cargo** : `syncrust-core` (moteur, sans interface ni réseau), `syncrust-cli` (binaire `syncrust`), `syncrust-mcp` (serveur MCP de test, confiné à un dossier racine), `syncrust-distant` (clients FTP/FTPS/SFTP, injectés dans le moteur, v0.4), `syncrust-serveurs-test` (serveurs FTP/SFTP de test sur 127.0.0.1, jamais dans `syncrust.exe`, v0.4).
 - **Feuille de route** : v0.2 moteur complet, v0.3 Windows avancé, v0.4 FTP/FTPS/SFTP, v0.5 planification, v0.6 interface Tauri 2 + Svelte, v1.0 non-régression (S3, WebDAV et clouds grand public écartés).
 - **Risque principal** : **perte de données**. Toute modification de `plan`, `executer`, `etat`, `garde` ou `comparaison` est sensible par nature.
 
@@ -62,7 +62,7 @@
 
 ### 1. Architecte · Opus 5.5 · `xhigh`
 - Crée puis tient à jour `docs/ARCHITECTURE.md` (à créer en v0.2) : enchaînement scan → plan → garde → exécution → état → journal, types publics de `syncrust-core`, format du profil TOML.
-- Décide de l'emplacement des nouveautés et des nouvelles dépendances (justifiées, licence compatible MIT, MSRV 1.88).
+- Décide de l'emplacement des nouveautés et des nouvelles dépendances (justifiées, licence compatible MIT, MSRV 1.89).
 - Prépare l'API pour l'interface Tauri : aucun `println!` dans `syncrust-core`, progression et annulation exposées par callbacks ou canaux.
 - Toute nouvelle option de profil est **compatible avec les profils existants** (`#[serde(default)]`).
 - Évolution lourde du moteur (détection des déplacements, VSS, algorithme de synchronisation) : **Fable 5.2 · `high`**.
@@ -203,7 +203,7 @@ Le rapport collé par l'utilisateur pilote la suite : un échec donne une versio
 ## 5. Règles communes
 
 1. **Langue** : tout en français, identifiants compris.
-2. **Rust** : édition 2021, MSRV 1.88, dépendances dans `[workspace.dependencies]`.
+2. **Rust** : édition 2021, MSRV 1.89 (depuis la v0.4, pour russh 0.66), dépendances dans `[workspace.dependencies]`.
 3. **Terminé** = fmt, clippy et tests verts en local, puis CI Windows verte.
 4. **Un agent = une tâche = une branche** ; rien hors du périmètre confié.
 5. **Données de l'utilisateur sacrées** :

@@ -43,10 +43,31 @@ jobs:
           $env:SYNCRUST_TEST_UTILISATEUR2 = 'sr_test2'
           $env:SYNCRUST_TEST_MOT_DE_PASSE2 = $mdp2
           cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored --test-threads=1
-      - name: MSRV 1.88
+      - name: syncrust.exe ne contient pas les serveurs de test
+        shell: pwsh
         run: |
-          rustup toolchain install 1.88 --profile minimal
-          cargo +1.88 check --workspace --all-targets
+          $t = cargo tree -p syncrust-cli -e normal --prefix none
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($t -match 'syncrust-serveurs-test|rcgen') {
+            Write-Error "syncrust-cli dépend des serveurs de test (syncrust-serveurs-test ou rcgen)"
+            exit 1
+          }
+      - name: rustls sans aws-lc-rs
+        shell: pwsh
+        run: |
+          $t = cargo tree --workspace -e normal --prefix none
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($t -match 'aws-lc') {
+            Write-Error "aws-lc-rs est entré dans l'arbre des dépendances (cmake et NASM requis)"
+            exit 1
+          }
+      - name: Taille des exécutables
+        shell: pwsh
+        run: Get-Item target/release/*.exe | Select-Object Name, Length | Format-Table -AutoSize
+      - name: MSRV 1.89
+        run: |
+          rustup toolchain install 1.89 --profile minimal
+          cargo +1.89 check --workspace --all-targets
       - uses: actions/upload-artifact@v4
         with:
           name: syncrust-windows-x64

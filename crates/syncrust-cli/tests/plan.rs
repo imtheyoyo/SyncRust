@@ -51,3 +51,32 @@ fn plan_refuse_une_exclusion_de_versions_qui_exclut_tout() {
     let erreur = String::from_utf8_lossy(&sortie.stderr);
     assert!(erreur.contains("exclusion de versions"), "{erreur}");
 }
+
+#[test]
+fn profil_distant_utilise_le_client_injecte() {
+    // La fabrique réelle est injectée : le client FTP (lot C) tente la
+    // connexion (aucun serveur à l'écoute) et échoue sans rien créer.
+    let t = tempfile::tempdir().unwrap();
+    fs::create_dir_all(t.path().join("g")).unwrap();
+    let profil = t.path().join("p.toml");
+    fs::write(
+        &profil,
+        "nom = \"p\"\ngauche = \"g\"\ndroite = \"ftp://127.0.0.1:2121/x\"\nmode = \"sauvegarde\"\n",
+    )
+    .unwrap();
+    for args in [vec!["plan"], vec!["run", "--simulation"], vec!["run"]] {
+        let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))
+            .args(&args)
+            .arg(&profil)
+            .current_dir(t.path())
+            .output()
+            .unwrap();
+        assert_eq!(sortie.status.code(), Some(2), "{args:?}");
+        let erreur = String::from_utf8_lossy(&sortie.stderr);
+        assert!(
+            erreur.contains("ftp://127.0.0.1:2121/x"),
+            "{args:?} : {erreur}"
+        );
+    }
+    assert!(!t.path().join("ftp:").exists());
+}

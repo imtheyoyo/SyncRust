@@ -13,7 +13,9 @@ use super::{
     ecrire_entree, lire_infos, relire_entree, EchecEntree, Reglages, MARQUEUR_PAR_FICHIER,
     PREFIXE_PAR_FICHIER,
 };
-use crate::emplacement::{Ecriture, Emplacement, MetaSource};
+use crate::emplacement::{
+    Ecriture, Emplacement, ErreurEmplacement, MetaSource, OptionsEcriture, Source,
+};
 use crate::erreur::{Erreur, Result};
 use crate::executer::verifier_chemin_sans_lien;
 use crate::filtre::Filtre;
@@ -292,114 +294,128 @@ impl Emplacement for ParFichier {
         Ok(resultat)
     }
 
-    fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), String> {
-        if !super::nom_valide(chemin) {
-            return Err(format!("nom de dossier invalide : {chemin}"));
-        }
-        let dossier = joindre(&self.racine, chemin);
-        verifier_chemin_sans_lien(&self.racine, &dossier)?;
-        fs::create_dir_all(&dossier).map_err(|e| e.to_string())
+    fn creer_dossier(&mut self, chemin: &str) -> std::result::Result<(), ErreurEmplacement> {
+        // Corps v0.3 inchangé (messages en `String`), converti à la sortie.
+        let resultat: std::result::Result<(), String> = (|| {
+            if !super::nom_valide(chemin) {
+                return Err(format!("nom de dossier invalide : {chemin}"));
+            }
+            let dossier = joindre(&self.racine, chemin);
+            verifier_chemin_sans_lien(&self.racine, &dossier)?;
+            fs::create_dir_all(&dossier).map_err(|e| e.to_string())
+        })();
+        resultat.map_err(ErreurEmplacement::from)
     }
 
     fn ecrire_fichier(
         &mut self,
         chemin: &str,
-        source: &mut dyn io::Read,
+        source: &mut dyn Source,
         meta: &MetaSource,
-    ) -> std::result::Result<Ecriture, String> {
-        if !super::nom_valide(chemin) || chemin.ends_with('/') {
-            return Err(format!("nom de fichier invalide : {chemin}"));
-        }
-        let base = chemin.rsplit('/').next().unwrap_or(chemin);
-        let relatif_zip = chemin_archive(chemin);
-        let dst = joindre(&self.racine, &relatif_zip);
-        verifier_chemin_sans_lien(&self.racine, &dst)?;
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        // Une archive existante n'est remplacée que si elle porte le marqueur.
-        let existe = match fs::symlink_metadata(&dst) {
-            Ok(m) if m.is_file() => {
-                match lire_archive_marquee(&dst) {
-                    Ok(Some(_)) => {}
-                    _ => {
-                        return Err(format!(
-                            "{relatif_zip} existe et n'est pas une archive SyncRust : elle n'est jamais remplacée"
-                        ))
+        _options: &OptionsEcriture,
+    ) -> std::result::Result<Ecriture, ErreurEmplacement> {
+        // Corps v0.3 inchangé (messages en `String`), converti à la sortie.
+        let resultat: std::result::Result<Ecriture, String> = (|| {
+            if !super::nom_valide(chemin) || chemin.ends_with('/') {
+                return Err(format!("nom de fichier invalide : {chemin}"));
+            }
+            let base = chemin.rsplit('/').next().unwrap_or(chemin);
+            let relatif_zip = chemin_archive(chemin);
+            let dst = joindre(&self.racine, &relatif_zip);
+            verifier_chemin_sans_lien(&self.racine, &dst)?;
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            // Une archive existante n'est remplacée que si elle porte le marqueur.
+            let existe = match fs::symlink_metadata(&dst) {
+                Ok(m) if m.is_file() => {
+                    match lire_archive_marquee(&dst) {
+                        Ok(Some(_)) => {}
+                        _ => {
+                            return Err(format!(
+                                "{relatif_zip} existe et n'est pas une archive SyncRust : elle n'est jamais remplacée"
+                            ))
+                        }
                     }
+                    true
                 }
-                true
-            }
-            Ok(_) => {
-                return Err(format!(
-                    "{relatif_zip} existe et n'est pas un fichier ordinaire : rien n'est écrit"
-                ))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.to_string()),
-        };
+                Ok(_) => {
+                    return Err(format!(
+                        "{relatif_zip} existe et n'est pas un fichier ordinaire : rien n'est écrit"
+                    ))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.to_string()),
+            };
 
-        let mut nom_tmp = dst.file_name().unwrap_or_default().to_os_string();
-        nom_tmp.push(SUFFIXE_TEMPORAIRE);
-        let tmp = dst.with_file_name(nom_tmp);
-        let resultat = self.ecrire_et_remplacer(&tmp, &dst, chemin, base, existe, source, meta);
-        if resultat.is_err() {
-            let _ = rendre_modifiable(&tmp);
-            let _ = fs::remove_file(&tmp);
-        }
-        resultat
+            let mut nom_tmp = dst.file_name().unwrap_or_default().to_os_string();
+            nom_tmp.push(SUFFIXE_TEMPORAIRE);
+            let tmp = dst.with_file_name(nom_tmp);
+            let resultat = self.ecrire_et_remplacer(&tmp, &dst, chemin, base, existe, source, meta);
+            if resultat.is_err() {
+                let _ = rendre_modifiable(&tmp);
+                let _ = fs::remove_file(&tmp);
+            }
+            resultat
+        })();
+        resultat.map_err(ErreurEmplacement::from)
     }
 
     fn supprimer(
         &mut self,
         chemin: &str,
         est_dossier: bool,
-    ) -> std::result::Result<Option<PathBuf>, String> {
-        if !super::nom_valide(chemin) {
-            return Err(format!("nom invalide : {chemin}"));
-        }
-        let cible = joindre(&self.racine, chemin);
-        let est_dossier = est_dossier
-            || fs::symlink_metadata(&cible)
-                .map(|m| m.is_dir())
-                .unwrap_or(false);
-        if est_dossier {
-            verifier_chemin_sans_lien(&self.racine, &cible)?;
-            if ne_contient_que_versions(&cible) {
-                return Ok(None);
+    ) -> std::result::Result<Option<PathBuf>, ErreurEmplacement> {
+        // Corps v0.3 inchangé (messages en `String`), converti à la sortie.
+        let resultat: std::result::Result<Option<PathBuf>, String> = (|| {
+            if !super::nom_valide(chemin) {
+                return Err(format!("nom invalide : {chemin}"));
             }
-            return match fs::remove_dir(&cible) {
-                Ok(()) => Ok(None),
-                // Contenu écarté ou étranger : le dossier est conservé, sans erreur.
-                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(None),
-                Err(e) => Err(e.to_string()),
-            };
-        }
-        let relatif_zip = chemin_archive(chemin);
-        let zip = joindre(&self.racine, &relatif_zip);
-        let versionne = versions::doit_versionner(&self.versions, self.versionne(), false, chemin);
-        verifier_chemin_sans_lien(&self.racine, &zip)?;
-        match lire_archive_marquee(&zip) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(format!(
-                    "{relatif_zip} n'est pas une archive SyncRust : elle n'est jamais supprimée"
-                ))
+            let cible = joindre(&self.racine, chemin);
+            let est_dossier = est_dossier
+                || fs::symlink_metadata(&cible)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false);
+            if est_dossier {
+                verifier_chemin_sans_lien(&self.racine, &cible)?;
+                if ne_contient_que_versions(&cible) {
+                    return Ok(None);
+                }
+                return match fs::remove_dir(&cible) {
+                    Ok(()) => Ok(None),
+                    // Contenu écarté ou étranger : le dossier est conservé, sans erreur.
+                    Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(None),
+                    Err(e) => Err(e.to_string()),
+                };
             }
-            Err(e) => return Err(e.to_string()),
-        }
-        if versionne {
-            let (v, _) = versions::creer_version_avec_detail(
-                &self.racine,
-                &relatif_zip,
-                &self.versions,
-                versions::maintenant_local(),
-            )
-            .map_err(|e| e.to_string())?;
-            return Ok(Some(v));
-        }
-        supprimer_fichier(&zip).map_err(|e| e.to_string())?;
-        Ok(None)
+            let relatif_zip = chemin_archive(chemin);
+            let zip = joindre(&self.racine, &relatif_zip);
+            let versionne =
+                versions::doit_versionner(&self.versions, self.versionne(), false, chemin);
+            verifier_chemin_sans_lien(&self.racine, &zip)?;
+            match lire_archive_marquee(&zip) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(format!(
+                        "{relatif_zip} n'est pas une archive SyncRust : elle n'est jamais supprimée"
+                    ))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            if versionne {
+                let (v, _) = versions::creer_version_avec_detail(
+                    &self.racine,
+                    &relatif_zip,
+                    &self.versions,
+                    versions::maintenant_local(),
+                )
+                .map_err(|e| e.to_string())?;
+                return Ok(Some(v));
+            }
+            supprimer_fichier(&zip).map_err(|e| e.to_string())?;
+            Ok(None)
+        })();
+        resultat.map_err(ErreurEmplacement::from)
     }
 
     fn finaliser(&mut self, _journal: &mut Journal) -> std::result::Result<(), String> {
@@ -500,6 +516,9 @@ impl ParFichier {
         Ok(Ecriture {
             octets: ecrit.octets,
             version,
+            // La date de la source est celle de l'entrée de l'archive.
+            date_posee: true,
+            ..Ecriture::default()
         })
     }
 

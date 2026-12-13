@@ -1,0 +1,24 @@
+[package]
+name = "syncrust-distant"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Emplacements distants de SyncRust : clients FTP, FTPS et SFTP"
+
+[dependencies]
+syncrust-core = { path = "../syncrust-core" }
+# Dépendances de la v0.4 déclarées d'avance (lots C et D) : les lots n'ont plus
+# à toucher aux Cargo.toml ni au verrou.
+suppaftp.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+tokio.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+syncrust-serveurs-test = { path = "../syncrust-serveurs-test" }

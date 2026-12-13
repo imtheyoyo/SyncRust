@@ -1,14 +1,21 @@
 [workspace]
 # Résolveur 3 : la résolution respecte `rust-version` (aucune dépendance exigeant plus que la MSRV).
 resolver = "3"
-members = ["crates/syncrust-core", "crates/syncrust-cli", "crates/syncrust-mcp"]
+members = [
+  "crates/syncrust-core",
+  "crates/syncrust-cli",
+  "crates/syncrust-mcp",
+  "crates/syncrust-distant",
+  "crates/syncrust-serveurs-test",
+]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/imtheyoyo/syncrust"
-rust-version = "1.88"
+# MSRV 1.89 (v0.4, décision P1) : exigée par russh 0.66 (correctifs de sécurité 2026).
+rust-version = "1.89"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -34,6 +41,35 @@ rpassword = "7.5"
 windows-sys = "0.61"
 windows = "0.62"
 windows-link = "0.2"
+# v0.4 : emplacements distants FTP, FTPS et SFTP (docs/PLAN_v0.4.md §2). Toutes
+# les dépendances de la version sont déclarées ici par le lot 0 : les lots
+# suivants ne touchent plus au verrou. Pas d'aws-lc-rs (cmake et NASM sous
+# Windows) : la cryptographie passe par `ring` partout.
+suppaftp = { version = "13.1.0", default-features = false, features = ["rustls-ring", "deprecated"] }
+russh = { version = "=0.66.1", default-features = false, features = [
+  "ring",
+  "flate2",
+  "cipher-aes-ctr",
+  "cipher-aes-gcm",
+  "kex-ecdh",
+  "kex-dh",
+  "key-ecdsa",
+  "key-rsa",
+  "key-encryption",
+  "hash-sha1",
+] }
+russh-sftp = "2.1"
+tokio = { version = "1.47", default-features = false, features = ["rt", "net", "time", "sync", "io-util"] }
+# Épinglé : à partir de 0.23.48, `crypto::ring::default_provider()` (puis
+# `ClientConfig::builder()` en 0.23.49) est déclaré obsolète, sans remplaçant
+# non obsolète pour ring (rustls pousse vers aws-lc-rs, écarté ici). Avec
+# `-D warnings`, clippy casserait. À réévaluer à chaque avis de sécurité rustls
+# (`cargo deny`) et à la sortie de rustls 0.24.
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
+sha2 = "0.11"
+# Serveurs de test seulement (jamais dans syncrust.exe, contrôle en CI).
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
 
 [profile.release]
 lto = true

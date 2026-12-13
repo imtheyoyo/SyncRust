@@ -14,6 +14,8 @@ chrono.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
+# v0.4 : empreintes SHA-256 des clés d'hôte (hotes_connus).
+sha2.workspace = true
 # Dépendances de la v0.3 déclarées d'avance (lots C et D) : les lots n'ont plus
 # à toucher aux Cargo.toml.
 zip.workspace = true

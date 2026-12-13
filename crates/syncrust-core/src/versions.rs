@@ -143,6 +143,117 @@ pub fn creer_version_avec_detail(
     }
 }
 
+// ---------- Partie pure (v0.4) : chemins relatifs et noms, sans disque ----------
+//
+// Utilisée par l'exécuteur générique (`distant::executer`) pour ranger les
+// versions d'un côté vu à travers le trait `Emplacement` (serveur distant ou
+// dossier local). Mêmes règles que la partie disque ci-dessus et ci-dessous :
+// même format de nom, même dossier, même choix des versions à purger.
+
+/// Dossier de versions d'un fichier, relatif à la racine du côté (séparateur
+/// `/`) : `<dossier du fichier>/$SRV$` (`par_dossier`) ou
+/// `$SRV$/<dossier relatif du fichier>` (`racine`).
+pub fn dossier_versions_relatif(chemin_relatif: &str, cfg: &Versions) -> String {
+    let parent = chemin_relatif.rsplit_once('/').map_or("", |(p, _)| p);
+    match (cfg.emplacement, parent.is_empty()) {
+        (_, true) => NOM_DOSSIER_VERSIONS.to_string(),
+        (EmplacementVersions::ParDossier, false) => format!("{parent}/{NOM_DOSSIER_VERSIONS}"),
+        (EmplacementVersions::Racine, false) => format!("{NOM_DOSSIER_VERSIONS}/{parent}"),
+    }
+}
+
+/// Nom de la `n`-ième version (1 : sans numéro) d'un fichier créée à
+/// `maintenant` : `<radical> [AAAA-MM-JJ HHhMMmSSs] (n).<ext>`.
+pub fn nom_version(chemin_relatif: &str, maintenant: NaiveDateTime, n: u32) -> String {
+    let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
+    let horodatage = maintenant.format(FORMAT_HORODATAGE).to_string();
+    if n <= 1 {
+        format!("{radical} [{horodatage}]{ext}")
+    } else {
+        format!("{radical} [{horodatage}] ({n}){ext}")
+    }
+}
+
+/// Chemin relatif de la nouvelle version d'un fichier : premier nom libre
+/// parmi ` `, ` (2)`, ` (3)`… compte tenu des noms déjà présents dans le
+/// dossier de versions (comparaison insensible à la casse, comme sous Windows).
+pub fn chemin_version_libre(
+    chemin_relatif: &str,
+    cfg: &Versions,
+    maintenant: NaiveDateTime,
+    noms_presents: &[String],
+) -> String {
+    let dossier = dossier_versions_relatif(chemin_relatif, cfg);
+    let presents: std::collections::HashSet<String> =
+        noms_presents.iter().map(|n| n.to_lowercase()).collect();
+    let mut n = 1u32;
+    loop {
+        let nom = nom_version(chemin_relatif, maintenant, n);
+        if !presents.contains(&nom.to_lowercase()) {
+            return format!("{dossier}/{nom}");
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// Parmi les noms d'un dossier de versions, ceux qui sont des versions du
+/// fichier `chemin_relatif`, de la plus récente à la plus ancienne (même ordre
+/// que [`lister_versions`]), avec leur horodatage.
+pub fn trier_versions(chemin_relatif: &str, noms: &[String]) -> Vec<(String, NaiveDateTime)> {
+    let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
+    let mut versions: Vec<(u32, String, NaiveDateTime)> = noms
+        .iter()
+        .filter_map(|nom| lire_horodatage(nom, radical, ext).map(|(d, n)| (n, nom.clone(), d)))
+        .collect();
+    versions.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.0.cmp(&a.0))
+            .then_with(|| b.1.cmp(&a.1))
+    });
+    versions.into_iter().map(|(_, nom, d)| (nom, d)).collect()
+}
+
+/// Rangs (dans l'ordre de [`trier_versions`]) des versions à purger : au-delà
+/// des `max_versions` plus récentes (0 = illimité), ou de plus de `max_jours`
+/// jours (0 = illimité). Mêmes règles que [`purger`].
+pub fn rangs_a_purger(
+    dates: &[NaiveDateTime],
+    cfg: &Versions,
+    maintenant: NaiveDateTime,
+) -> Vec<usize> {
+    let limite = if cfg.max_jours == 0 {
+        None
+    } else {
+        maintenant.checked_sub_signed(Duration::days(i64::from(cfg.max_jours)))
+    };
+    dates
+        .iter()
+        .enumerate()
+        .filter(|(rang, d)| {
+            let trop_nombreuse = cfg.max_versions > 0 && *rang >= cfg.max_versions as usize;
+            let trop_ancienne = limite.is_some_and(|l| **d < l);
+            trop_nombreuse || trop_ancienne
+        })
+        .map(|(rang, _)| rang)
+        .collect()
+}
+
+/// Noms (dans le dossier de versions) des versions de `chemin_relatif` à
+/// supprimer, parmi `noms` (contenu du dossier de versions).
+pub fn versions_a_purger(
+    chemin_relatif: &str,
+    noms: &[String],
+    cfg: &Versions,
+    maintenant: NaiveDateTime,
+) -> Vec<String> {
+    let triees = trier_versions(chemin_relatif, noms);
+    let dates: Vec<NaiveDateTime> = triees.iter().map(|(_, d)| *d).collect();
+    rangs_a_purger(&dates, cfg, maintenant)
+        .into_iter()
+        .map(|rang| triees[rang].0.clone())
+        .collect()
+}
+
 /// Une version existante d'un fichier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionExistante {
@@ -240,7 +351,7 @@ pub fn purger(
 /// Rend le dossier de versions caché (attribut `FILE_ATTRIBUTE_HIDDEN`) sous
 /// Windows ; sans effet ailleurs.
 #[cfg(windows)]
-fn masquer_dossier(dossier: &Path) -> std::io::Result<()> {
+pub(crate) fn masquer_dossier(dossier: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, INVALID_FILE_ATTRIBUTES,
@@ -266,7 +377,7 @@ fn masquer_dossier(dossier: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn masquer_dossier(_dossier: &Path) -> std::io::Result<()> {
+pub(crate) fn masquer_dossier(_dossier: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -413,6 +524,98 @@ mod tests {
                 "a [2026-03-04 05h06m07s] (9).txt"
             ]
         );
+    }
+
+    #[test]
+    fn partie_pure_dossier_et_nom_comme_le_disque() {
+        use crate::profil::EmplacementVersions;
+        let t = date(2026, 3, 4, 5, 6, 7);
+        let racine = Path::new("/r");
+        for emplacement in [EmplacementVersions::ParDossier, EmplacementVersions::Racine] {
+            let cfg = Versions {
+                emplacement,
+                ..Versions::default()
+            };
+            for chemin in ["a.txt", "x/y/a.tar.gz", "sans_ext", "d/.cache"] {
+                let relatif = dossier_versions_relatif(chemin, &cfg);
+                assert_eq!(
+                    joindre(racine, &relatif),
+                    dossier_versions(racine, chemin, &cfg),
+                    "{chemin} ({emplacement:?})"
+                );
+            }
+        }
+        assert_eq!(nom_version("x/a.txt", t, 1), "a [2026-03-04 05h06m07s].txt");
+        assert_eq!(
+            nom_version("x/a.txt", t, 3),
+            "a [2026-03-04 05h06m07s] (3).txt"
+        );
+        assert_eq!(
+            nom_version("sans_ext", t, 1),
+            "sans_ext [2026-03-04 05h06m07s]"
+        );
+    }
+
+    #[test]
+    fn partie_pure_nom_libre_et_purge() {
+        let t = date(2026, 3, 4, 5, 6, 7);
+        let cfg = Versions::default();
+        assert_eq!(
+            chemin_version_libre("d/a.txt", &cfg, t, &[]),
+            "d/$SRV$/a [2026-03-04 05h06m07s].txt"
+        );
+        let presents = vec![
+            "A [2026-03-04 05h06m07s].TXT".to_string(),
+            "a [2026-03-04 05h06m07s] (2).txt".to_string(),
+        ];
+        assert_eq!(
+            chemin_version_libre("d/a.txt", &cfg, t, &presents),
+            "d/$SRV$/a [2026-03-04 05h06m07s] (3).txt"
+        );
+        // Même tri et même purge que la partie disque.
+        let dir = tempfile::tempdir().unwrap();
+        let noms: Vec<String> = [
+            "a [2026-03-04 05h06m07s].txt",
+            "a [2026-03-04 05h06m07s] (10).txt",
+            "a [2026-03-04 05h06m07s] (9).txt",
+            "a [2026-01-01 00h00m00s].txt",
+            "b [2026-03-04 05h06m07s].txt",
+            "a sans date.txt",
+        ]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+        for n in &noms {
+            poser_version(dir.path(), n);
+        }
+        let cfg = Versions {
+            max_versions: 2,
+            max_jours: 30,
+            ..Versions::default()
+        };
+        let disque: Vec<String> = lister_versions(dir.path(), "a.txt", &cfg)
+            .unwrap()
+            .iter()
+            .map(|v| v.chemin.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let pur: Vec<String> = trier_versions("a.txt", &noms)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(disque, pur);
+        let mut a_purger = versions_a_purger("a.txt", &noms, &cfg, t);
+        a_purger.sort();
+        assert_eq!(
+            a_purger,
+            vec![
+                "a [2026-01-01 00h00m00s].txt",
+                "a [2026-03-04 05h06m07s].txt"
+            ]
+        );
+        assert_eq!(purger(dir.path(), "a.txt", &cfg, t).unwrap(), 2);
+        for n in &a_purger {
+            assert!(!dir.path().join(NOM_DOSSIER_VERSIONS).join(n).exists());
+        }
     }
 
     /// Avec `emplacement = racine`, le dossier `<racine>/$SRV$` lui-même est

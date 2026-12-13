@@ -224,7 +224,11 @@ pub fn profil_utilise_des_secrets(p: &Profil) -> bool {
         .any(|c| !c.identifiant.trim().is_empty());
     let archive = p.compression.chiffrement != Chiffrement::Aucun
         && !p.compression.mot_de_passe.trim().is_empty();
-    reseau || archive
+    let distant = [&p.distant.gauche, &p.distant.droite]
+        .into_iter()
+        .flatten()
+        .any(|d| !d.identifiant.trim().is_empty() || !d.phrase_cle.trim().is_empty());
+    reseau || archive || distant
 }
 
 /// Coffre à passer au moteur pour ce profil (protection `fichier_cle` ou
@@ -245,6 +249,17 @@ pub fn coffre_pour_profil(profil: &Profil) -> Result<Option<Arc<Coffre>>, String
 mod tests {
     use super::*;
     use syncrust_core::{ConnexionReseau, Mode};
+
+    #[test]
+    fn profil_distant_avec_identifiant_utilise_le_coffre() {
+        let mut p = Profil::nouveau("t", "g", "sftp://nas/x", Mode::Sauvegarde);
+        assert!(!profil_utilise_des_secrets(&p));
+        p.distant.droite = Some(syncrust_core::OptionsDistant {
+            identifiant: "nas".into(),
+            ..Default::default()
+        });
+        assert!(profil_utilise_des_secrets(&p));
+    }
 
     #[test]
     fn profil_sans_secret_n_ouvre_aucun_coffre() {

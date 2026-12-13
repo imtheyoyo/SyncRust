@@ -37,7 +37,12 @@ pub struct Rapport {
     /// Versions créées dans `$SRV$` (fichiers remplacés ou supprimés conservés).
     /// En simulation : nombre de versions qui seraient créées.
     pub versions_creees: usize,
-    /// Fichiers dont la vérification après copie a échoué malgré les nouvelles tentatives.
+    /// Fichiers dont la vérification après copie a échoué malgré les nouvelles
+    /// tentatives : seuls les échecs DÉFINITIFS sont comptés (un fichier, une
+    /// fois, avec une erreur au rapport). Un échec intermédiaire suivi d'une
+    /// réussite à une tentative ultérieure n'est pas compté : il reste visible
+    /// au journal (« Vérification de x échouée (tentative 1/3) »). Même règle
+    /// pour l'exécuteur disque et l'exécuteur générique (distant).
     pub verifications_echouees: usize,
     /// Fichier de journal écrit, le cas échéant.
     pub journal: Option<std::path::PathBuf>,
@@ -51,6 +56,18 @@ pub struct Rapport {
     pub lus_depuis_instantane: usize,
     /// Nouvelles tentatives de lecture (fichiers verrouillés), tous fichiers confondus.
     pub reessais: usize,
+    /// Emplacement distant (v0.4) : transferts repris après une coupure (dans
+    /// l'exécution ou depuis une exécution précédente).
+    pub reprises: usize,
+    /// Octets qui n'ont pas eu à être retransférés grâce aux reprises.
+    pub octets_repris: u64,
+    /// Reconnexions à un emplacement distant.
+    pub reconnexions: usize,
+    /// Fichiers écrits côté distant dont la date n'a pas pu être posée (table
+    /// des dates utilisée à la place).
+    pub dates_non_posees: usize,
+    /// Clés d'hôte SFTP mémorisées au premier contact (exécution réelle).
+    pub cles_hote_memorisees: usize,
 }
 
 /// Code de retour : 0 succès, 1 avertissements/conflits, 2 erreurs, 3 abandon du garde-fou.

@@ -57,6 +57,33 @@ pub struct Plan {
     /// la gauche partageant la même identité ; le premier est la référence.
     #[serde(skip)]
     pub groupes_liens_physiques: Vec<Vec<String>>,
+    /// v0.4 : fichiers présents des deux côtés, dont une date n'est pas fiable
+    /// (`Entree::date_approx`), jugés identiques (tailles égales, ou contenu
+    /// identique avec `methode_lente`). L'exécuteur les inscrit dans la table
+    /// des dates (`TableDates::adopter`, exécution réelle seulement) : au passage
+    /// suivant, leur date est fiable. Voir `docs/PLAN_v0.4.md` §4.4.
+    #[serde(skip)]
+    pub identiques_presumes: Vec<IdentiquePresume>,
+}
+
+/// Date d'un côté d'un fichier jugé identique : date observée dans la liste et
+/// date de référence (celle de l'autre côté, si elle est fiable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateAdoptee {
+    pub observe: i64,
+    pub reference: i64,
+}
+
+/// Fichier à date non fiable jugé identique à son vis-à-vis (voir
+/// [`Plan::identiques_presumes`]). Un côté vaut `None` quand sa date est fiable
+/// (ou inconnue) : rien à retenir pour lui.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentiquePresume {
+    /// Chemin relatif (casse de la gauche), séparateur `/`.
+    pub chemin: String,
+    pub taille: u64,
+    pub gauche: Option<DateAdoptee>,
+    pub droite: Option<DateAdoptee>,
 }
 
 impl Plan {
@@ -91,10 +118,15 @@ enum Difference {
     TailleMemeDate,
     /// Dates et tailles égales, contenu différent (`methode_lente`).
     ContenuMemeDate,
+    /// v0.4 : une date n'est pas fiable et les tailles (ou le contenu) diffèrent :
+    /// aucun côté ne peut être déclaré le plus récent.
+    DateNonFiable,
 }
 
 struct Contexte<'a> {
     profil: &'a Profil,
+    /// Comparaison du contenu (`methode_lente`) : disque, ou emplacements (v0.4).
+    comparateur: &'a mut dyn ComparateurContenu,
     mode: Mode,
     tol: Tolerance,
     base: Option<&'a Etat>,
@@ -113,6 +145,12 @@ struct Contexte<'a> {
     avertissements: Vec<String>,
     /// Clés dont l'action a été sautée (voir [`Plan::base_conservee`]).
     base_conservee: BTreeSet<String>,
+    /// Fichiers à date non fiable jugés identiques (voir [`Plan::identiques_presumes`]).
+    identiques_presumes: Vec<IdentiquePresume>,
+    /// Parmi eux, ceux jugés identiques sur les seules tailles.
+    presumes_sur_taille: usize,
+    /// Fichiers à date non fiable dont les tailles ou le contenu diffèrent.
+    dates_non_fiables: usize,
     /// Préfixes (clé + `/`) des éléments en conflit « lien d'un côté, élément
     /// réel de l'autre » : rien n'est copié ni supprimé en dessous.
     sous_conflit_lien: Vec<String>,
@@ -182,28 +220,59 @@ impl Contexte<'_> {
     /// Compare deux fichiers ; avec `methode_lente`, hache le contenu quand
     /// taille et date sont égales. Une erreur de lecture donne un
     /// avertissement et le fichier est alors considéré identique.
+    ///
+    /// v0.4 (§4.4) : quand une date n'est pas fiable, `comparer` ne regarde que
+    /// les tailles ; tailles égales, le fichier est jugé identique (le contenu
+    /// est haché avec `methode_lente`) et inscrit dans
+    /// [`Plan::identiques_presumes`] ; tailles ou contenu différents, c'est
+    /// [`Difference::DateNonFiable`].
     fn difference(&mut self, g: &Entree, d: &Entree) -> Difference {
+        let approx = g.date_approx || d.date_approx;
         match comparer(g, d, &self.tol) {
             EtatComparaison::GaucheRecent => Difference::GaucheRecent,
             EtatComparaison::DroiteRecent => Difference::DroiteRecent,
             EtatComparaison::TailleDiffMemeDate => Difference::TailleMemeDate,
+            EtatComparaison::DateNonFiable => {
+                self.dates_non_fiables += 1;
+                Difference::DateNonFiable
+            }
             EtatComparaison::Identique => {
-                if !self.profil.decisions.methode_lente {
-                    return Difference::Aucune;
-                }
-                let pg = joindre(&self.profil.gauche, &g.chemin_relatif);
-                let pd = joindre(&self.profil.droite, &d.chemin_relatif);
-                match contenus_identiques(&pg, &pd) {
-                    Ok(true) => Difference::Aucune,
-                    Ok(false) => Difference::ContenuMemeDate,
-                    Err(e) => {
-                        self.avertissements.push(format!(
-                            "{} : comparaison du contenu impossible ({e}), fichier considéré identique",
-                            g.chemin_relatif
-                        ));
-                        Difference::Aucune
+                // `prouve` : le contenu a été comparé sans erreur.
+                let mut prouve = false;
+                if self.profil.decisions.methode_lente {
+                    match self
+                        .comparateur
+                        .identiques(&g.chemin_relatif, &d.chemin_relatif)
+                    {
+                        Ok(true) => prouve = true,
+                        Ok(false) => {
+                            return if approx {
+                                self.dates_non_fiables += 1;
+                                Difference::DateNonFiable
+                            } else {
+                                Difference::ContenuMemeDate
+                            };
+                        }
+                        Err(e) => {
+                            self.avertissements.push(format!(
+                                "{} : comparaison du contenu impossible ({e}), fichier considéré identique",
+                                g.chemin_relatif
+                            ));
+                        }
                     }
                 }
+                if approx {
+                    if !self.profil.decisions.methode_lente {
+                        self.presumes_sur_taille += 1;
+                    }
+                    // Une erreur de lecture n'est pas une preuve : rien n'est retenu.
+                    if prouve || !self.profil.decisions.methode_lente {
+                        if let Some(p) = adoption(g, d) {
+                            self.identiques_presumes.push(p);
+                        }
+                    }
+                }
+                Difference::Aucune
             }
         }
     }
@@ -296,10 +365,33 @@ impl Contexte<'_> {
 }
 
 /// Secondes Unix actuelles.
-fn maintenant_secondes() -> i64 {
+pub(crate) fn maintenant_secondes() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
         Err(_) => 0,
+    }
+}
+
+/// Comparaison du contenu de deux fichiers présents des deux côtés
+/// (`decisions.methode_lente`), par chemins relatifs. Une erreur donne un
+/// avertissement et le fichier est considéré identique.
+pub trait ComparateurContenu {
+    fn identiques(&mut self, gauche: &str, droite: &str) -> std::io::Result<bool>;
+}
+
+/// Comparateur du disque : hachage des fichiers sous les racines du profil
+/// (comportement v0.2, inchangé).
+pub struct ComparateurDisque<'a> {
+    pub racine_gauche: &'a std::path::Path,
+    pub racine_droite: &'a std::path::Path,
+}
+
+impl ComparateurContenu for ComparateurDisque<'_> {
+    fn identiques(&mut self, gauche: &str, droite: &str) -> std::io::Result<bool> {
+        contenus_identiques(
+            &joindre(self.racine_gauche, gauche),
+            &joindre(self.racine_droite, droite),
+        )
     }
 }
 
@@ -324,8 +416,28 @@ pub fn planifier_a(
     base: Option<&Etat>,
     maintenant: i64,
 ) -> Plan {
+    let mut comparateur = ComparateurDisque {
+        racine_gauche: &profil.gauche,
+        racine_droite: &profil.droite,
+    };
+    planifier_avec(profil, gauche, droite, base, maintenant, &mut comparateur)
+}
+
+/// Comme [`planifier_a`], avec la comparaison du contenu (`methode_lente`)
+/// fournie : [`ComparateurDisque`] pour le disque (c'est ce que fait
+/// [`planifier_a`]), `distant::ComparateurEmplacements` dès qu'un côté est
+/// distant.
+pub fn planifier_avec(
+    profil: &Profil,
+    gauche: &BTreeMap<String, Entree>,
+    droite: &BTreeMap<String, Entree>,
+    base: Option<&Etat>,
+    maintenant: i64,
+    comparateur: &mut dyn ComparateurContenu,
+) -> Plan {
     let mut ctx = Contexte {
         profil,
+        comparateur,
         mode: profil.mode,
         tol: Tolerance::depuis_profil(profil),
         base: if profil.mode == Mode::Synchro {
@@ -344,6 +456,9 @@ pub fn planifier_a(
         avertissements: Vec::new(),
         base_conservee: BTreeSet::new(),
         sous_conflit_lien: Vec::new(),
+        identiques_presumes: Vec::new(),
+        presumes_sur_taille: 0,
+        dates_non_fiables: 0,
     };
     let cles: BTreeSet<&String> = gauche.keys().chain(droite.keys()).collect();
     for cle in cles {
@@ -383,6 +498,30 @@ pub fn planifier_a(
                 .to_string(),
         );
     }
+    if ctx.presumes_sur_taille > 0 {
+        let mut m = format!(
+            "{} fichier(s) à date distante non fiable jugé(s) identique(s) sur leur seule taille",
+            ctx.presumes_sur_taille
+        );
+        if crate::etat::chemin_etat(profil).is_none() {
+            m.push_str(
+                " (aucun emplacement d'état : la table des dates distantes n'est pas conservée, \
+                 la règle s'applique à chaque passage)",
+            );
+        }
+        avertissements.push(m);
+    }
+    if ctx.dates_non_fiables > 0 {
+        avertissements.push(format!(
+            "{} fichier(s) à date distante non fiable et de contenu différent : {}",
+            ctx.dates_non_fiables,
+            if ctx.mode == Mode::Synchro {
+                "conflit, rien n'est écrasé"
+            } else {
+                "la source l'emporte"
+            }
+        ));
+    }
     avertissements.append(&mut ctx.avertissements);
     let groupes_liens_physiques = groupes_liens_physiques(&ctx, gauche, droite);
     ctx.suppressions.sort_by(|a, b| a.0.cmp(&b.0));
@@ -395,6 +534,7 @@ pub fn planifier_a(
         avertissements,
         base_conservee: ctx.base_conservee.into_iter().collect(),
         groupes_liens_physiques,
+        identiques_presumes: ctx.identiques_presumes,
     }
 }
 
@@ -491,6 +631,39 @@ fn resoudre_dossiers(
         };
         ctx.suppressions.push((cle, action));
     }
+}
+
+/// Dates à retenir pour un fichier à date non fiable jugé identique : pour
+/// chaque côté dont la date est approximative, la date de référence est celle de
+/// l'autre côté s'il est fiable, sinon celle de la gauche. Une date inconnue
+/// (0) ne sert ni d'observation ni de référence : rien n'est retenu.
+fn adoption(g: &Entree, d: &Entree) -> Option<IdentiquePresume> {
+    let reference = if !g.date_approx {
+        g.mtime
+    } else if !d.date_approx {
+        d.mtime
+    } else {
+        g.mtime
+    };
+    if reference == 0 {
+        return None;
+    }
+    let cote = |e: &Entree| {
+        (e.date_approx && e.mtime != 0).then_some(DateAdoptee {
+            observe: e.mtime,
+            reference,
+        })
+    };
+    let (gauche, droite) = (cote(g), cote(d));
+    if gauche.is_none() && droite.is_none() {
+        return None;
+    }
+    Some(IdentiquePresume {
+        chemin: g.chemin_relatif.clone(),
+        taille: g.taille,
+        gauche,
+        droite,
+    })
 }
 
 fn copier_g(g: &Entree) -> Action {
@@ -692,17 +865,36 @@ fn deux_cotes(ctx: &mut Contexte, cle: &str, g: &Entree, d: &Entree) {
     }
     if ctx.mode != Mode::Synchro {
         // Sauvegarde et miroir : selon `deux_cotes` (la gauche écrase par défaut).
-        let decision = ctx
+        let mut decision = ctx
             .profil
             .decisions
             .deux_cotes
             .unwrap_or(DecisionDeuxCotes::GaucheEcrase);
+        // Date non fiable : « plus récent » et « plus ancien » n'ont pas de
+        // sens, le côté source l'emporte (§4.4).
+        if diff == Difference::DateNonFiable
+            && matches!(
+                decision,
+                DecisionDeuxCotes::PlusRecent | DecisionDeuxCotes::PlusAncien
+            )
+        {
+            decision = DecisionDeuxCotes::GaucheEcrase;
+        }
         if let Some(cote) = gagnant_deux_cotes(decision, diff, g, d) {
             ctx.ecraser(cote, g, d);
         }
         return;
     }
     match diff {
+        Difference::DateNonFiable => {
+            // Jamais d'écrasement sur une date douteuse, quelle que soit la
+            // résolution automatique des conflits du profil.
+            ctx.conflit(
+                &g.chemin_relatif,
+                "Date distante non fiable : tailles différentes, aucun côté ne peut être déclaré le plus récent",
+            );
+            return;
+        }
         Difference::TailleMemeDate => {
             conflit_fichier(ctx, g, d, "Taille différente à la même date");
             return;

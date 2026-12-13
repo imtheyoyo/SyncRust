@@ -17,10 +17,20 @@
 //! `--racine-reseau \\hote\partage` (répétable) : autorise les chemins réseau
 //! (UNC) sous ce préfixe pour `gauche`, `droite` et les sections `reseau`. Tout
 //! chemin réseau est refusé par défaut.
+//!
+//! `--hote-distant <préfixe d'URL>` (répétable, ex. `sftp://nas.local:22/srv/recette`) :
+//! autorise les emplacements distants (FTP, FTPS, SFTP) sous ce préfixe
+//! (protocole, hôte et port égaux, chemin préfixe par composants). Toute URL
+//! distante est refusée par défaut.
+//!
+//! `--serveurs-test` : active les outils des serveurs FTP/FTPS/SFTP de test
+//! (127.0.0.1 seulement) ; leurs URL exactes sont alors autorisées.
 
 mod outils;
+mod outils_distant;
 mod outils_ntfs;
 mod outils_secrets;
+mod outils_serveurs_test;
 mod outils_verrous;
 mod outils_zip;
 
@@ -48,6 +58,22 @@ fn main() {
                     std::process::exit(2);
                 }
             },
+            "--serveurs-test" => config.serveurs_test = true,
+            "--hote-distant" => {
+                match args
+                    .next()
+                    .map(|u| syncrust_core::PrefixeDistant::analyser(&u))
+                {
+                    Some(Ok(p)) => config.hotes_distants.push(p),
+                    _ => {
+                        eprintln!(
+                            "Erreur : --hote-distant attend un préfixe d'URL ftp://, ftpes://, \
+                             ftps:// ou sftp://hote[:port]/chemin, sans identifiant."
+                        );
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--version" => {
                 println!("syncrust-mcp {}", env!("CARGO_PKG_VERSION"));
                 return;

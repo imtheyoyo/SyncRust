@@ -53,6 +53,12 @@ pub struct Entree {
     /// (`liens.liens_physiques`, si le nombre de liens est supérieur à 1).
     /// Rempli par le scan du lot A.
     pub identite: Option<IdentiteFichier>,
+    /// Date peu fiable (v0.4) : liste FTP `LIST` à la minute ou au jour, sans
+    /// table des dates. Faux (défaut) : date fiable. Voir `docs/PLAN_v0.4.md` §4.4.
+    pub date_approx: bool,
+    /// Date connue au jour près seulement (v0.4 : ligne `LIST` au format
+    /// année) ; `mtime` est le début de ce jour.
+    pub date_au_jour: bool,
 }
 
 /// Lien symbolique ou jonction vu au scan (`copier_lien`).
@@ -128,6 +134,13 @@ pub struct ResultatScan {
     /// Avertissements du scan (liens ignorés ou refusés, sécurité illisible…),
     /// déjà formulés pour le journal. Repris par [`combiner_scans`].
     pub avertissements: Vec<String>,
+    /// Emplacement distant (v0.4) : chemins relatifs des liens ignorés. Aucune
+    /// écriture ni suppression ne doit traverser l'un d'eux.
+    pub liens_ignores: Vec<String>,
+    /// Emplacement distant (v0.4) : chemins relatifs des mises de côté
+    /// `X.ancien.syncrust.tmp` trouvées (exécution interrompue), à restaurer
+    /// par `Emplacement::restaurer_mises_de_cote` avant toute action sur `X`.
+    pub mises_de_cote: Vec<String>,
 }
 
 /// Options d'un scan (voir [`scanner_avec`]).

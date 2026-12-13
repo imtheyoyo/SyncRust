@@ -48,10 +48,25 @@ pub enum EtatComparaison {
     DroiteRecent,
     /// Dates égales (selon la tolérance) mais tailles différentes : conflit.
     TailleDiffMemeDate,
+    /// v0.4 : l'une des dates n'est pas fiable (`Entree::date_approx`) et les
+    /// tailles diffèrent : on ne peut pas dire quel côté est le plus récent.
+    DateNonFiable,
 }
 
 /// Compare deux fichiers.
+///
+/// v0.4, `docs/PLAN_v0.4.md` §4.4 : si l'une des deux dates n'est pas fiable
+/// (`Entree::date_approx`), les dates ne sont PAS comparées. Tailles égales :
+/// [`EtatComparaison::Identique`] (présumé, décision P4) ; tailles différentes :
+/// [`EtatComparaison::DateNonFiable`].
 pub fn comparer(gauche: &Entree, droite: &Entree, tolerance: &Tolerance) -> EtatComparaison {
+    if gauche.date_approx || droite.date_approx {
+        return if gauche.taille == droite.taille {
+            EtatComparaison::Identique
+        } else {
+            EtatComparaison::DateNonFiable
+        };
+    }
     if tolerance.dates_egales(gauche.mtime, droite.mtime) {
         if gauche.taille == droite.taille {
             EtatComparaison::Identique
@@ -99,6 +114,33 @@ mod tests {
             lecture_seule: false,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn date_approximative_ne_compare_que_les_tailles() {
+        let t = Tolerance::default();
+        let approx = |taille, mtime| Entree {
+            date_approx: true,
+            ..f(taille, mtime)
+        };
+        // Tailles égales : identique présumé, quelles que soient les dates.
+        assert_eq!(
+            comparer(&f(5, 1000), &approx(5, 9_000_000), &t),
+            EtatComparaison::Identique
+        );
+        assert_eq!(
+            comparer(&approx(5, 0), &f(5, 1000), &t),
+            EtatComparaison::Identique
+        );
+        // Tailles différentes : jamais « plus récent ».
+        assert_eq!(
+            comparer(&f(5, 1000), &approx(6, 9_000_000), &t),
+            EtatComparaison::DateNonFiable
+        );
+        assert_eq!(
+            comparer(&approx(6, 1000), &f(5, 1000), &t),
+            EtatComparaison::DateNonFiable
+        );
     }
 
     #[test]

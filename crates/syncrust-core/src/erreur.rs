@@ -45,6 +45,11 @@ pub enum Erreur {
     /// Archive (ZIP) illisible, non reconnue ou impossible à écrire.
     #[error("Archive : {0}")]
     Archive(String),
+    /// Emplacement distant (v0.4) : connexion, authentification, clé d'hôte,
+    /// certificat, client absent ou hôte non autorisé. Le message ne contient
+    /// jamais de secret.
+    #[error("Distant : {0}")]
+    Distant(String),
 }
 
 impl Erreur {
