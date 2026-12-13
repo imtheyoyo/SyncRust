@@ -19,11 +19,12 @@ pub mod manquees;
 pub mod tache;
 pub mod veille;
 
-pub use calendrier::occurrences;
-pub use manquees::manquees;
+pub use calendrier::{occurrences, occurrences_tz};
+pub use manquees::{manquees, manquees_tz};
 pub use tache::{
-    diagnostiquer, generer_xml, CibleAction, CompteTache, Diagnostic, DonneesSyncRust,
-    EtatDiagnostic, EtatTache, FormeAction, Planificateur, PlanificateurMemoire, TacheLue,
+    diagnostiquer, generer_xml, utilisateur_sid, CibleAction, CompteTache, Diagnostic,
+    DonneesSyncRust, EtatDiagnostic, EtatTache, FormeAction, Planificateur, PlanificateurMemoire,
+    TacheLue,
 };
 pub use veille::{
     Decision, Demande, Evenement, Executant, ExecutantMemoire, Horloge, HorlogeSimulee,

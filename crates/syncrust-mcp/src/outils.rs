@@ -630,7 +630,7 @@ fn resoudre_ou_reseau(
 
 /// Options de lancement du serveur : jamais interactif, tout lien reste dans la
 /// racine, coffre confiné (lot C), VSS et réseau selon `cfg`.
-fn options_lancement(
+pub(crate) fn options_lancement(
     racine: &Path,
     cfg: &Config,
     verbeux: bool,
@@ -667,7 +667,7 @@ pub(crate) fn charger(racine: &Path, a: &Value, cfg: &Config) -> Result<(Profil,
 /// Formes sous lesquelles la racine peut apparaître dans un message du cœur :
 /// chemin canonique, forme sans préfixe `\\?\` (ou `\\?\UNC\`), et les
 /// mêmes avec des `/`. Les plus longues d'abord.
-fn formes_racine(racine: &Path) -> Vec<String> {
+pub(crate) fn formes_racine(racine: &Path) -> Vec<String> {
     let brut = s(racine);
     let mut formes = vec![brut.clone()];
     if let Some(reste) = brut.strip_prefix("\\\\?\\UNC\\") {

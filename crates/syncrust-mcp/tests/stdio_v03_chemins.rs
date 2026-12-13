@@ -250,6 +250,24 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         json!({"profil":"p/absent.toml","secondes":1}),
     );
 
+    // Planificateur (v0.5, lot C) : refusés sans --autoriser-planificateur,
+    // sauf les outils purs (profil sans [planification] : erreur citée).
+    for o in [
+        "syncrust_tache_xml",
+        "syncrust_planifier",
+        "syncrust_deplanifier",
+        "syncrust_taches",
+        "syncrust_tache_executer",
+        "syncrust_tache_modifier_externe",
+        "syncrust_taches_nettoyer",
+        "syncrust_executions_manquees",
+    ] {
+        appeler(
+            &mut s,
+            o,
+            json!({"profil":"p/vide.toml","modification":"heure"}),
+        );
+    }
     // Tous les outils annoncés ont été exercés.
     let r = s.envoyer("tools/list", json!({}));
     for o in r["result"]["tools"].as_array().unwrap() {

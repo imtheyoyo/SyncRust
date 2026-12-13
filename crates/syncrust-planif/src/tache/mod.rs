@@ -11,16 +11,23 @@
 //! [`CompteTache::MotDePasse`] (effacé à la destruction) : jamais stocké,
 //! journalisé, affiché ni passé sur une ligne de commande.
 
+pub mod gestion;
 mod lecture;
 mod memoire;
-mod xml;
+pub(crate) mod xml;
 
 #[cfg(windows)]
 mod com;
 
-pub use lecture::diagnostiquer;
+pub use lecture::{
+    analyser, date_enregistrement, diagnostiquer, duree_secondes, memes_chemins, ChampsTache,
+};
 pub use memoire::PlanificateurMemoire;
-pub use xml::generer_xml;
+pub use xml::{
+    arguments_action, assainir_nom, avec_date_enregistrement, chemin_tache, duree_minutes,
+    duree_repetition, echapper, empreinte_planification, generer_xml, guillemets, id_du_profil,
+    nom_tache, normaliser_dossier, resume_calendrier, PREFIXE_RACINE,
+};
 
 #[cfg(windows)]
 pub use com::PlanificateurWindows;
@@ -34,6 +41,22 @@ use zeroize::Zeroizing;
 /// Dossier imposé des tâches de recette du serveur MCP (constante, jamais un
 /// paramètre).
 pub const DOSSIER_TESTS_MCP: &str = r"\SyncRust\Tests";
+
+/// SID fictif utilisé hors Windows (tests, MCP sur le faux planificateur).
+pub const SID_FICTIF: &str = "S-1-5-21-1000-1000-1000-1001";
+
+/// SID de l'utilisateur courant (principal des tâches) : jeton du processus
+/// sous Windows, [`SID_FICTIF`] ailleurs.
+pub fn utilisateur_sid() -> Result<String> {
+    #[cfg(windows)]
+    {
+        com::sid_utilisateur_courant()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(SID_FICTIF.to_string())
+    }
+}
 
 /// Accès à la bibliothèque des tâches. Les chemins sont complets
 /// (`\SyncRust\Photos (9f1c2b7e)`), les dossiers aussi (`\SyncRust`).

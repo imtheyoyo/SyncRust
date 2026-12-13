@@ -113,9 +113,6 @@ fn syncrustw_ecrit_un_journal_de_lancement_sur_erreur() {
 #[test]
 fn sous_commandes_v05_en_bouchons() {
     for args in [
-        vec!["taches"],
-        vec!["planifier", "p.toml", "--compte", "sans_mot_de_passe"],
-        vec!["deplanifier", "p.toml"],
         vec!["veille", "etat"],
         vec!["notifications", "enregistrer"],
     ] {

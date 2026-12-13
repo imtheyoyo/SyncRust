@@ -43,6 +43,35 @@ jobs:
           $env:SYNCRUST_TEST_UTILISATEUR2 = 'sr_test2'
           $env:SYNCRUST_TEST_MOT_DE_PASSE2 = $mdp2
           cargo test -p syncrust-core --test v03_reseau_windows -- --include-ignored --test-threads=1
+      - name: Planificateur de tâches réel (dossier \SyncRust\Tests seulement)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # Compte local jetable pour les modes mot_de_passe et S4U d'un autre compte.
+          $mdp = ([guid]::NewGuid().ToString('N')) + 'cC3!'
+          New-LocalUser -Name sr_planif -Password (ConvertTo-SecureString $mdp -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+          $env:SYNCRUST_CI_PLANIF_UTILISATEUR = "$env:COMPUTERNAME\sr_planif"
+          $env:SYNCRUST_CI_PLANIF_MOT_DE_PASSE = $mdp
+          $sortie = cargo test -p syncrust-planif --test v05_planificateur_windows -- --include-ignored --test-threads=1 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $sortie
+          # Le mot de passe Windows ne doit apparaître dans aucune sortie.
+          if ($sortie.Contains($mdp)) { Write-Error "mot de passe Windows trouvé dans la sortie des tests"; exit 1 }
+          exit $code
+      - name: Nettoyage des tâches de CI (toujours)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ScheduledTask -TaskPath '\SyncRust\Tests\' -ErrorAction SilentlyContinue |
+            Where-Object TaskName -like 'CI-*' |
+            Unregister-ScheduledTask -Confirm:$false
+          $s = New-Object -ComObject Schedule.Service
+          $s.Connect()
+          # Suppression des dossiers seulement s'ils sont vides (sinon refus de Windows).
+          try { $s.GetFolder('\SyncRust').DeleteFolder('Tests', 0) } catch {}
+          try { $s.GetFolder('\').DeleteFolder('SyncRust', 0) } catch {}
+          $reste = Get-ScheduledTask -TaskPath '\SyncRust\*' -ErrorAction SilentlyContinue
+          if ($reste) { $reste | Select-Object TaskPath, TaskName | Format-Table -AutoSize }
       - name: syncrust.exe ne contient pas les serveurs de test
         shell: pwsh
         run: |
