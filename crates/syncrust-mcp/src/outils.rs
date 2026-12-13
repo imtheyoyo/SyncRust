@@ -10,7 +10,9 @@ use syncrust_core::{
 };
 
 use crate::{
-    outils_distant, outils_ntfs, outils_secrets, outils_serveurs_test, outils_verrous, outils_zip,
+    outils_distant, outils_exclusion, outils_journal, outils_notifications, outils_ntfs,
+    outils_planificateur, outils_secrets, outils_serveurs_test, outils_veille, outils_verrous,
+    outils_zip,
 };
 use std::sync::{Arc, Mutex};
 use syncrust_core::{analyser_url, PrefixeDistant};
@@ -35,6 +37,11 @@ pub struct Config {
     /// `--hote-distant <préfixe d'URL>` (répétable) : emplacements distants
     /// autorisés. Vide par défaut : toute URL distante est refusée.
     pub hotes_distants: Vec<PrefixeDistant>,
+    /// `--autoriser-planificateur` (v0.5, coupée par défaut) : outils du
+    /// Planificateur de tâches qui touchent Windows, limités au dossier
+    /// `\SyncRust\Tests` (lot C). Sans elle, ils répondent « Planificateur
+    /// non autorisé (option --autoriser-planificateur) ».
+    pub autoriser_planificateur: bool,
     /// URL exactes des serveurs de test démarrés (rempli par le lot E) :
     /// seules URL locales autorisées, jamais un autre port de 127.0.0.1.
     pub serveurs_actifs: Arc<Mutex<Vec<PrefixeDistant>>>,
@@ -294,6 +301,11 @@ pub fn liste() -> Value {
             outils_zip::liste(),
             outils_serveurs_test::liste(),
             outils_distant::liste(),
+            outils_journal::liste(),
+            outils_exclusion::liste(),
+            outils_planificateur::liste(),
+            outils_veille::liste(),
+            outils_notifications::liste(),
         ] {
             liste.extend(ajout);
         }
@@ -992,6 +1004,11 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
             .or_else(|| outils_zip::appeler(autre, a, racine, cfg))
             .or_else(|| outils_serveurs_test::appeler(autre, a, racine, cfg))
             .or_else(|| outils_distant::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_journal::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_exclusion::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_planificateur::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_veille::appeler(autre, a, racine, cfg))
+            .or_else(|| outils_notifications::appeler(autre, a, racine, cfg))
             .unwrap_or_else(|| Err(format!("outil inconnu : {autre}"))),
     }
 }
