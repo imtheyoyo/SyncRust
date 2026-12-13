@@ -6,7 +6,12 @@
 
 mod elevation;
 mod hote;
+pub mod journal;
+pub mod notifications;
+pub mod planifier;
 mod secret;
+pub mod taches;
+pub mod veille;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::IsTerminal;
@@ -49,6 +54,53 @@ enum Commande {
         /// Ne jamais relancer l'exécution en administrateur (profil avec `elevation = "toujours"`).
         #[arg(long)]
         sans_elevation: bool,
+        /// Origine de l'exécution : manuel (défaut), planificateur, periodique,
+        /// ouverture_session, fichiers=gauche|droite, peripherique=<lettre>,
+        /// raccourci=<touches>, programme=demarrage|arret:<nom>.
+        #[arg(long, value_parser = syncrust_core::Declenchement::depuis_argument)]
+        declencheur: Option<syncrust_core::Declenchement>,
+        /// Dossier des données (défaut : `data` à côté de l'exécutable).
+        #[arg(long)]
+        donnees: Option<PathBuf>,
+        /// Durée maximale en minutes (défaut : `[planification] duree_max_min`
+        /// du profil ; 0 = illimitée).
+        #[arg(long)]
+        duree_max: Option<u32>,
+    },
+    /// Enregistre la tâche planifiée d'un profil (Planificateur de tâches).
+    Planifier(planifier::ArgsPlanifier),
+    /// Supprime la tâche planifiée d'un profil.
+    Deplanifier { profil: PathBuf },
+    /// Liste, vérifie et répare les tâches planifiées de SyncRust.
+    Taches {
+        #[command(subcommand)]
+        action: Option<taches::CommandeTaches>,
+    },
+    /// Surveille les déclencheurs internes des profils (résident).
+    Veille {
+        /// Motifs des profils surveillés (défaut : `[veille] profils`).
+        #[arg(long)]
+        profils: Vec<String>,
+        #[command(subcommand)]
+        action: Option<veille::CommandeVeille>,
+    },
+    /// Lit un journal (`.jsonl` ou `.log`) ou applique la rotation.
+    #[command(args_conflicts_with_subcommands = true)]
+    Journal {
+        #[command(subcommand)]
+        action: Option<journal::CommandeJournal>,
+        /// Fichier, dossier ou profil.
+        cible: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "texte")]
+        format: journal::FormatJournal,
+        /// Ouvre le rendu HTML dans le navigateur.
+        #[arg(long)]
+        ouvrir: bool,
+    },
+    /// Notifications : essai, inscription de l'identifiant des toasts.
+    Notifications {
+        #[command(subcommand)]
+        action: notifications::CommandeNotifications,
     },
     /// Gère le coffre de secrets (identifiants réseau, mots de passe d'archive).
     Secret {
@@ -90,18 +142,71 @@ pub enum Binaire {
 /// Point d'entrée commun des deux binaires : analyse la ligne de commande,
 /// exécute la commande et rend le code de sortie (0, 1, 2 ou 3).
 pub fn principal(binaire: Binaire) -> ExitCode {
-    let _ = binaire;
-    match executer() {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            let affichage = matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion);
+            if binaire == Binaire::SansConsole && !affichage {
+                journal_de_lancement(None, &e.to_string());
+            }
+            e.exit();
+        }
+    };
+    let donnees = match &cli.commande {
+        Commande::Run { donnees, .. } => donnees.clone(),
+        _ => None,
+    };
+    match executer(cli) {
         Ok(code) => ExitCode::from(code as u8),
         Err(m) => {
+            if binaire == Binaire::SansConsole {
+                journal_de_lancement(donnees, &m);
+            }
             eprintln!("Erreur : {m}");
             ExitCode::from(2)
         }
     }
 }
 
-fn executer() -> Result<i32, String> {
-    match Cli::parse().commande {
+/// `syncrustw.exe` n'a pas de console : une erreur survenue avant le journal
+/// du profil (ligne de commande, profil illisible…) est écrite dans
+/// `<données>\journaux\lancement_AAAAMMJJ-HHMMSS.jsonl` (au mieux).
+fn journal_de_lancement(donnees: Option<PathBuf>, message: &str) {
+    use syncrust_core::journal::{formater_compact, Entete, Fin, Journal};
+    let Some(dossier) = donnees.or_else(syncrust_core::secrets::dossier_donnees) else {
+        return;
+    };
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let entete = Entete::nouveau(
+        "lancement",
+        None,
+        "",
+        false,
+        syncrust_core::Declenchement::default(),
+    );
+    let Ok(mut j) = Journal::ouvrir(
+        &dossier.join("journaux"),
+        "lancement",
+        &formater_compact(&chrono::Local::now()),
+        entete,
+        &syncrust_core::OptionsJournal {
+            html: false,
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
+    j.info(&format!(
+        "syncrustw {}",
+        elevation::ligne_de_commande(&arguments)
+    ));
+    j.erreur(message.trim_end());
+    let _ = j.terminer(Fin::nouveau(2, 0, serde_json::Value::Null));
+}
+
+fn executer(cli: Cli) -> Result<i32, String> {
+    match cli.commande {
         Commande::Init {
             profil,
             gauche,
@@ -155,11 +260,25 @@ fn executer() -> Result<i32, String> {
             }
             Ok(0)
         }
+        Commande::Planifier(a) => planifier::planifier(a),
+        Commande::Deplanifier { profil } => planifier::deplanifier(profil),
+        Commande::Taches { action } => taches::executer(action),
+        Commande::Veille { profils, action } => veille::executer(profils, action),
+        Commande::Journal {
+            action,
+            cible,
+            format,
+            ouvrir,
+        } => journal::executer(action, cible, format, ouvrir),
+        Commande::Notifications { action } => notifications::executer(action),
         Commande::Run {
             profil,
             simulation,
             journaux,
             sans_elevation,
+            declencheur,
+            donnees,
+            duree_max,
         } => {
             let p = Profil::charger(&profil).map_err(|e| e.to_string())?;
             let dossier = journaux.unwrap_or_else(|| {
@@ -172,11 +291,34 @@ fn executer() -> Result<i32, String> {
             let interactif = !sans_elevation
                 && std::io::stdin().is_terminal()
                 && std::io::stdout().is_terminal();
+            let declencheur = declencheur.unwrap_or_default();
+            // Données portables : `--donnees`, sinon `data` à côté de l'exécutable.
+            let dossier_donnees = donnees.or_else(syncrust_core::secrets::dossier_donnees);
+            let config = match &dossier_donnees {
+                Some(d) => Some(Arc::new(
+                    syncrust_core::ConfigGlobale::charger(d).map_err(|e| e.to_string())?,
+                )),
+                None => None,
+            };
+            // Durée maximale : `--duree-max`, sinon `[planification] duree_max_min`.
+            let minutes = duree_max.unwrap_or_else(|| {
+                p.planification
+                    .as_ref()
+                    .map(|pl| pl.duree_max_min)
+                    .unwrap_or(0)
+            });
+            let echeance = (minutes > 0).then(|| {
+                std::time::Instant::now() + std::time::Duration::from_secs(u64::from(minutes) * 60)
+            });
             let options = OptionsLancement {
                 interactif,
                 coffre: secret::coffre_pour_profil(&p)?,
                 autoriser_vss: true,
                 distant: Some(Arc::new(syncrust_distant::Fabrique)),
+                dossier_donnees,
+                config,
+                declencheur,
+                echeance,
                 ..OptionsLancement::default()
             };
             let r = match lancer_avec_options(&p, simulation, &dossier, &options) {
