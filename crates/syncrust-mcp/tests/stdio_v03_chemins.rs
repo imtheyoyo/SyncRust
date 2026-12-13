@@ -249,6 +249,17 @@ fn aucune_reponse_ne_contient_la_racine_absolue() {
         "syncrust_verrou_tenir",
         json!({"profil":"p/absent.toml","secondes":1}),
     );
+    // v0.5, lot D : notification d'essai (profil sans canal, puis absent).
+    appeler(
+        &mut s,
+        "syncrust_notifier_essai",
+        json!({"profil":"p/miroir.toml"}),
+    );
+    appeler(
+        &mut s,
+        "syncrust_notifier_essai",
+        json!({"profil":"p/absent.toml","canal":"toast"}),
+    );
 
     // Planificateur (v0.5, lot C) : refusés sans --autoriser-planificateur,
     // sauf les outils purs (profil sans [planification] : erreur citée).
