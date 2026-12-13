@@ -23,6 +23,7 @@ pub mod executer;
 pub mod filtre;
 pub mod garde;
 pub mod historique;
+pub mod interruption;
 pub mod journal;
 pub mod liens;
 pub mod moteur;

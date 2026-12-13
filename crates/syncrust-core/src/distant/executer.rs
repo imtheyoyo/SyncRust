@@ -48,6 +48,7 @@ use crate::emplacement::{
     Source,
 };
 use crate::executer::Rapport;
+use crate::interruption::{controler_action, Interruption};
 use crate::journal::Journal;
 use crate::plan::{Action, Plan};
 use crate::profil::{EmplacementVersions, OptionsDistant, Profil};
@@ -187,6 +188,34 @@ pub fn executer_entre_emplacements(
     droite: &mut dyn Emplacement,
     suivi: &mut SuiviDistant,
 ) -> Rapport {
+    executer_entre_emplacements_interruptible(
+        p,
+        plan,
+        simulation,
+        j,
+        gauche,
+        droite,
+        suivi,
+        &Interruption::aucune(),
+    )
+}
+
+/// Comme [`executer_entre_emplacements`], avec contrôle de l'échéance et de
+/// l'annulation avant chaque action (v0.5). Une action commencée se termine
+/// (temporaire puis mise en place) ; en cas d'arrêt, les actions restantes ne
+/// sont pas exécutées, les emplacements sont abandonnés et l'état de base
+/// n'est pas enregistré par le moteur.
+#[allow(clippy::too_many_arguments)]
+pub fn executer_entre_emplacements_interruptible(
+    p: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    j: &mut Journal,
+    gauche: &mut dyn Emplacement,
+    droite: &mut dyn Emplacement,
+    suivi: &mut SuiviDistant,
+    interruption: &Interruption,
+) -> Rapport {
     let prevues = |c: CoteProfil| -> BTreeSet<&str> {
         plan.actions
             .iter()
@@ -213,12 +242,12 @@ pub fn executer_entre_emplacements(
             ..Rapport::default()
         },
     };
-    x.executer(j);
+    x.executer(j, interruption);
     x.r
 }
 
 impl<'p, 'e> Execution<'p, 'e> {
-    fn executer(&mut self, j: &mut Journal) {
+    fn executer(&mut self, j: &mut Journal, interruption: &Interruption) {
         use CoteProfil::{Droite, Gauche};
         for avert in &self.plan.avertissements {
             j.avertissement(avert);
@@ -237,6 +266,11 @@ impl<'p, 'e> Execution<'p, 'e> {
         }
         let actions = &self.plan.actions;
         for (n, action) in actions.iter().enumerate() {
+            // Échéance et annulation : entre deux actions seulement.
+            if let Some(msg) = controler_action(interruption, j, actions.len() - n) {
+                self.r.abandon = Some(msg);
+                break;
+            }
             let res = match action {
                 Action::CopierGaucheVersDroite(c) => self.copier(Gauche, Droite, c, j),
                 Action::CopierDroiteVersGauche(c) => self.copier(Droite, Gauche, c, j),
