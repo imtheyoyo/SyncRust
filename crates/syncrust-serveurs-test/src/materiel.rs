@@ -131,7 +131,34 @@ fn empreinte_cle(cle: &PrivateKey) -> String {
 
 /// Relit la clé d'hôte persistante, ou la crée.
 pub(crate) fn cle_hote(dossier_etat: &Path, regenerer: bool) -> io::Result<MaterielHote> {
-    let chemin = dossier_etat.join("cle_hote_ed25519");
+    cle_hote_de(
+        dossier_etat,
+        "cle_hote_ed25519",
+        Algorithm::Ed25519,
+        regenerer,
+    )
+}
+
+/// Seconde clé d'hôte persistante (ECDSA P-256), offerte après l'Ed25519 :
+/// exerce le choix de l'algorithme déjà mémorisé par les clients.
+pub(crate) fn cle_hote_ecdsa(dossier_etat: &Path) -> io::Result<MaterielHote> {
+    cle_hote_de(
+        dossier_etat,
+        "cle_hote_ecdsa",
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
+        },
+        false,
+    )
+}
+
+fn cle_hote_de(
+    dossier_etat: &Path,
+    nom: &str,
+    algo: Algorithm,
+    regenerer: bool,
+) -> io::Result<MaterielHote> {
+    let chemin = dossier_etat.join(nom);
     if !regenerer {
         if let Ok(texte) = std::fs::read_to_string(&chemin) {
             if let Ok(cle) = PrivateKey::from_openssh(texte.as_bytes()) {
@@ -142,7 +169,7 @@ pub(crate) fn cle_hote(dossier_etat: &Path, regenerer: bool) -> io::Result<Mater
             }
         }
     }
-    let cle = PrivateKey::random(&mut AleaSysteme, Algorithm::Ed25519).map_err(es)?;
+    let cle = PrivateKey::random(&mut AleaSysteme, algo).map_err(es)?;
     let pem = cle.to_openssh(LineEnding::LF).map_err(es)?;
     ecrire_prive(&chemin, pem.as_bytes())?;
     let empreinte = empreinte_cle(&cle);

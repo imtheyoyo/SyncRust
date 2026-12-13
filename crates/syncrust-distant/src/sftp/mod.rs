@@ -55,11 +55,18 @@ const RECOUVREMENT_MAX: u64 = 1024 * 1024;
 const TOLERANCE_DATE_S: i64 = 2;
 
 /// Lit la clé d'hôte d'un serveur SFTP sans s'authentifier (pour
-/// `syncrust hote verifier`, lot F). Rien n'est écrit.
-pub fn lire_cle_hote(cible: &CibleDistante, delai_connexion_s: u32) -> Result<HoteConnu> {
+/// `syncrust hote verifier`, lot F). Rien n'est écrit. `algorithme_connu` :
+/// celui de la clé déjà mémorisée pour cet hôte, demandé en tête (pas de
+/// fausse alerte avec un serveur qui offre plusieurs clés).
+pub fn lire_cle_hote(
+    cible: &CibleDistante,
+    delai_connexion_s: u32,
+    algorithme_connu: Option<&str>,
+) -> Result<HoteConnu> {
     connexion::lire_cle(
         cible,
         Duration::from_secs(u64::from(delai_connexion_s.max(1))),
+        algorithme_connu,
     )
     .map_err(Erreur::Distant)
 }

@@ -189,6 +189,9 @@ pub struct InfosServeurs {
     pub sftp: u16,
     /// Empreinte de la clé d'hôte SFTP : `SHA256:…` (comme `ssh-keygen -lf`).
     pub empreinte_cle_hote: String,
+    /// Empreinte de la seconde clé d'hôte SFTP (ECDSA P-256), offerte après
+    /// la principale : un client qui préfère l'ECDSA la reçoit.
+    pub empreinte_cle_hote_ecdsa: String,
     /// SHA-256 du certificat FTPS, hexadécimal minuscule sans séparateur.
     pub empreinte_certificat: String,
     /// Comptes : `ftptest` (FTP), `sftptest` (mot de passe ou clé chiffrée),
@@ -339,6 +342,7 @@ impl Serveurs {
 
         let tls = materiel::certificat(&dossier_etat, false)?;
         let hote = materiel::cle_hote(&dossier_etat, false)?;
+        let hote_ecdsa = materiel::cle_hote_ecdsa(&dossier_etat)?;
         let secrets = materiel::secrets(&dossier_etat)?;
         let cles = materiel::cles_clientes(&base.join("cles"), &secrets.phrase)?;
 
@@ -379,7 +383,7 @@ impl Serveurs {
             compte_ftp,
             comptes_sftp,
             tls: Mutex::new(tls.config),
-            ssh: Mutex::new(sftp::config_ssh(hote.cle)),
+            ssh: Mutex::new(sftp::config_ssh(hote.cle, hote_ecdsa.cle)),
         });
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -409,6 +413,7 @@ impl Serveurs {
             ftps_implicite: p_impl,
             sftp: p_sftp,
             empreinte_cle_hote: hote.empreinte,
+            empreinte_cle_hote_ecdsa: hote_ecdsa.empreinte,
             empreinte_certificat: tls.empreinte,
             comptes: vec![
                 compte("ftp", materiel::UTILISATEUR_FTP, &secrets.ftp, None, None),
@@ -473,7 +478,8 @@ impl Serveurs {
             Regeneration::CleHote => {
                 let h = materiel::cle_hote(&self.dossier_etat, true)?;
                 self.infos.empreinte_cle_hote = h.empreinte;
-                *verrou(&self.partage.ssh) = sftp::config_ssh(h.cle);
+                let ecdsa = materiel::cle_hote_ecdsa(&self.dossier_etat)?;
+                *verrou(&self.partage.ssh) = sftp::config_ssh(h.cle, ecdsa.cle);
             }
             Regeneration::Certificat => {
                 let t = materiel::certificat(&self.dossier_etat, true)?;

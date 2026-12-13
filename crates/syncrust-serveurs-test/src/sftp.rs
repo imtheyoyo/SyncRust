@@ -25,10 +25,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-/// Configuration SSH d'un serveur avec la clé d'hôte donnée.
-pub(crate) fn config_ssh(cle: PrivateKey) -> Arc<Config> {
+/// Configuration SSH d'un serveur avec les clés d'hôte données (la
+/// principale d'abord).
+pub(crate) fn config_ssh(cle: PrivateKey, secondaire: PrivateKey) -> Arc<Config> {
     Arc::new(Config {
-        keys: vec![cle],
+        keys: vec![cle, secondaire],
         auth_rejection_time: Duration::from_millis(20),
         auth_rejection_time_initial: Some(Duration::ZERO),
         inactivity_timeout: Some(Duration::from_secs(300)),
