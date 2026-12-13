@@ -1,0 +1,36 @@
+# Recopie la section du CHANGELOG de chaque version dans la description de sa
+# release GitHub (releases déjà publiées). À lancer à la main (onglet Actions)
+# ou par l'API après une modification du CHANGELOG.
+name: Notes des releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag à mettre à jour (vide = toutes les releases)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mettre à jour les descriptions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG" ]; then tags="$TAG"; else tags=$(gh release list --limit 100 --json tagName --jq '.[].tagName'); fi
+          for t in $tags; do
+            if python3 scripts/notes_version.py "$t" notes.md; then
+              gh release edit "$t" --notes-file notes.md
+              echo "$t : description mise à jour"
+            else
+              echo "$t : pas de section dans CHANGELOG.md, inchangé"
+            fi
+          done

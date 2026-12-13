@@ -30,8 +30,11 @@ jobs:
         with:
           name: syncrust-portable-windows-x64
           path: syncrust-*-windows-x64.zip
+      - name: Notes de version (section du CHANGELOG)
+        if: github.ref_type == 'tag'
+        run: python scripts/notes_version.py "${{ github.ref_name }}" notes.md
       - uses: softprops/action-gh-release@v2
         if: github.ref_type == 'tag'
         with:
           files: syncrust-*-windows-x64.zip
-          generate_release_notes: true
+          body_path: notes.md

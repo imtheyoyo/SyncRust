@@ -1,6 +1,6 @@
 # Journal des modifications
 
-## 0.4.0 (non publiée)
+## 0.4.0 (13/12/2026)
 
 Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ftpes://` (TLS explicite), `ftps://` (TLS implicite) ou `sftp://`. Un profil sans URL suit exactement le chemin de la v0.3 ; toutes les options nouvelles ont une valeur par défaut.
 
@@ -54,7 +54,7 @@ Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ft
 - README : emplacements distants, schéma `[distant.*]`, protocoles (`ftps` implicite, `ftpes` explicite), hôtes connus, `syncrust hote`, options MCP, limites connues ; ARCHITECTURE : modules et invariants de la v0.4 ; recette `docs/recette/RECETTE_v0.4.0.html` (42 tests, entièrement par MCP).
 - Limites connues : plage de ports du mode actif non configurable, pas de transferts parallèles, liens SFTP ignorés, lecture seule distante ignorée, ZIP vers un serveur refusé.
 
-## 0.3.0 (non publiée)
+## 0.3.0 (11/12/2026)
 
 Windows avancé : liens, sécurité NTFS, fichiers verrouillés, instantanés VSS, élévation, réseau, coffre de secrets, volumes, compression. Tout est désactivé par défaut : un profil v0.2 se lit, se réécrit et se comporte à l'identique.
 
