@@ -295,12 +295,17 @@ fn mot_de_passe_jamais_relu_ni_cite() {
         .unwrap_err()
         .to_string();
     assert!(!e.contains(&faux) && !e.contains(&mdp), "{e}");
-    // S4U pour ce compte : enregistrement et relecture.
+    // S4U pour un autre compte : Windows peut le refuser selon les droits du
+    // compte qui enregistre (constaté en CI). Seule exigence : en cas de refus,
+    // une erreur claire qui ne cite aucun mot de passe.
     let pr = profil(&HEBDO.replace("duree_max_min = 30\n", "compte = \"sans_mot_de_passe\"\n"));
-    p.enregistrer(
+    if let Err(e) = p.enregistrer(
         &chemin("s4u-autre"),
         &xml(&pr, &utilisateur),
         &CompteTache::SansMotDePasse,
-    )
-    .unwrap();
+    ) {
+        let e = e.to_string();
+        assert!(e.contains("refusé"), "{e}");
+        assert!(!e.contains(&mdp), "{e}");
+    }
 }
