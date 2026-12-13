@@ -122,6 +122,31 @@ fn envoi_repris_au_passage_suivant() {
 }
 
 #[test]
+fn temporaire_de_reprise_sans_avertissement_de_nom_reserve() {
+    let b = banc();
+    let p = b.profil(true);
+    ecrire(&b.local.join("gros.bin"), &donnees(100_000, 1), T0);
+    b.couper(30_000);
+    let r = b.lancer(&p, false);
+    assert_eq!(code_retour(&r), 2, "{r:?}");
+    // Un temporaire étranger au registre reste signalé.
+    b.distant
+        .ajouter_fichier("autre.bin.syncrust.tmp", b"reste", T0);
+    b.distant.configurer(PannesMemoire::default());
+    let r = b.lancer(&p, false);
+    assert_eq!(r.reprises, 1, "{r:?}");
+    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    assert!(
+        !journal.contains("gros.bin.syncrust.tmp (côté"),
+        "temporaire repris signalé comme ignoré : {journal}"
+    );
+    assert!(
+        journal.contains("élément au nom réservé ignoré : autre.bin.syncrust.tmp (côté droite)"),
+        "{journal}"
+    );
+}
+
+#[test]
 fn source_modifiee_reprise_refusee() {
     let b = banc();
     let p = b.profil(true);

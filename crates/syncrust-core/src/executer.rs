@@ -37,7 +37,12 @@ pub struct Rapport {
     /// Versions créées dans `$SRV$` (fichiers remplacés ou supprimés conservés).
     /// En simulation : nombre de versions qui seraient créées.
     pub versions_creees: usize,
-    /// Fichiers dont la vérification après copie a échoué malgré les nouvelles tentatives.
+    /// Fichiers dont la vérification après copie a échoué malgré les nouvelles
+    /// tentatives : seuls les échecs DÉFINITIFS sont comptés (un fichier, une
+    /// fois, avec une erreur au rapport). Un échec intermédiaire suivi d'une
+    /// réussite à une tentative ultérieure n'est pas compté : il reste visible
+    /// au journal (« Vérification de x échouée (tentative 1/3) »). Même règle
+    /// pour l'exécuteur disque et l'exécuteur générique (distant).
     pub verifications_echouees: usize,
     /// Fichier de journal écrit, le cas échéant.
     pub journal: Option<std::path::PathBuf>,

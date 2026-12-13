@@ -650,3 +650,47 @@ fn options_distant_de_creer_profil_ecrites_et_validees() {
     assert!(e.contains("distant"), "{e}");
     assert!(!r.join("t.toml").exists());
 }
+
+// ---------- R-17 : `$SRV$` visible avec `avec_reserves` ----------
+
+#[test]
+fn r17_lister_montre_le_dossier_de_versions_avec_avec_reserves() {
+    let (_t, r) = racine();
+    let mut m = Mcp::demarrer(&r);
+    m.ecrire("r04/r17/g/a.txt", "v1", T0);
+    let url = m.url("sftp", "r17");
+    m.profil(
+        "r04/r17/p.toml",
+        "r04/r17/g",
+        &url,
+        "miroir",
+        json!({"versions":{"droite":true,"max_versions":2},
+               "distant":{"droite":{"identifiant":"test-sftp"}}}),
+    );
+    // Premier passage : clé d'hôte mémorisée (code 1) ; les suivants créent des versions.
+    m.executer("r04/r17/p.toml", false).unwrap();
+    m.ecrire("r04/r17/g/a.txt", "v2", T0 + 1000);
+    let (code, v) = m.executer("r04/r17/p.toml", false).unwrap();
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["rapport"]["versions_creees"], 1, "{v}");
+    let serveur = "serveurs_test/sftp/r17";
+    // Par défaut et avec `avec_temporaires` : `$SRV$` reste masqué.
+    assert_eq!(chemins(&m.lister(serveur)), vec!["a.txt"]);
+    assert_eq!(chemins(&m.lister_tout(serveur)), vec!["a.txt"]);
+    // Diagnostic : `$SRV$` listé et marqué `reserve`.
+    let tout = m
+        .ok(
+            "syncrust_lister",
+            json!({"dossier":serveur,"avec_reserves":true}),
+        )
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(chemins(&tout), vec!["$SRV$", "a.txt"], "{tout:?}");
+    let srv = tout.iter().find(|e| e["chemin"] == "$SRV$").unwrap();
+    assert_eq!(
+        (&srv["dossier"], &srv["reserve"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(m.lister(&format!("{serveur}/$SRV$")).len(), 1);
+}

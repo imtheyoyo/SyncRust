@@ -627,6 +627,9 @@ fn verification_apres_copie_relit_le_fichier() {
     assert!(r.erreurs.is_empty(), "{:?}", r.erreurs);
     assert_eq!(r.copies, 1);
     assert!(b.texte_journaux().contains("Vérification de a.txt échouée"));
+    // Même sémantique que l'exécuteur disque : seul un échec définitif est
+    // compté ; un échec intermédiaire suivi d'une réussite reste au journal.
+    assert_eq!(r.verifications_echouees, 0, "{r:?}");
     assert_eq!(
         fs::read(b.serveur("dst/a.txt")).unwrap(),
         b"contenu verifie"

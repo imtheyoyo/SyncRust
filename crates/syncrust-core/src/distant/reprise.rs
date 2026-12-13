@@ -19,6 +19,7 @@
 //! - Un registre illisible, ou écrit pour un autre couple `gauche`/`droite`,
 //!   est ignoré (vide) : au pire, un transfert recommence à zéro.
 
+use crate::distant::memoire::SUFFIXE_TEMPORAIRE;
 use crate::distant::CoteProfil;
 use crate::erreur::{Erreur, Result};
 use crate::etat::chemin_etat;
@@ -150,6 +151,16 @@ impl RegistreReprise {
             .find(|e| e.cote == cote.nom() && e.chemin == chemin)
     }
 
+    /// `reserve` (chemin relatif d'un élément écarté du scan pour son nom
+    /// réservé) est-il le temporaire `<chemin>.syncrust.tmp` d'un transfert
+    /// inscrit au registre pour ce côté ? Un tel temporaire est repris ou
+    /// supprimé par le moteur : ce n'est pas un élément « ignoré ».
+    pub fn est_temporaire_inscrit(&self, cote: CoteProfil, reserve: &str) -> bool {
+        reserve
+            .strip_suffix(SUFFIXE_TEMPORAIRE)
+            .is_some_and(|cible| self.chercher(cote, cible).is_some())
+    }
+
     /// Inscrit (ou remplace) l'entrée d'un fichier dont le transfert commence.
     pub fn inscrire(
         &mut self,
@@ -222,6 +233,17 @@ mod tests {
             mtime_source: mtime,
             debut: 0,
         }
+    }
+
+    #[test]
+    fn temporaire_inscrit_reconnu_par_cote() {
+        let mut r = RegistreReprise::default();
+        r.inscrire(CoteProfil::Droite, "d/gros.bin", 100, 7, 0);
+        assert!(r.est_temporaire_inscrit(CoteProfil::Droite, "d/gros.bin.syncrust.tmp"));
+        // Autre côté, autre fichier, ou nom qui n'est pas un temporaire.
+        assert!(!r.est_temporaire_inscrit(CoteProfil::Gauche, "d/gros.bin.syncrust.tmp"));
+        assert!(!r.est_temporaire_inscrit(CoteProfil::Droite, "d/autre.bin.syncrust.tmp"));
+        assert!(!r.est_temporaire_inscrit(CoteProfil::Droite, "d/gros.bin"));
     }
 
     #[test]

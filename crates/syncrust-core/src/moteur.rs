@@ -649,6 +649,12 @@ fn scanner_emplacements(
     let mut sd = droite.lister(&filtre)?;
     suivi.dates.substituer(CoteProfil::Gauche, &mut sg.entrees);
     suivi.dates.substituer(CoteProfil::Droite, &mut sd.entrees);
+    // Temporaire d'un transfert interrompu connu du registre de reprise :
+    // repris ou supprimé par l'exécution, donc pas « ignoré » (pas d'avertissement).
+    sg.reserves
+        .retain(|r| !suivi.reprise.est_temporaire_inscrit(CoteProfil::Gauche, r));
+    sd.reserves
+        .retain(|r| !suivi.reprise.est_temporaire_inscrit(CoteProfil::Droite, r));
     let mises_g = std::mem::take(&mut sg.mises_de_cote);
     let mises_d = std::mem::take(&mut sd.mises_de_cote);
     let mut a_signaler = Vec::new();

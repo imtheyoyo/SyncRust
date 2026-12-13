@@ -256,8 +256,8 @@ pub fn liste() -> Value {
           json!(["chemin","contenu"])),
         o("syncrust_supprimer", "Supprime un fichier ou dossier (récursif) dans la racine de test. Un lien (symbolique ou jonction) est supprimé seul : sa cible n'est jamais touchée.",
           json!({"chemin":{"type":"string"}}), json!(["chemin"])),
-        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis. `avec_temporaires` : ajoute les fichiers de travail du moteur (*.syncrust.tmp, *.ancien.syncrust.tmp), marqués temporaire = true.",
-          json!({"dossier":{"type":"string"},"avec_temporaires":{"type":"boolean"}}), json!(["dossier"])),
+        o("syncrust_lister", "Liste récursivement un dossier (chemin, type, taille, mtime, lien {nature, cible} ou null, attributs). Les liens sont listés sans être suivis. `avec_temporaires` : ajoute les fichiers de travail du moteur (*.syncrust.tmp, *.ancien.syncrust.tmp), marqués temporaire = true. `avec_reserves` : diagnostic, ajoute en plus les noms réservés que le scan masque, dont le dossier de versions `$SRV$` (marqué reserve = true ; son contenu se lit en listant `<dossier>/$SRV$`) ; implique `avec_temporaires`.",
+          json!({"dossier":{"type":"string"},"avec_temporaires":{"type":"boolean"},"avec_reserves":{"type":"boolean"}}), json!(["dossier"])),
         o("syncrust_creer_profil", "Crée un profil TOML.",
           json!({"profil":{"type":"string"},"gauche":{"type":"string"},"droite":{"type":"string"},
                  "mode":{"type":"string","enum":["sauvegarde","miroir","synchro"]},
@@ -301,7 +301,11 @@ pub fn liste() -> Value {
     outils
 }
 
-fn entrees(dossier: &Path, avec_temporaires: bool) -> Result<Vec<Value>, String> {
+fn entrees(
+    dossier: &Path,
+    avec_temporaires: bool,
+    avec_reserves: bool,
+) -> Result<Vec<Value>, String> {
     // Aucun filtre ni règle d'attributs : tout ce qui est présent est listé. Les
     // liens sont listés comme éléments non parcourus (jamais suivis).
     let regles = Attributs {
@@ -345,10 +349,19 @@ fn entrees(dossier: &Path, avec_temporaires: bool) -> Result<Vec<Value>, String>
                    "attributs_noms":crate::outils_ntfs::noms_attributs(e.attributs | u32::from(e.lecture_seule))})
         })
         .collect();
-    // Fichiers de travail du moteur (`*.syncrust.tmp`, `*.ancien.syncrust.tmp`) :
-    // jamais des éléments du scan, listés seulement sur demande.
-    if avec_temporaires {
+    // Noms réservés écartés du scan : fichiers de travail du moteur
+    // (`*.syncrust.tmp`, `*.ancien.syncrust.tmp`), listés sur demande
+    // (`avec_temporaires`), et dossier de versions `$SRV$`, listé seulement pour
+    // le diagnostic (`avec_reserves`).
+    if avec_temporaires || avec_reserves {
         for r in reserves {
+            let dossier_versions = r
+                .rsplit('/')
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case("$SRV$"));
+            if dossier_versions && !avec_reserves {
+                continue;
+            }
             let Ok(meta) = std::fs::symlink_metadata(dossier.join(&r)) else {
                 continue;
             };
@@ -357,9 +370,14 @@ fn entrees(dossier: &Path, avec_temporaires: bool) -> Result<Vec<Value>, String>
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
+            let marque = if dossier_versions {
+                "reserve"
+            } else {
+                "temporaire"
+            };
             sortie.push(
                 json!({"chemin":r,"dossier":meta.is_dir(),"taille":meta.len(),"mtime":mtime,
-                               "lien":null,"attributs":0,"attributs_noms":[],"temporaire":true}),
+                               "lien":null,"attributs":0,"attributs_noms":[],marque:true}),
             );
         }
         sortie.sort_by(|a, b| a["chemin"].as_str().cmp(&b["chemin"].as_str()));
@@ -766,7 +784,11 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
                 .get("avec_temporaires")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            Ok(json!(entrees(&d, avec)?))
+            let reserves = a
+                .get("avec_reserves")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(json!(entrees(&d, avec, reserves)?))
         }
         "syncrust_creer_profil" => {
             let c = resoudre(racine, texte(a, "profil")?)?;
