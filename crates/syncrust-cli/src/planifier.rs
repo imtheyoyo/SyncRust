@@ -302,9 +302,13 @@ pub fn deplanifier(profil: PathBuf) -> Result<i32, String> {
             .ok_or("le profil n'a pas d'identifiant : aucune tâche à supprimer")?;
     let config = config()?;
     let planificateur = planificateur()?;
-    let supprimees =
-        gestion::deplanifier(planificateur.as_ref(), &config.planificateur.dossier, id)
-            .map_err(|e| e.to_string())?;
+    let supprimees = gestion::deplanifier(
+        planificateur.as_ref(),
+        &config.planificateur.dossier,
+        id,
+        &chemin,
+    )
+    .map_err(|e| e.to_string())?;
     if supprimees.is_empty() {
         println!("Aucune tâche pour ce profil.");
     }

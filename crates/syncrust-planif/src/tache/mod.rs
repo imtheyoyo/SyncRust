@@ -20,7 +20,8 @@ pub(crate) mod xml;
 mod com;
 
 pub use lecture::{
-    analyser, date_enregistrement, diagnostiquer, duree_secondes, memes_chemins, ChampsTache,
+    analyser, autre_installation, date_enregistrement, diagnostiquer, duree_secondes,
+    memes_chemins, ChampsTache,
 };
 pub use memoire::PlanificateurMemoire;
 pub use xml::{
@@ -210,6 +211,11 @@ pub enum EtatDiagnostic {
     AMettreAJour,
     Modifiee,
     CheminObsolete,
+    /// Tâche valide d'une autre installation de SyncRust : jamais réparée.
+    AutreInstallation,
+    /// Profil présent mais illisible, ou sur un lecteur ou un partage absent :
+    /// jamais supprimée.
+    Illisible,
     Desactivee,
     Etrangere,
 }

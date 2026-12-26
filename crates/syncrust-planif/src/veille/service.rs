@@ -156,8 +156,12 @@ fn signaler_manquees(
     let Some(acces) = acces else { return };
     match suivi::verifier(acces, &config.planificateur.dossier, donnees, maintenant) {
         Ok(v) => {
-            *derniere_erreur = None;
-            for m in v {
+            let e = (!v.erreurs.is_empty()).then(|| v.erreurs.join(" ; "));
+            if let Some(e) = e.as_ref().filter(|e| derniere_erreur.as_ref() != Some(*e)) {
+                p.avertissement(&format!("exécutions manquées non vérifiées : {e}"));
+            }
+            *derniere_erreur = e;
+            for m in v.manquees {
                 p.avertissement(&format!(
                     "{} : {} exécution(s) planifiée(s) manquée(s) : {}{}",
                     m.profil,

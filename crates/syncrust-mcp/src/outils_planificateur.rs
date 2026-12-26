@@ -129,7 +129,7 @@ pub fn liste() -> Vec<Value> {
                "description":"Supprime la tâche du profil dans \\SyncRust\\Tests (option --autoriser-planificateur).",
                "inputSchema":schema(json!({"profil":profil}),&["profil"])}),
         json!({"name":"syncrust_taches",
-               "description":"Liste et diagnostique les tâches de \\SyncRust\\Tests (ok, orpheline, a_mettre_a_jour, modifiee, chemin_obsolete, desactivee, etrangere), avec dernière et prochaine exécution, dernier résultat et exécutions manquées (option --autoriser-planificateur).",
+               "description":"Liste et diagnostique les tâches de \\SyncRust\\Tests (ok, orpheline, a_mettre_a_jour, modifiee, chemin_obsolete, autre_installation, illisible, desactivee, etrangere), avec dernière et prochaine exécution, dernier résultat et exécutions manquées (option --autoriser-planificateur).",
                "inputSchema":schema(json!({}),&[])}),
         json!({"name":"syncrust_tache_executer",
                "description":"Lance la tâche du profil (IRegisteredTask::Run), attend sa fin (au plus 120 s) et renvoie le dernier résultat (option --autoriser-planificateur).",
@@ -491,10 +491,11 @@ fn planifier(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
 
 fn deplanifier(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     let _ = cfg;
-    let (p, _) = profil_brut(a, racine)?;
+    let (p, chemin) = profil_brut(a, racine)?;
     let id = id_requis(&p)?;
     let plan = planificateur()?;
-    let v = gestion::deplanifier(plan.p(), DOSSIER_TESTS_MCP, id).map_err(|e| e.to_string())?;
+    let v = gestion::deplanifier(plan.p(), DOSSIER_TESTS_MCP, id, &chemin)
+        .map_err(|e| e.to_string())?;
     Ok(json!({"supprimees": v}))
 }
 
@@ -528,7 +529,14 @@ fn taches(racine: &Path, cfg: &Config) -> Result<Value, String> {
                 (d, m)
             }
             None => {
-                // Profil absent : diagnostic sans profil (orpheline ou étrangère).
+                // Profil absent (orpheline), illisible, ou tâche étrangère. Un
+                // chemin hors de la racine n'est pas lu.
+                let profil = t
+                    .donnees
+                    .as_ref()
+                    .and_then(|d| d.profil.as_deref())
+                    .filter(|c| resoudre(racine, c).is_ok())
+                    .map(gestion::lire_profil_tache);
                 let c = CibleAction {
                     exe: PathBuf::new(),
                     dossier_travail: PathBuf::new(),
@@ -538,7 +546,8 @@ fn taches(racine: &Path, cfg: &Config) -> Result<Value, String> {
                     },
                 };
                 (
-                    diagnostiquer(&t, None, &c).map_err(|e| e.to_string())?,
+                    gestion::diagnostiquer_profil(&t, profil.as_ref(), &c)
+                        .map_err(|e| e.to_string())?,
                     Vec::new(),
                 )
             }

@@ -9,18 +9,21 @@
 //! - un profil qui cite des secrets ne peut pas être planifié si son coffre est
 //!   protégé par un mot de passe maître (P8) : une tâche ne peut pas le saisir ;
 //! - `une_fois` dans le passé est refusé ;
-//! - la tâche d'un profil renommé est remplacée (même `id`, autre nom).
+//! - la tâche d'un profil renommé est remplacée (même `id`, autre nom) ; celle
+//!   d'un autre profil existant de même `id` (profil dupliqué) ne l'est
+//!   jamais : refus, avec un nouvel identifiant proposé.
 
-use super::lecture::{date_enregistrement, diagnostiquer};
+use super::lecture::{date_enregistrement, diagnostiquer, memes_chemins};
 use super::xml::{
     avec_date_enregistrement, chemin_tache, chemin_tache_veille, generer_xml, generer_xml_veille,
     normaliser_dossier,
 };
 use super::{
-    CibleAction, CompteTache, Diagnostic, DonneesSyncRust, GenreTache, Planificateur, TacheLue,
+    CibleAction, CompteTache, Diagnostic, DonneesSyncRust, EtatDiagnostic, GenreTache,
+    Planificateur, TacheLue,
 };
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syncrust_core::historique::EntreeHistorique;
 use syncrust_core::{
     Chiffrement, CompteProfil, ConfigGlobale, Erreur, Profil, ProtectionSecrets, Result,
@@ -116,6 +119,99 @@ pub fn taches_du_profil(pl: &dyn Planificateur, dossier: &str, id: &str) -> Resu
         .collect())
 }
 
+/// Profil d'une tâche, tel que retrouvé sur le disque.
+#[derive(Debug, Clone)]
+pub enum ProfilTache {
+    Trouve(Box<Profil>),
+    /// Fichier supprimé, son lecteur étant présent.
+    Absent,
+    /// Présent mais illisible, ou lecteur (partage) absent : on ne sait pas.
+    Illisible(String),
+}
+
+/// Racine d'un chemin Windows (`E:\`, `\\serveur\partage\`), si c'en est un.
+fn racine_windows(chemin: &str) -> Option<String> {
+    if let Some(l) = crate::veille::filtres::lettre_du_chemin(chemin) {
+        return Some(format!("{l}:\\"));
+    }
+    let reste = chemin
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| chemin.strip_prefix(r"\\"))?;
+    let mut p = reste.split('\\').filter(|x| !x.is_empty());
+    Some(format!(r"\\{}\{}\", p.next()?, p.next()?))
+}
+
+/// Lit le profil d'une tâche en distinguant « supprimé » de « illisible » : une
+/// tâche dont le profil est sur une clé débranchée n'est pas orpheline.
+pub fn lire_profil_tache(chemin: &str) -> ProfilTache {
+    let p = Path::new(chemin);
+    match std::fs::metadata(p) {
+        Ok(m) if m.is_file() => match Profil::charger(p) {
+            Ok(x) => ProfilTache::Trouve(Box::new(x)),
+            Err(e) => ProfilTache::Illisible(format!("profil illisible : {e}")),
+        },
+        Ok(_) => ProfilTache::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match racine_windows(chemin) {
+            Some(r) if !Path::new(&r).exists() => {
+                ProfilTache::Illisible(format!("{r} absent (lecteur débranché, partage coupé ?)"))
+            }
+            _ => ProfilTache::Absent,
+        },
+        Err(e) => ProfilTache::Illisible(format!("profil inaccessible : {e}")),
+    }
+}
+
+/// Profil désigné par le `<Data>` d'une tâche : au chemin enregistré, sinon
+/// relocalisé avec l'exécutable actuel (voir [`chemin_relocalise`]), à
+/// condition d'y retrouver le même identifiant.
+pub fn charger_profil_tache(d: &DonneesSyncRust, exe_actuel: &Path) -> ProfilTache {
+    let Some(ancien) = d.profil.as_deref() else {
+        return ProfilTache::Absent;
+    };
+    let r = lire_profil_tache(ancien);
+    if matches!(r, ProfilTache::Trouve(_)) {
+        return r;
+    }
+    match chemin_relocalise(ancien, &d.exe, &exe_actuel.to_string_lossy())
+        .map(|n| lire_profil_tache(&n))
+    {
+        Some(ProfilTache::Trouve(p)) if p.id == d.id => ProfilTache::Trouve(p),
+        _ => r,
+    }
+}
+
+/// Fichier d'un **autre** profil existant de même `id` que cite la tâche `t`
+/// (profil dupliqué par copie de fichier). Un profil présent mais illisible
+/// compte : rien ne prouve que sa tâche peut être remplacée.
+fn autre_profil(t: &TacheLue, id: &str, chemin: &Path) -> Option<PathBuf> {
+    let cite = t.donnees.as_ref()?.profil.as_deref()?;
+    let c = Path::new(cite);
+    if memes_chemins(cite, &chemin.to_string_lossy()) || !c.is_file() {
+        return None;
+    }
+    // Même fichier sous un autre nom (lecteur réseau, jonction).
+    if let (Ok(a), Ok(b)) = (c.canonicalize(), chemin.canonicalize()) {
+        if a == b {
+            return None;
+        }
+    }
+    match Profil::charger(c) {
+        Ok(p) if p.id.as_deref() != Some(id) => None,
+        _ => Some(c.to_path_buf()),
+    }
+}
+
+fn refus_doublon(autre: &Path, tache: &str) -> Erreur {
+    let nouveau = syncrust_core::profil_v05::nouvel_id()
+        .map(|i| format!(", par exemple : id = \"{i}\""))
+        .unwrap_or_default();
+    refus(format!(
+        "ce profil a le même identifiant que {} (copie ?), auquel appartient la tâche {tache} : \
+         rien n'a été changé. Donnez à la copie son propre identifiant{nouveau}",
+        autre.display()
+    ))
+}
+
 /// Demande de planification d'un profil.
 pub struct Demande<'a> {
     /// Profil chargé (`id` et `[planification]` exigés).
@@ -167,11 +263,17 @@ pub fn preparer(d: &Demande<'_>) -> Result<(String, String)> {
 }
 
 /// Enregistre (ou remplace) la tâche du profil ; supprime l'ancienne tâche du
-/// même profil sous un autre nom (profil renommé).
+/// même profil sous un autre nom (profil renommé). Refus si une tâche de même
+/// `id` appartient à un autre profil existant.
 pub fn planifier(pl: &dyn Planificateur, d: &Demande<'_>) -> Result<TacheLue> {
     let (chemin, xml) = preparer(d)?;
     let id = super::xml::id_du_profil(d.profil)?;
     let anciennes = taches_du_profil(pl, d.dossier, id)?;
+    for a in &anciennes {
+        if let Some(autre) = autre_profil(a, id, d.chemin_profil) {
+            return Err(refus_doublon(&autre, &a.chemin));
+        }
+    }
     let t = pl.enregistrer(&chemin, &xml, d.compte)?;
     for a in anciennes {
         if !a.chemin.eq_ignore_ascii_case(&chemin) {
@@ -181,12 +283,24 @@ pub fn planifier(pl: &dyn Planificateur, d: &Demande<'_>) -> Result<TacheLue> {
     Ok(t)
 }
 
-/// Supprime les tâches SyncRust du profil `id` dans `dossier`, puis le
-/// dossier s'il est vide. Rend les chemins supprimés.
-pub fn deplanifier(pl: &dyn Planificateur, dossier: &str, id: &str) -> Result<Vec<String>> {
+/// Supprime les tâches SyncRust du profil `id` (fichier `chemin`) dans
+/// `dossier`, puis le dossier s'il est vide. Rend les chemins supprimés. Refus
+/// si une de ces tâches appartient à un autre profil existant de même `id`.
+pub fn deplanifier(
+    pl: &dyn Planificateur,
+    dossier: &str,
+    id: &str,
+    chemin: &Path,
+) -> Result<Vec<String>> {
     let dossier = normaliser_dossier(dossier)?;
     let mut v = Vec::new();
-    for t in taches_du_profil(pl, &dossier, id)? {
+    let taches = taches_du_profil(pl, &dossier, id)?;
+    for t in &taches {
+        if let Some(autre) = autre_profil(t, id, chemin) {
+            return Err(refus_doublon(&autre, &t.chemin));
+        }
+    }
+    for t in taches {
         pl.supprimer(&t.chemin)?;
         v.push(t.chemin);
     }
@@ -267,16 +381,30 @@ pub struct TacheDiagnostiquee {
     pub enregistree: Option<NaiveDateTime>,
 }
 
+/// Comme [`diagnostiquer`], pour un profil retrouvé ou non (`illisible`).
+pub fn diagnostiquer_profil(
+    t: &TacheLue,
+    profil: Option<&ProfilTache>,
+    cible: &CibleAction,
+) -> Result<Diagnostic> {
+    match profil {
+        Some(ProfilTache::Illisible(m)) => Ok(Diagnostic {
+            etat: EtatDiagnostic::Illisible,
+            champs: vec![],
+            message: format!("{m} ; tâche laissée telle quelle"),
+        }),
+        Some(ProfilTache::Trouve(p)) => diagnostiquer(t, Some(p), cible),
+        Some(ProfilTache::Absent) | None => diagnostiquer(t, None, cible),
+    }
+}
+
 /// Liste et diagnostique les tâches de `dossier`. `charger` lit le profil
-/// désigné par le `<Data>` d'une tâche (chemin absolu enregistré) ; il peut le
-/// retrouver ailleurs (clé USB qui a changé de lettre, voir
-/// [`chemin_relocalise`]) et rend alors le profil avec son nouveau
-/// `chemin_fichier`. Il n'est pas appelé pour une tâche étrangère.
+/// désigné par le `<Data>` d'une tâche (voir [`charger_profil_tache`]). Il n'est pas appelé pour une tâche étrangère.
 pub fn diagnostiquer_dossier(
     pl: &dyn Planificateur,
     dossier: &str,
     cible: &CibleAction,
-    charger: &dyn Fn(&DonneesSyncRust) -> Option<Profil>,
+    charger: &dyn Fn(&DonneesSyncRust) -> ProfilTache,
 ) -> Result<Vec<TacheDiagnostiquee>> {
     let dossier = normaliser_dossier(dossier)?;
     let mut v = Vec::new();
@@ -285,8 +413,8 @@ pub fn diagnostiquer_dossier(
             .donnees
             .as_ref()
             .filter(|d| d.genre == GenreTache::Profil)
-            .and_then(charger);
-        let diagnostic = diagnostiquer(&t, profil.as_ref(), cible)?;
+            .map(charger);
+        let diagnostic = diagnostiquer_profil(&t, profil.as_ref(), cible)?;
         let enregistree = date_enregistrement(&t.xml);
         v.push(TacheDiagnostiquee {
             tache: t,

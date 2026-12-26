@@ -375,7 +375,13 @@ fn planifier_deplanifier_renommage_et_etrangeres() {
     );
     assert!(d(&passe).unwrap_err().to_string().contains("passé"));
     // Déplanifier : seulement la tâche du profil ; le dossier reste (étrangère).
-    let supprimees = gestion::deplanifier(&pl, r"\SyncRust", ID).unwrap();
+    let supprimees = gestion::deplanifier(
+        &pl,
+        r"\SyncRust",
+        ID,
+        renomme.chemin_fichier.as_deref().unwrap(),
+    )
+    .unwrap();
     assert_eq!(supprimees, [r"\SyncRust\Photos 2 (9f1c2b7e)"]);
     assert_eq!(pl.lister(r"\SyncRust").unwrap().len(), 1);
     assert_eq!(pl.dossiers(), [r"\SyncRust"]);
