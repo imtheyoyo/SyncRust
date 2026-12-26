@@ -6,7 +6,7 @@
 ## Rappel du projet
 
 - **SyncRust** : sauvegarde et synchronisation de fichiers en Rust, **Windows 11 x64**, application **portable** (tout dans `data\` à côté de l'exécutable).
-- **Workspace Cargo** : `syncrust-core` (moteur, sans interface ni réseau), `syncrust-cli` (binaire `syncrust`), `syncrust-mcp` (serveur MCP de test, confiné à un dossier racine), `syncrust-distant` (clients FTP/FTPS/SFTP, injectés dans le moteur, v0.4), `syncrust-serveurs-test` (serveurs FTP/SFTP de test sur 127.0.0.1, jamais dans `syncrust.exe`, v0.4).
+- **Workspace Cargo** (7 crates) : `syncrust-core` (moteur, sans interface ni réseau), `syncrust-cli` (bibliothèque et deux binaires : `syncrust`, console, et `syncrustw`, sans console, pour les tâches et la veille), `syncrust-mcp` (serveur MCP de test, confiné à un dossier racine), `syncrust-distant` (clients FTP/FTPS/SFTP, injectés dans le moteur, v0.4), `syncrust-serveurs-test` (serveurs FTP/SFTP de test sur 127.0.0.1, jamais dans `syncrust.exe`, v0.4 ; récepteurs HTTP et SMTP, v0.5), `syncrust-planif` (Planificateur de tâches, calendrier, exécutions manquées, veille, v0.5), `syncrust-notif` (toasts, webhooks, e-mail, injectés dans le moteur, v0.5).
 - **Feuille de route** : v0.2 moteur complet, v0.3 Windows avancé, v0.4 FTP/FTPS/SFTP, v0.5 planification, v0.6 interface Tauri 2 + Svelte, v1.0 non-régression (S3, WebDAV et clouds grand public écartés).
 - **Risque principal** : **perte de données**. Toute modification de `plan`, `executer`, `etat`, `garde` ou `comparaison` est sensible par nature.
 
@@ -86,7 +86,7 @@
   - Erreurs via `erreur::Erreur` (`thiserror`) ; pas de `unwrap()` / `expect()` hors tests ; pas d'`unsafe` sans `// SAFETY:` et accord du Réflecteur.
   - **Windows d'abord** : chemins longs (préfixe `\\?\`), casse insensible, attributs, fichiers verrouillés, précision des dates NTFS/FAT (tolérances 2 s et 3600 s ± 2 s).
   - API standard plutôt que dépréciée (dates : `File::set_modified`) ; `filetime` reste réservé aux tests.
-  - **Portabilité** : aucune écriture hors de `data\` ou des dossiers du profil ; pas de registre, pas de `%APPDATA%`.
+  - **Portabilité** : aucune écriture hors de `data\` ou des dossiers du profil ; pas de registre, pas de `%APPDATA%`. Deux exceptions, sur commande explicite de l'utilisateur : l'identifiant des toasts sous HKCU (`syncrust notifications enregistrer`) et les tâches du Planificateur (`syncrust planifier`, `syncrust veille installer`).
   - **Simulation** : tout nouveau chemin d'exécution respecte `--simulation` (aucune écriture disque, journal permis).
   - **Testable par MCP** : toute nouvelle option de profil ou action est exposée dans `syncrust-mcp` (paramètre de `syncrust_creer_profil` ou nouvel outil), avec son test dans `tests/stdio.rs`.
   - Codes de retour CLI (0, 1, 2, 3) inchangés sauf décision de l'Architecte.
@@ -100,11 +100,12 @@
   - Chaque test a un identifiant `R-NN`, une section, des commandes PowerShell copiables et un résultat attendu.
   - Les attendus sont vérifiés contre le vrai binaire avant livraison.
   - Les tests non faisables par MCP (exécutable CLI, contenu du zip) sont regroupés pour l'utilisateur.
-  - À terme : générer la page depuis un fichier de données (`docs/recette/generer_recette.py` + `tests_vX.Y.Z.json`, à créer).
+  - La page est générée depuis `docs/recette/tests_vX.Y.Z.json` par `docs/recette/generer_recette.py X.Y.Z` ; ne jamais modifier le HTML à la main.
 
 ### 5. Recetteur MCP · Sonnet 5.5 · `medium`
 - Travaille dans la **session principale** : les outils `mcp__remote-devices__SyncRust__syncrust_*` y sont branchés.
 - **Préalable** : le serveur MCP exécute le `syncrust-mcp.exe` installé chez l'utilisateur. Avant une recette, faire installer l'artefact de la PR ou de la release (remplacer l'exe, redémarrer l'application Claude), puis vérifier avec `syncrust_version`.
+- **v0.5** : l'artefact contient `syncrust.exe`, `syncrustw.exe` et `syncrust-mcp.exe`, à installer dans le même dossier. La recette du Planificateur exige l'option `--autoriser-planificateur` (coupée par défaut, limitée à `\SyncRust\Tests`) ; finir par `syncrust_taches_nettoyer`.
 - Travaille dans un sous-dossier dédié de la racine (`recette_mcp_vX.Y.Z`), jamais dans les jeux existants (`jeu1` à `jeu4`) ; dates fixées pour un résultat déterministe.
 - Une option absente de `syncrust_creer_profil` peut être testée en écrivant le TOML avec `syncrust_ecrire_fichier`.
 - Rédige `docs/recette/RAPPORT_vX.Y.Z_MCP.md` sur le modèle de `RAPPORT_v0.1.0_MCP.md` (tableau test / résultat / constat, reste à faire, observations).

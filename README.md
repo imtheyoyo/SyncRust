@@ -5,12 +5,21 @@ Application **portable** : tout (profils, journaux, thèmes, langues) vit dans l
 
 ## État
 
-Version **0.4** (non publiée) — emplacements distants, en plus de tout ce qui suit :
+Version **0.5** (non publiée) — planification, veille, journaux et notifications, en plus de tout ce qui suit :
+- tâche du Planificateur de tâches de Windows pour un profil (`syncrust planifier`), avec diagnostic, réparation et signalement des exécutions manquées ;
+- résident `syncrust veille` : déclencheurs périodique, changements de fichiers, insertion d'un disque ou d'une clé USB, raccourci clavier, démarrage ou arrêt d'un programme ; lancement possible à l'ouverture de session ;
+- notifications de fin d'exécution : toasts Windows, webhooks, e-mail avec le journal joint ;
+- journal structuré (JSON Lines) et page HTML autonome par défaut, texte en option, rotation ;
+- jamais deux exécutions simultanées d'un même profil ; durée maximale ; arrêt propre par Ctrl+C.
+
+Un profil sans section nouvelle s'exécute comme en v0.4 ; seul le format de journal par défaut change (voir « Journaux (v0.5) »).
+
+Version **0.4** — emplacements distants, en plus de tout ce qui suit :
 - `gauche` ou `droite` peut être une URL `ftp://`, `ftpes://` (TLS explicite), `ftps://` (TLS implicite) ou `sftp://` : sauvegarde, miroir et synchronisation entre un dossier local et un serveur, ou entre deux serveurs (voir « Emplacements distants (v0.4) ») ;
 - transferts sûrs (jamais de fichier tronqué), reprise après coupure, dates conservées, clés d'hôte SFTP mémorisées ;
 - un profil sans URL se comporte exactement comme en v0.3.
 
-Version **0.3** (non publiée) — Windows avancé, en plus du moteur complet de la v0.2 :
+Version **0.3** — Windows avancé, en plus du moteur complet de la v0.2 :
 - liens symboliques, jonctions et liens physiques (ignorés, suivis ou recopiés) ;
 - copie de la sécurité NTFS (propriétaire, groupe, DACL, SACL) ;
 - fichiers verrouillés : nouvelles tentatives, instantanés VSS, lecture avec le privilège de sauvegarde ; relance en administrateur ;
@@ -31,6 +40,187 @@ Version **0.2** — moteur complet :
 - simulation, journal texte en heure locale ; ligne de commande `syncrust` ; serveur MCP de test.
 
 Le format complet du profil est décrit dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Les options de la v0.3 ont toutes une valeur par défaut qui reproduit la v0.2 : un profil existant ne change pas de comportement.
+
+## Planification et veille (v0.5)
+
+Deux façons de lancer un profil sans intervention, sans aucun service Windows :
+
+| | Planificateur de tâches | Veille |
+|---|---|---|
+| Section du profil | `[planification]` (une par profil) | `[[declencheurs]]` (autant que voulu) |
+| Sert à | une heure, un calendrier, l'ouverture de session | un intervalle, des fichiers modifiés, une clé USB, un raccourci, un programme |
+| Commandes | `syncrust planifier`, `deplanifier`, `taches` | `syncrust veille` |
+| Utilisateur déconnecté | possible (`compte`) | non |
+
+`syncrustw.exe` est le même programme que `syncrust.exe`, sans fenêtre de console : les tâches et la veille l'utilisent. Gardez les deux exécutables dans le même dossier. Une erreur survenue avant le journal du profil (profil illisible…) est écrite dans `data\journaux\lancement_*.jsonl`.
+
+### Planificateur de tâches
+
+```toml
+[planification]
+type = "hebdomadaire"           # quotidien, hebdomadaire, mensuel, une_fois ou ouverture_session
+debut = "2026-12-14T21:30"      # heure locale ; suit les changements d'heure
+jours = ["lun", "jeu"]
+compte = "connecte"             # connecte, mot_de_passe ou sans_mot_de_passe
+rattrapage = true               # exécuter dès que possible si l'heure a été manquée
+reveiller = false               # sortir l'ordinateur de la veille
+secteur_seulement = false
+duree_max_min = 120             # 0 : illimitée
+```
+
+Autres clés : `actif`, `fin`, `tous_les` (tous les N jours ou N semaines), `jours_du_mois` (1 à 31 ou `"dernier"`), `semaine_du_mois` avec `jours`, `mois`, `repeter_toutes_min`, `repeter_pendant_min`, `delai_ouverture_min`.
+
+```
+syncrust planifier profils\photos.toml [--compte …] [--oui]   # crée ou remplace la tâche \SyncRust\photos (…)
+syncrust planifier profils\photos.toml --xml                  # montre la tâche sans l'enregistrer
+syncrust deplanifier profils\photos.toml
+syncrust taches                                               # liste et diagnostic
+syncrust taches verifier                                      # exécutions manquées ; code 1 si un problème est trouvé
+syncrust taches reparer                                       # après un changement du profil ou de lettre de lecteur
+syncrust taches executer profils\photos.toml                  # lance la tâche maintenant
+syncrust taches nettoyer-orphelines [--oui]
+```
+
+- **Identifiant** : `planifier` ajoute une clé `id` en tête du profil, après confirmation (ou avec `--oui`), sans toucher au reste du fichier.
+- **Comptes** : `connecte` n'exécute la tâche que si vous êtes connecté. `mot_de_passe` l'exécute aussi sinon : le mot de passe Windows est saisi sans écho, transmis au Planificateur et jamais enregistré par SyncRust. `sans_mot_de_passe` évite la saisie, mais sans accès aux partages réseau authentifiés.
+- **Secrets** : un profil qui cite un secret ne peut être planifié ou surveillé que si son coffre est en mode `fichier_cle` ; une tâche ne peut pas saisir un mot de passe maître.
+- **Diagnostic** : `ok`, `a_mettre_a_jour` (profil modifié), `modifiee` (tâche changée hors de SyncRust), `desactivee`, `chemin_obsolete` (clé USB qui a changé de lettre), `orpheline`, `etrangere` (tâche d'un autre programme : jamais modifiée ni supprimée).
+- **Droits** : si Windows refuse de créer le dossier `\SyncRust`, lancez une fois la commande dans une console administrateur de votre compte, ou rangez les tâches à la racine avec `[planificateur] dossier = '\'` dans `data\syncrust.toml`.
+
+### Veille
+
+```toml
+[[declencheurs]]
+type = "periodique"
+toutes_les_min = 60
+fenetre = "08:00-20:00"         # facultatif ; peut passer minuit
+jours = ["lun", "mar", "mer", "jeu", "ven"]
+inactivite_min = 0              # > 0 : seulement après N minutes sans clavier ni souris
+au_demarrage = false            # une exécution dès le démarrage de la veille
+
+[[declencheurs]]
+type = "fichiers"
+cotes = "gauche"                # gauche, droite ou les_deux (côtés locaux)
+calme_s = 30                    # attend N secondes sans changement
+
+[[declencheurs]]
+type = "peripherique"           # au moins un des trois filtres ; jokers * et ?
+etiquette = "SAUVEGARDE*"
+numero_serie = "1A2B-3C4D"
+delai_s = 5
+
+[[declencheurs]]
+type = "raccourci"
+touches = "Ctrl+Alt+S"
+interactif = true               # toast au début et invite administrateur permise
+
+[[declencheurs]]
+type = "programme"
+evenement = "arret"             # demarrage ou arret
+nom = "outlook.exe"
+```
+
+```
+syncrust veille [--profils <motif>]…     # démarre la veille (« arreter », depuis une autre fenêtre, l'arrête proprement)
+syncrust veille etat                     # profils surveillés, prochaines échéances, dernières exécutions
+syncrust veille arreter
+syncrust veille installer [--xml]        # tâche \SyncRust\Veille : démarrage à l'ouverture de session
+syncrust veille desinstaller
+```
+
+- Les profils surveillés sont ceux de `profils\*.toml` à côté de l'exécutable (`[veille] profils` pour changer). Un profil modifié est rechargé ; un profil devenu invalide est désactivé sans arrêter la veille.
+- Chaque exécution est un processus `syncrustw run` séparé. Avec `file_attente = true` (défaut), les profils s'exécutent l'un après l'autre ; arrêter la veille n'interrompt pas l'exécution en cours.
+- Les écritures d'un profil ne redéclenchent pas ce profil.
+- **Exécutions manquées** : la veille les cherche au démarrage, à la sortie de veille de l'ordinateur et toutes les 10 minutes, pour toutes les tâches de profil. Une exécution planifiée est manquée si rien n'a commencé dans les 12 minutes. Elle est écrite une seule fois au journal de la veille, avec un toast si le profil a `[notifications] signaler_manquees = true`. Le rattrapage reste fait par Windows (`rattrapage`).
+- `installer` ne garde pas `--profils` : utilisez `[veille] profils`. `--donnees` est recopié dans la tâche s'il diffère du dossier par défaut.
+- État et journaux de la veille : `data\veille\`.
+
+### Exécution unique, durée maximale, arrêt
+
+- Un profil déjà en cours (ligne de commande, tâche, veille ou serveur MCP) n'est jamais lancé une seconde fois : l'exécution s'arrête aussitôt avec le code 3 et le message « une exécution de ce profil est déjà en cours ».
+- `duree_max_min` (ou `syncrust run --duree-max <minutes>`) et Ctrl+C arrêtent l'exécution **entre deux actions** : le fichier en cours est terminé, aucun fichier n'est à moitié copié, l'état de base n'est pas enregistré, code 3.
+- `syncrust run --interactif` permet l'invite administrateur sans console (`elevation = "toujours"`) ; `--declencheur` indique l'origine portée au journal. La veille et les tâches ajoutent ces options elles-mêmes.
+
+## Notifications (v0.5)
+
+```toml
+[notifications]
+quand = "avertissement"         # toujours, avertissement (code 1 et plus) ou echec (code 2 et plus)
+pas_en_simulation = true
+pas_manuel = true               # rien pour une exécution lancée à la main
+signaler_manquees = true
+
+[notifications.toast]
+actif = true
+
+[[notifications.webhook]]
+url = "https://ntfy.example.org/sauvegardes"
+message = '{"profil":"%PROFILENAME%","resultat":"%RUNRESULT%","code":%CODE%}'
+type_contenu = "application/json"
+jeton_coffre = "ntfy"           # NOM d'un secret : en-tête Authorization: Bearer
+essais = 2
+
+[notifications.email]
+compte = "principal"            # [smtp.principal] de data\syncrust.toml
+a = ["moi@example.org"]
+quand = "echec"
+joindre = "zip"                 # aucun, zip (JSONL et HTML) ou html
+```
+
+- **Toasts** : Windows n'affiche que les programmes inscrits. `syncrust notifications enregistrer` écrit une seule clé, `HKCU\Software\Classes\AppUserModelId\SyncRust.Portable` ; `syncrust notifications desenregistrer` la retire. C'est la seule écriture de SyncRust dans le registre, et seulement par cette commande. Un toast n'apparaît pas pour une tâche exécutée hors de votre session.
+- **Webhooks** : POST si `message` est rempli, GET sinon. `url_coffre` remplace `url` quand l'adresse contient un jeton. Aucune redirection n'est suivie, et le proxy de l'environnement est ignoré.
+- **E-mail** : le serveur est décrit une fois dans `data\syncrust.toml`. STARTTLS (défaut) ou TLS implicite ; jamais de repli en clair, jamais d'authentification en clair.
+- **Variables** : `%PROFILENAME%`, `%RUNRESULT%`, `%CODE%`, `%MODE%`, `%DECLENCHEUR%`, `%SIMULATION%`, `%DEBUT%`, `%FIN%`, `%DUREE%`, `%COPIES%`, `%SUPPRESSIONS%`, `%OCTETS%`, `%ERREURS%`, `%AVERTISSEMENTS%`, `%CONFLITS%`, `%JOURNAL%`, `%ABANDON%`. Les variables d'environnement ne sont pas développées.
+- **Un échec de notification ne change jamais le code de retour** : une sauvegarde réussie reste un succès. L'échec est écrit au journal, sans secret (adresse réduite à `https://hôte/…`).
+- Essai immédiat, sans exécuter le profil : `syncrust notifications essayer <profil.toml> [--canal toast|webhook|email]`.
+
+## Journaux (v0.5)
+
+Chaque exécution écrit, dans `journaux\` à côté du profil, un fichier `.jsonl` (un événement JSON par ligne, au fil de l'eau) et une page `.html` autonome, sans script ni ressource externe. Le journal texte `.log` de la v0.4 n'est plus écrit par défaut.
+
+```toml
+[journal]
+html = true
+texte = true                    # écrit aussi le .log de la v0.4
+garder_nombre = 30              # au plus 30 exécutions (0 : illimité, défaut)
+garder_jours = 0                # celles des N derniers jours où il y a eu une exécution
+```
+
+```
+syncrust journal <fichier|dossier|profil> [--format texte|html|json|resume] [--ouvrir]
+syncrust journal purger <profil.toml>     # applique la rotation maintenant
+```
+
+La rotation est désactivée par défaut. Elle ne supprime que les journaux du profil, jamais un autre fichier.
+
+## Configuration globale : `data\syncrust.toml` (v0.5)
+
+Fichier facultatif, commun à tous les profils :
+
+```
+version = 1
+
+[veille]
+profils = ['profils\*.toml']      # relatifs au dossier de l'exécutable
+file_attente = true               # faux : profils différents en parallèle
+journal_garder_nombre = 30
+
+[planificateur]
+dossier = '\SyncRust'
+
+[smtp.principal]
+serveur = "smtp.example.org"
+port = 587
+securite = "starttls"             # starttls, tls ou aucune (relais local sans authentification)
+identifiant = "smtp-principal"    # NOM d'un secret (syncrust secret ajouter)
+expediteur = "SyncRust <moi@example.org>"
+```
+
+### Limites connues de la v0.5
+- La veille ne tourne que dans une session ouverte ; un volume sans lettre de lecteur n'est pas détecté.
+- Une copie de très gros fichier peut dépasser `duree_max_min` : l'arrêt attend la fin du fichier. Le Planificateur coupe la tâche 15 minutes après cette durée.
+- Une exécution manquée est notifiée par toast seulement, pas par webhook ni par e-mail.
+- Pas d'icône dans la zone de notification (prévue avec l'interface graphique, v0.6).
 
 ## Emplacements distants (v0.4)
 
@@ -222,14 +412,26 @@ Le coffre est chiffré dans `data\secrets\` à côté de l'exécutable (fichier-
 ## Utilisation (CLI)
 
 ```
-syncrust run  <profil.toml> [--simulation]
+syncrust run  <profil.toml> [--simulation] [--duree-max <minutes>] [--journaux <dossier>] [--donnees <dossier>]
 syncrust plan <profil.toml>
 syncrust init <profil.toml> --gauche <dossier> --droite <dossier> --mode sauvegarde|miroir|synchro
 syncrust secret ajouter|lister|supprimer …
 syncrust hote lister|oublier|verifier …
+syncrust planifier|deplanifier <profil.toml>
+syncrust taches [lister|verifier|reparer|nettoyer-orphelines|executer <profil.toml>]
+syncrust veille [etat|arreter|installer|desinstaller]
+syncrust journal <fichier|dossier|profil.toml> | purger <profil.toml>
+syncrust notifications essayer <profil.toml> | enregistrer | desenregistrer
 ```
 
-Codes de retour : 0 succès, 1 avertissements ou conflits, 2 erreurs, 3 abandon (garde-fou, programme « avant », trop d'erreurs). Avec `verrous.vss = "toujours"`, un VSS qui n'a pas pu être activé (non élevé, non autorisé, volume non pris en charge) est un avertissement du rapport, donc code 1 ; en `si_verrouille` il reste dans le journal seulement.
+| Code de retour | Sens |
+|---|---|
+| 0 | succès |
+| 1 | avertissements ou conflits |
+| 2 | erreurs : fichiers en erreur, profil invalide, ligne de commande |
+| 3 | abandon : garde-fou, programme « avant », trop d'erreurs, connexion perdue, durée maximale dépassée, exécution annulée, profil déjà en cours |
+
+L'échec d'une notification ne change pas ce code. Avec `verrous.vss = "toujours"`, un VSS qui n'a pas pu être activé (non élevé, non autorisé, volume non pris en charge) est un avertissement du rapport, donc code 1 ; en `si_verrouille` il reste dans le journal seulement.
 
 ## Serveur MCP (test et débogage)
 
@@ -240,6 +442,14 @@ Outils : `syncrust_version`, `syncrust_ecrire_fichier`, `syncrust_supprimer`, `s
 `syncrust_etat`, `syncrust_lire_journal`, `syncrust_tester_filtre`, `syncrust_developper`.
 Outils de la v0.3 : `syncrust_creer_lien`, `syncrust_lire_securite`, `syncrust_definir_securite`, `syncrust_definir_attributs`, `syncrust_verrouiller`, `syncrust_secret_definir`, `syncrust_secret_lister`, `syncrust_secret_supprimer`, `syncrust_lister_zip`.
 Outils de la v0.4 : `syncrust_hotes_lister` (hôtes connus de `<racine>\data\hotes_connus`) et `syncrust_hote_oublier` (seulement l'hôte du serveur SFTP de test démarré, `[127.0.0.1]:port` ; tout autre hôte est refusé : `syncrust hote oublier` en ligne de commande) ; avec `--serveurs-test` : `syncrust_serveurs_test_demarrer`, `_etat`, `_arreter`, `_configurer` (pannes et variantes de serveur : coupure, dates, MFMT, SETSTAT…) et `_regenerer` (clé d'hôte ou certificat). Paramètres ajoutés : `repeter` de `syncrust_ecrire_fichier` (le contenu est répété N fois, borné à 64 Mio au total, pour créer de gros fichiers), `avec_temporaires` de `syncrust_lister` (affiche les `*.syncrust.tmp`, réservés et masqués sinon) et les options `distant` de `syncrust_creer_profil` (`options = {"distant":{"droite":{"identifiant":"test-sftp"}}}`).
+
+Outils de la v0.5 :
+- journaux : `syncrust_lire_journal` (paramètre `format` : `texte`, `json`, `html`, `resume`), `syncrust_journal_purger` ;
+- exécution : `declencheur` et `duree_max_s` de `syncrust_executer`, `syncrust_verrou_tenir` ;
+- Planificateur : `syncrust_tache_xml` et `syncrust_executions_manquees` (sans toucher à Windows) ; avec `--autoriser-planificateur` : `syncrust_planifier`, `syncrust_deplanifier`, `syncrust_taches`, `syncrust_tache_executer`, `syncrust_tache_modifier_externe`, `syncrust_taches_nettoyer` ;
+- veille : `syncrust_veille_demarrer` (horloge réelle ou simulée), `_injecter`, `_avancer`, `_etat`, `_arreter` ;
+- notifications : `syncrust_notifier_essai` ; avec `--serveurs-test` : `syncrust_serveurs_test_recus` (requêtes et messages reçus) ;
+- `syncrust_creer_profil` : paramètres `planification`, `declencheurs`, `notifications` et `journal`.
 
 Exemple de configuration client MCP :
 
@@ -252,6 +462,8 @@ Options du serveur (toutes désactivées par défaut) :
 - `--autoriser-vss` : accepte les profils qui demandent des instantanés VSS (`verrous.vss` autre que `non`) ; le serveur doit en plus être lancé en administrateur.
 - `--racine-reseau \\hote\partage` (répétable) : autorise les chemins réseau sous ce préfixe pour `gauche`, `droite` et les sections `reseau`. Utiliser l'adresse IP plutôt que `localhost` pour un partage local.
 - `--serveurs-test` (v0.4) : active les outils `syncrust_serveurs_test_*`. Les serveurs FTP, FTPS (implicite) et SFTP de test écoutent sur 127.0.0.1 (ports par défaut 52121, 52990 et 52222 ; un port occupé est remplacé par un port libre, que l'option `ports_libres` choisit aussi d'emblée) ; leur contenu est le dossier `serveurs_test\` de la racine, lisible et modifiable avec `syncrust_lister` et `syncrust_ecrire_fichier`. Trois comptes de test (`ftptest`, `sftptest` avec une clé ed25519 chiffrée, `sftpnue` avec une clé ECDSA) et leurs secrets (`test-ftp`, `test-sftp`, `test-sftp-phrase`, `test-sftp-nue`) sont déposés dans le coffre de la racine. Les serveurs de test ne sont jamais inclus dans `syncrust.exe`.
+  Depuis la v0.5, un récepteur HTTP (webhooks, port 52080) et un récepteur SMTP (e-mail, ports 52025 en STARTTLS et 52465 en TLS) démarrent avec eux.
+- `--autoriser-planificateur` (v0.5) : active les outils qui créent, lancent, modifient et suppriment des tâches dans le Planificateur de Windows, uniquement dans `\SyncRust\Tests`, 10 au plus, sans élévation ni mot de passe. `syncrust_taches_nettoyer` les supprime toutes.
 - `--hote-distant <préfixe d'URL>` (v0.4, répétable) : autorise les URL distantes sous ce préfixe (protocole, hôte et port égaux, chemin préfixe composant par composant), par exemple `sftp://nas.local:22/recette`. Aucun hôte réel n'est joignable par défaut.
 
 ```json
@@ -265,13 +477,18 @@ Confinement :
 - `syncrust_developper` ne développe ni les variables d'environnement du serveur ni `THISPATH` / `THISDRIVE`.
 - v0.4 : toute URL distante (`ftp://`, `ftpes://`, `ftps://`, `sftp://`) est refusée par défaut, dans `syncrust_creer_profil`, dans un profil écrit avec `syncrust_ecrire_fichier` et à l'exécution. `--hote-distant` autorise un préfixe ; `--serveurs-test` autorise les URL exactes des serveurs de test démarrés. Une URL avec identifiants (`user@`) est toujours refusée ; `distant.*.cle_privee` doit rester dans la racine ; `gauche` et `droite` locaux ne peuvent pas être sous `serveurs_test\`.
 
+- v0.5, notifications : un webhook ou un e-mail ne peut joindre que les récepteurs de test démarrés (127.0.0.1, ports exacts) ; toute autre destination est refusée avant connexion. Les toasts sont permis.
+- v0.5, tâches de recette : elles lancent `syncrust-mcp.exe --executer "<profil>"` avec la racine et les options de confinement du serveur (`--autoriser-programmes`, `--autoriser-vss`, `--racine-reseau`, `--hote-distant`). `--serveurs-test` n'est **pas** recopié : une tâche ne démarre aucun serveur et ne peut pas joindre les serveurs FTP et SFTP de test. Si les récepteurs HTTP et SMTP sont démarrés au moment de `syncrust_planifier`, leurs ports sont transmis (`--recepteurs-test`, toujours sur 127.0.0.1) pour que les notifications de la tâche arrivent ; s'ils changent de ports, il faut replanifier.
+
 ## Architecture
 
 - `crates/syncrust-core` : cœur (profil, scan, comparaison, plan, exécution, état, journal), indépendant de toute interface.
-- `crates/syncrust-cli` : ligne de commande.
+- `crates/syncrust-cli` : ligne de commande, en deux exécutables : `syncrust.exe` (console) et `syncrustw.exe` (sans console).
 - `crates/syncrust-mcp` : serveur MCP pour tester et déboguer les versions.
 - `crates/syncrust-distant` (v0.4) : clients FTP, FTPS et SFTP, injectés dans le moteur par la CLI et le serveur MCP. Protocoles : `ftp://` (en clair), `ftpes://` (TLS explicite), `ftps://` (TLS implicite), `sftp://`.
 - `crates/syncrust-serveurs-test` (v0.4) : serveurs FTP/FTPS/SFTP de test sur 127.0.0.1, utilisés par les tests et par le serveur MCP, jamais inclus dans `syncrust.exe`.
+- `crates/syncrust-planif` (v0.5) : Planificateur de tâches, calendrier, exécutions manquées et moteur de la veille.
+- `crates/syncrust-notif` (v0.5) : toasts, webhooks et e-mail, injectés dans le moteur.
 - Interface graphique (Tauri 2 + Svelte) prévue en v0.6, séparée du cœur.
 
 ## Compilation

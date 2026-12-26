@@ -1,5 +1,41 @@
 # Journal des modifications
 
+## 0.5.0 (non publiée)
+
+Planification, veille, journaux et notifications. Un profil v0.1 à v0.4 se lit, se réécrit et s'exécute à l'identique ; seul le format de journal par défaut change (JSON Lines et HTML au lieu du texte ; `[journal] texte = true` rétablit le `.log`).
+
+### Moteur
+- Profil : clé `id`, sections `[planification]`, `[[declencheurs]]`, `[notifications]` (`toast`, `webhook`, `email`) et `[journal]`. Configuration globale facultative `data\syncrust.toml` (`[veille]`, `[planificateur]`, `[notifications]`, `[smtp.<nom>]`).
+- Journal structuré `.jsonl` (schéma versionné, écrit au fil de l'eau), page `.html` autonome sans script ni ressource externe, texte v0.4 en option ; rotation `garder_nombre` et `garder_jours`, désactivée par défaut.
+- Exécution unique : verrou nommé par profil, valable entre la ligne de commande, les tâches, la veille et le serveur MCP. Un profil occupé donne le code 3 sans aucune action.
+- Durée maximale (`duree_max_min`, `--duree-max`) et Ctrl+C : arrêt entre deux actions, code 3, état de base non enregistré.
+- Historique des exécutions par profil (`data\planif\historique\<id>.jsonl`).
+
+### Planificateur de tâches et veille (`syncrust-planif`)
+- Une tâche par profil dans `\SyncRust` : quotidien, hebdomadaire, mensuel, une fois, ouverture de session, répétition ; comptes connecté, avec mot de passe (jamais enregistré par SyncRust) ou sans mot de passe. Diagnostic et réparation ; une tâche étrangère n'est jamais modifiée.
+- Veille : déclencheurs périodique, fichiers, périphérique, raccourci clavier, programme ; file d'attente, rechargement des profils, une seule veille par dossier de données et par session.
+- Ouverture de session : `syncrust veille installer` crée la tâche `\SyncRust\Veille`, `desinstaller` la supprime.
+- Exécutions manquées (rien dans les 12 minutes) signalées par `syncrust taches verifier` et par la veille, une seule fois chacune, avec un toast si `signaler_manquees = true`.
+- Toasts de la veille : début d'une exécution interactive, exécution manquée, raccourci refusé par Windows.
+
+### Notifications (`syncrust-notif`)
+- Toasts Windows (identifiant inscrit par la commande `syncrust notifications enregistrer` seulement), webhooks (réessais, jeton et URL dans le coffre, aucune redirection), e-mail (STARTTLS ou TLS, journal joint en ZIP).
+- Un échec est écrit au journal, sans secret, et ne change jamais le code de retour.
+- Dépendances : `notify`, `roxmltree`, `ureq` (épinglé à 3.5.0), `lettre`.
+
+### CLI
+- Second exécutable `syncrustw.exe`, sans console, pour les tâches et la veille ; il est ajouté à l'archive de la release.
+- Commandes `planifier`, `deplanifier`, `taches`, `veille`, `journal`, `notifications` ; options `--declencheur`, `--donnees`, `--duree-max` et `--interactif` de `run`.
+
+### Serveur MCP et serveurs de test
+- Option `--autoriser-planificateur`, coupée par défaut : tâches réelles dans `\SyncRust\Tests` seulement, exécutées avec le confinement du serveur (`--executer`).
+- Récepteurs HTTP et SMTP de test sur 127.0.0.1, seules destinations permises aux notifications ; leurs ports sont transmis aux tâches de recette (`--recepteurs-test`).
+- Nouveaux outils pour les journaux, le verrou, le Planificateur, la veille (horloge simulée, événements injectés) et les notifications ; `syncrust_creer_profil` accepte `planification`, `declencheurs`, `notifications` et `journal`.
+
+### Documentation
+- README, ARCHITECTURE et recette `docs/recette/RECETTE_v0.5.0.html` (38 tests, dont 6 à faire par l'utilisateur).
+- Limites connues : veille dans une session ouverte seulement, volumes sans lettre non détectés, exécution manquée notifiée par toast seulement.
+
 ## 0.4.0 (13/12/2026)
 
 Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ftpes://` (TLS explicite), `ftps://` (TLS implicite) ou `sftp://`. Un profil sans URL suit exactement le chemin de la v0.3 ; toutes les options nouvelles ont une valeur par défaut.
