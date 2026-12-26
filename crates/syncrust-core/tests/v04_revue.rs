@@ -254,7 +254,7 @@ fn connexion_perdue_une_seule_ligne_d_erreur_au_journal() {
     });
     let r = b.lancer(&b.profil(Mode::Miroir), false);
     assert!(r.abandon.is_some(), "{r:?}");
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     let lignes: Vec<&str> = journal
         .lines()
         .filter(|l| l.contains("ERREUR") && l.contains("connexion perdue"))

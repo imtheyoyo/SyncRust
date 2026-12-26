@@ -44,6 +44,21 @@ Dans l'état actuel du socle (lot 0), les étapes 4, 7, 8 et les accroches de `e
   │      reprise enregistrés (jamais en simulation)
 ```
 
+**v0.5 : exécution unique, échéance, notifications.** L'enchaînement gagne ces étapes, quel que soit le chemin (disque, archive, distant) :
+
+```
+  │  1. journal .jsonl ouvert sous un nom unique, écrit au fil de l'eau         journal/mod.rs
+  │  1'. verrou du profil (VerrouProfil) : occupé ⇒ abandon code 3, aucune      exclusion.rs
+  │      autre étape ; historique : début                                      historique.rs
+  │  9 à 12. échéance (duree_max) et annulation contrôlées entre deux dossiers  interruption.rs
+  │      du scan et entre deux actions ⇒ abandon code 3, état non enregistré
+  │ 16. fin du journal, puis Notificateur injecté (un événement par canal,      notification.rs
+  │      code de retour inchangé), rendus HTML et texte, rotation,              journal/html.rs, rotation.rs
+  │      historique : fin, libération du verrou
+```
+
+`calculer_plan` ne prend pas le verrou et n'écrit pas l'historique.
+
 Règles invariantes :
 - Aucune écriture disque avant l'étape 6 ; en simulation, aucune écriture du tout (seul le journal est écrit), à DEUX exceptions voulues et explicites dans le profil : un programme « avant » ou « après » dont `executer_en_simulation` est vrai (il s'exécute, donc peut écrire), et le compteur `%AUTOINC%` si `autoinc.incrementer_en_simulation` est vrai (le fichier `.autoinc` est mis à jour).
 - Les dossiers gauche et droite ne sont ni identiques ni imbriqués : contrôle fait AVANT toute création de dossier, même si la droite n'existe pas encore (chemins absolus normalisés).
@@ -54,7 +69,7 @@ Règles invariantes :
 - Le journal est écrit même quand l'exécution échoue avant le scan (développement des variables refusé, motif invalide, dossier absent) : la dernière ligne est « Fin (échec) ».
 - Les règles d'attributs (temporaires, système, dossiers cachés ou système) sont jugées côté par côté pendant le parcours, mais le scan remonte la liste des éléments écartés (`ResultatScan::ecartes_attributs`) et `retirer_ecartes_par_attributs` les retire des DEUX cartes (comme `filtrer_tailles`), un dossier écarté entraînant tout son contenu : un fichier qui prend l'attribut d'un seul côté n'est donc pas vu comme supprimé (sa copie de l'autre côté n'est pas supprimée en synchro).
 - Aucune écriture à la racine d'un côté lue dans un instantané : la lecture se fait dans l'instantané (`Session::racine_lecture_gauche` / `racine_lecture_droite`), l'écriture toujours dans le dossier réel du profil.
-- Le nom du journal est unique : horodatage du début de l'exécution, suffixe ` (n)` en cas de collision ; un journal existant n'est jamais écrasé (`Journal::ecrire_fichier_unique`).
+- Le nom du journal est unique : horodatage du début de l'exécution, suffixe `_n` en cas de collision (création exclusive) ; un journal existant n'est jamais écrasé. Le `.html` et le `.log` prennent le nom du `.jsonl`.
 - Un dossier qui contient des éléments écartés (filtre, attributs, taille) n'est pas supprimé comme « orphelin vide » : il est conservé sans erreur ni avertissement répété (`Entree::contient_ecartes`).
 - Aucun `println!` dans `syncrust-core` : tout passe par `Journal` et `Rapport`.
 
@@ -63,9 +78,11 @@ Règles invariantes :
 | Crate | Rôle |
 |---|---|
 | `syncrust-core` | moteur, sans interface |
-| `syncrust-cli` | binaire `syncrust` (`run`, `plan`, `init`, `secret`, `hote`, relance élevée) ; `plan` utilise `developper_profil_verifie` comme le lancement réel (erreur claire si le développement est trop profond) |
+| `syncrust-cli` | bibliothèque et deux binaires : `syncrust` (console) et `syncrustw` (sous-système Windows, sans console, pour les tâches et la veille ; une erreur survenue avant le journal du profil va dans `data\journaux\lancement_*.jsonl`) ; commandes `run`, `plan`, `init`, `secret`, `hote`, `planifier`, `deplanifier`, `taches`, `veille`, `journal`, `notifications`, relance élevée ; `plan` utilise `developper_profil_verifie` comme le lancement réel (erreur claire si le développement est trop profond) |
 | `syncrust-distant` | clients FTP/FTPS (suppaftp, rustls) et SFTP (russh, russh-sftp, tokio) derrière le trait `Emplacement`, injectés dans le moteur par `Fabrique` (CLI et MCP) ; le cœur n'a aucune dépendance réseau |
-| `syncrust-serveurs-test` | serveurs FTP, FTPS implicite et SFTP de test sur 127.0.0.1, avec pannes injectables ; dépendance de test de `syncrust-distant` et `syncrust-cli`, dépendance normale de `syncrust-mcp` seulement ; JAMAIS dans `syncrust-cli` (contrôle `cargo tree -e normal` en CI) |
+| `syncrust-serveurs-test` | serveurs FTP, FTPS implicite et SFTP, récepteurs HTTP et SMTP (v0.5) de test sur 127.0.0.1, avec pannes injectables ; dépendance de test de `syncrust-distant` et `syncrust-cli`, dépendance normale de `syncrust-mcp` seulement ; JAMAIS dans `syncrust-cli` (contrôle `cargo tree -e normal` en CI) |
+| `syncrust-planif` (v0.5) | Planificateur de tâches de Windows (XML pur, relecture, diagnostic, COM), calendrier, exécutions manquées, moteur de la veille et ses sources ; aucune dépendance vers `syncrust-notif` (les toasts de la veille passent par une fonction injectée) |
+| `syncrust-notif` (v0.5) | toasts, webhooks (ureq), e-mail (lettre) ; implémente le trait `Notificateur` du cœur, injecté par la CLI et le serveur MCP |
 | `syncrust-mcp` | serveur MCP de test, confiné à `--racine` ; profils avec programmes refusés sauf `--autoriser-programmes` ; instantanés VSS refusés sauf `--autoriser-vss` ; chemins réseau refusés sauf préfixe `--racine-reseau \\hote\partage` (contrôle lexical) ; liens : le dernier composant n'est pas suivi par `syncrust_supprimer`, cibles confinées à la racine ; coffre toujours sous `<racine>` ; réponses et erreurs de TOUS les outils sans chemin absolu de la racine (chemins explicites via `relatif`, puis filet `assainir_valeur` qui remplace toute occurrence de la racine, y compris `\\?\`, dans les chaînes renvoyées ; `syncrust_version` renvoie `racine = "."` ; journaux sur disque inchangés) ; `nom_archive` développé, figé, nom simple ; `gauche`, `droite` et `dossier_etat` sont développés puis FIGÉS (chemins résolus, aucun `%` restant) ; `inclusions`, `exclusions` et `versions.exclusions` sont développées puis figées elles aussi (valeurs développées sans environnement) ; un profil dont un chemin, un filtre ou un argument de programme se développe différemment avec et sans environnement est refusé (« variables d'environnement interdites dans un profil MCP ») |
 
 ## Profil v0.2 (`profil.rs`)
@@ -229,12 +246,55 @@ Aucun champ n'est ajouté hors des sections `[distant.gauche]` et `[distant.droi
 - Racine distante lue (gauche ; droite en synchro avec un état de base) : son absence (prouvée : FTP 550, SFTP `NoSuchFile`) est une erreur avant le scan, au plan comme à l'exécution ; jamais un dossier vide. Une droite absente est créée à sa première écriture.
 - L'exécuteur écrit sous le nom déjà présent côté destination (casse, dossiers compris) et tient ses listes de dossiers à jour en place (nombre de listes indépendant du nombre de fichiers) ; la version d'un remplacement ne dépend jamais d'une liste en direct.
 - SFTP : chaque opération est reprise au plus `essais` fois après une coupure (délai dépassé compris), puis erreur fatale ; la source d'un envoi est lue hors du `block_on` (copie SFTP → SFTP).
-- Une erreur fatale d'un emplacement (connexion perdue sans reconnexion possible) abandonne l'exécution (code 3) : actions restantes non exécutées, état de base non enregistré.
+- Une erreur fatale d'un emplacement (connexion perdue sans reconnexion possible) abandonne l'exécution (code 3) : actions restantes non exécutées, état de base mis à jour pour les seules actions réussies.
 - MCP : seuls les serveurs de test (ports exacts) et les préfixes `--hote-distant` sont joignables ; `cle_privee` reste dans la racine ; les serveurs de test n'écoutent que sur 127.0.0.1 ; `syncrust_hote_oublier` n'oublie que l'hôte du serveur SFTP de test démarré.
 - `syncrust.exe` ne contient aucun serveur (`syncrust-serveurs-test` et `rcgen` absents de `cargo tree -p syncrust-cli -e normal`, contrôlé en CI).
 - Le moteur doit être appelé hors de tout runtime asynchrone (un runtime tokio est créé par connexion SFTP) : une future interface devra l'appeler dans `spawn_blocking`.
 
+## Profil v0.5 (`profil_v05.rs`, `config_globale.rs`)
+
+| Section | Rôle |
+|---|---|
+| `id` | identifiant stable, inséré textuellement en tête par `syncrust planifier` (`inserer_id`), jamais par `Profil::sauver` ; clé du verrou et de l'historique (sans `id` : chemin du profil) |
+| `[planification]` | une tâche du Planificateur : calendrier, compte, rattrapage, durée maximale |
+| `[[declencheurs]]` | déclencheurs de la veille : `periodique`, `fichiers`, `peripherique`, `raccourci`, `programme` ; `actif`, `interactif` |
+| `[notifications]` | `quand`, `pas_en_simulation`, `pas_manuel`, `signaler_manquees` ; canaux `toast`, `webhook` (tableau), `email` |
+| `[journal]` | `html`, `texte`, `garder_nombre`, `garder_jours`, `dossier` |
+
+Toutes ces clés sont facultatives et ne sont pas réécrites à leur valeur par défaut. `data\syncrust.toml` (`ConfigGlobale`) porte ce qui est commun aux profils : `[veille]`, `[planificateur]`, `[notifications] aumid`, `[smtp.<nom>]`.
+
+Fichiers écrits sous `data\` : `planif\historique\<id>.jsonl` ; `veille\etat.json`, `veille\manquees.json` (dernière vérification), `veille\volumes.json` (volumes attendus) et `veille\journaux\` ; `journaux\lancement_*.jsonl`.
+
+## Modules v0.5
+
+- **`syncrust-core/src/`** : `journal/` (`schema.rs` : événements version 1 ; `texte.rs` : format v0.4 ; `html.rs` ; `rotation.rs` ; `lecture.rs`), `exclusion.rs` (`VerrouProfil` : mutex `Global\SyncRust.Profil.<empreinte>`), `historique.rs`, `interruption.rs` (échéance, annulation), `notification.rs` (trait `Notificateur`).
+- **`syncrust-planif/src/tache/`** : `xml.rs` (génération pure ; `generer_xml` pour un profil, `generer_xml_veille` pour l'ouverture de session), `lecture.rs` (champs normalisés, `diagnostiquer`), `gestion.rs` (planifier, déplanifier, installer la veille), `com.rs` (`PlanificateurWindows`, un fil COM neuf par opération), `memoire.rs` (faux planificateur des tests).
+- **`syncrust-planif/src/`** : `calendrier.rs` (occurrences, changements d'heure), `manquees.rs` (grâce de 12 min).
+- **`syncrust-planif/src/veille/`** : `moteur.rs` (machine à états pure : événements → décisions), `pilote.rs` (applique les décisions, journal, avis), `service.rs` (`syncrust veille` : sources, rechargement, état), `suivi.rs` (exécutions manquées), sources (`sources_win.rs`, `processus.rs`, `inactivite.rs`, `fichiers.rs`), `executant.rs` (processus enfant `syncrustw run`), `instance.rs` (instance unique, arrêt).
+- **`syncrust-notif/src/`** : `decision.rs`, `gabarit.rs`, `webhook.rs`, `email.rs`, `toast.rs`, `aumid.rs` (inscription sous HKCU, commande explicite seulement).
+- **Volumes attendus** (`veille/volumes.rs`) : par profil, côté et lecteur, gardés sur disque. Le pilote les contrôle juste avant chaque lancement (`VolumesAttendus::controler`), pour les deux côtés et tous les déclencheurs ; la source « fichiers » n'arme et n'adopte jamais un autre volume (`Evenement::VolumeInattendu`, qui annule les demandes en attente). Refusé au lancement, une demande est réessayée comme un profil occupé : elle part au retour du bon disque. Seuls `confirmer_execution` (exécution manuelle) et l'arrivée d'un disque désigné par étiquette ou numéro de série changent un volume attendu. Les tâches du Planificateur n'ont pas ce contrôle.
+- **Suivi des exécutions manquées** : la veille lit toutes les tâches de profil de `[planificateur] dossier`, même celles de profils qu'elle ne surveille pas. Une vérification couvre les occurrences antérieures de plus de 12 min ; la suivante reprend à cette borne, gardée sur disque : une occurrence est signalée une seule fois, même après une relance de la veille.
+- **Tâches de recette MCP** : action `syncrust-mcp.exe --racine … <options de confinement> [--recepteurs-test http,smtp,smtps] --executer "<profil>"`. Les ports sont ceux des récepteurs démarrés à l'enregistrement ; le diagnostic reprend ceux de la tâche (l'arrêt des récepteurs ne la rend pas `modifiee`). `--serveurs-test` et `--autoriser-planificateur` ne sont jamais recopiés.
+
+## Invariants v0.5
+
+- Jamais deux exécutions simultanées d'un même profil : verrou nommé, pris avant toute action ; occupé = code 3 sans aucune action.
+- Une exécution interrompue (durée maximale, annulation) s'arrête entre deux actions : aucun fichier à moitié écrit.
+- État de base (synchro) après un arrêt ou une erreur, quelle qu'en soit la cause : ancien état + effets des actions réussies (`etat::EtatEnCours`), jamais une action non faite. Avant la première suppression, un état provisoire SANS les éléments à supprimer est enregistré (processus tué) ; s'il ne peut pas l'être, aucune suppression n'est faite (code 3). Dans le doute (connexion perdue pendant une suppression), l'entrée est retirée : un élément peut réapparaître, jamais être effacé à tort. Une destination archive n'est pas concernée (pas de synchro).
+- Le JSONL est écrit au fil de l'eau et porte `v` sur chaque ligne. Les rendus texte (format v0.4) et HTML en dérivent. Le HTML ne charge aucune ressource et n'exécute aucun script.
+- Le dossier des journaux en usage et l'historique du profil, s'ils sont dans un côté, sont écartés des DEUX côtés du scan (`en_usage.rs`) : seulement les fichiers au nom exact d'un journal, jamais les autres fichiers du dossier. Sous confinement, le dossier des journaux est contrôlé liens résolus.
+- La rotation ne supprime que des journaux du profil au nom exact, jamais le journal en cours, jamais à travers un lien.
+- Une notification n'est jamais bloquante et ne change pas le code de retour. Aucune variable d'environnement dans un gabarit. Aucun secret au journal (URL réduite, jeton masqué).
+- SMTP : jamais de repli en clair après une demande de STARTTLS ; jamais d'authentification sur une connexion en clair.
+- Le mot de passe Windows d'une tâche n'est jamais stocké, journalisé ni transmis au MCP.
+- SyncRust ne modifie ni ne supprime jamais une tâche sans `<Data>` SyncRust, ni la tâche de veille d'un autre utilisateur.
+- La veille n'exécute que des profils ; elle ne relance jamais une exécution manquée (rattrapage confié à Windows) et n'a aucun canal d'entrée hors de l'événement d'arrêt.
+- Le registre n'est écrit que par `syncrust notifications enregistrer` et `desenregistrer` (une clé sous HKCU).
+- Le MCP ne touche qu'à `\SyncRust\Tests`, et ses tâches s'exécutent sous le confinement du serveur ; ses notifications ne joignent que 127.0.0.1, aux ports des récepteurs de test.
+- `syncrust-core` n'a aucune dépendance réseau ni de surveillance de fichiers (contrôlé en CI).
+
 ## Reporté
+- v0.5 reportés : volumes sans lettre, déclencheur « arrêt de la session », icône de la veille (v0.6), exécution manquée notifiée par webhook ou e-mail.
 - DPAPI pour la protection du coffre ; numéro de série matériel (`HWSERIAL`) ; copie des flux de données alternatifs en lecture de sauvegarde.
 - v0.4 reportés : plage de ports du mode actif, transferts parallèles, liens SFTP, lecture seule distante, ZIP vers un serveur, commandes de hachage des serveurs (`HASH`, `XSHA256`).
 - Plus tard : base d'intégrité, delta, sauvegarde rapide, arbre de sélection, filtres temporels.

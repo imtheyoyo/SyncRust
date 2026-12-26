@@ -1,5 +1,63 @@
 # Journal des modifications
 
+## 0.5.0 (non publiée)
+
+Planification, veille, journaux et notifications. Un profil v0.1 à v0.4 se lit, se réécrit et s'exécute à l'identique ; seul le format de journal par défaut change (JSON Lines et HTML au lieu du texte ; `[journal] texte = true` rétablit le `.log`).
+
+### Moteur
+- Profil : clé `id`, sections `[planification]`, `[[declencheurs]]`, `[notifications]` (`toast`, `webhook`, `email`) et `[journal]`. Configuration globale facultative `data\syncrust.toml` (`[veille]`, `[planificateur]`, `[notifications]`, `[smtp.<nom>]`).
+- Journal structuré `.jsonl` (schéma versionné, écrit au fil de l'eau), page `.html` autonome sans script ni ressource externe, texte v0.4 en option ; rotation `garder_nombre` et `garder_jours`, désactivée par défaut.
+- Exécution unique : verrou nommé par profil, valable entre la ligne de commande, les tâches, la veille et le serveur MCP. Un profil occupé donne le code 3 sans aucune action.
+- Durée maximale (`duree_max_min`, `--duree-max`) et Ctrl+C : arrêt entre deux actions, code 3.
+- Versions `$SRV$` (toutes versions précédentes) : avec `max_versions`, plusieurs sauvegardes du même fichier dans la même seconde pouvaient supprimer la version la plus récente. Un numéro libéré par la purge n'est plus repris.
+- Synchronisation arrêtée ou en erreur (durée maximale, Ctrl+C, `max_erreurs`, connexion perdue, processus tué) : l'état de base retient désormais les actions réussies. Auparavant (toutes versions), un fichier dont la suppression avait été propagée, puis restauré à la même date, était effacé au passage suivant. Si l'état de base ne peut pas être enregistré, aucune suppression n'est propagée (code 3).
+- Synchronisation en erreur à chaque passage : un fichier supprimé des deux côtés, ou exclu par un filtre, restait dans l'état de base ; restauré ou de nouveau inclus d'un seul côté, il était effacé. Il est maintenant oublié dès le début de l'exécution (disque et distant).
+- Synchronisation distante avec `copie.verifier` : connexion perdue entre la mise en version de l'ancien fichier et la mise en place du nouveau, la destination absente ne passe plus pour supprimée.
+- `data\syncrust.toml` illisible : l'exécution a lieu avec les valeurs par défaut (fichier ignoré en entier, donc aucun compte SMTP), avec un avertissement et le code 1.
+- `planifier` refuse d'ajouter l'identifiant au profil pendant une de ses exécutions.
+- Historique des exécutions par profil (`data\planif\historique\<id>.jsonl`).
+- Journaux et historique rangés dans un dossier synchronisé : jamais copiés, supprimés ni en conflit, des deux côtés (un miroir supprimait le journal en cours). Les autres fichiers du dossier des journaux restent traités. Leur nombre est donné par un avertissement au journal, sans effet sur le code de retour. Un journal disparu pendant l'exécution donne un avertissement.
+- Profil `elevation = "toujours"` lancé dans une console : la première passe, avant la relance en administrateur, n'est ni notifiée comme un échec ni inscrite à l'historique.
+
+### Planificateur de tâches et veille (`syncrust-planif`)
+- Une tâche par profil dans `\SyncRust` : quotidien, hebdomadaire, mensuel, une fois, ouverture de session, répétition ; comptes connecté, avec mot de passe (jamais enregistré par SyncRust) ou sans mot de passe. Diagnostic et réparation ; une tâche étrangère n'est jamais modifiée.
+- Veille : déclencheurs périodique, fichiers, périphérique, raccourci clavier, programme ; file d'attente, rechargement des profils, une seule veille par dossier de données et par session.
+- Ouverture de session : `syncrust veille installer` crée la tâche `\SyncRust\Veille`, `desinstaller` la supprime.
+- Exécutions manquées (rien dans les 12 minutes) signalées par `syncrust taches verifier` et par la veille, une seule fois chacune, avec un toast si `signaler_manquees = true`.
+- Toasts de la veille : début d'une exécution interactive, exécution manquée, raccourci refusé par Windows, volume arrivé sous une autre lettre.
+- Correctifs de la relecture indépendante :
+  - déclencheur « fichiers » : les données de SyncRust sous le dossier surveillé ne repoussent plus sans fin le lancement ; attente de calme plafonnée ; une modification faite pendant une exécution est sauvegardée ensuite (un passage de contrôle en synchro) ;
+  - dossier absent ou volume débranché : surveillance rétablie d'elle-même, avec une exécution ;
+  - **autre disque à la même lettre** : plus aucune exécution automatique du profil (tous les déclencheurs, raccourci compris), ni surveillance, ni adoption du disque ; les demandes en attente sont annulées. Le disque attendu de chaque côté est gardé dans `data\veille\volumes.json`. Levé au retour du bon disque ou après un `syncrust run` manuel. Auparavant, un miroir pouvait partir sur un autre disque et y supprimer des fichiers ;
+  - dossier absent au démarrage, sur un volume jamais vu : surveillé à son arrivée avec un avertissement, sans exécution immédiate ;
+  - lancement refusé (profil occupé) : reprogrammé au lieu d'être oublié ;
+  - profil dupliqué (même `id`) : la tâche de l'original n'est plus remplacée ni supprimée, et la copie ne prend plus sa place dans la veille ;
+  - `taches reparer` ne détourne plus les tâches d'une autre installation (`autre_installation`) ; un profil illisible, sur un lecteur débranché, ou absent avec l'exécutable de la tâche, n'est plus « orphelin » (`illisible`) ;
+  - `taches reparer` continue après un profil en échec, et rend alors le code 1 ;
+  - changement de `file_attente` en cours de route : la file avance ;
+  - déclencheur périphérique refusé si aucun côté du profil n'est sur le volume arrivé ; la bonne lettre donnée dans la minute n'est plus prise pour un doublon ;
+  - rechargement d'un profil : `au_demarrage` n'est plus rejoué, les programmes déjà lancés restent connus ;
+  - une planification en erreur n'arrête plus la recherche des exécutions manquées des autres profils ; une tâche jamais exécutée n'affiche plus le 30/11/1999.
+
+### Notifications (`syncrust-notif`)
+- Toasts Windows (identifiant inscrit par la commande `syncrust notifications enregistrer` seulement), webhooks (réessais, jeton et URL dans le coffre, aucune redirection), e-mail (STARTTLS ou TLS, journal joint en ZIP).
+- Un échec est écrit au journal, sans secret, et ne change jamais le code de retour. La réponse du serveur n'est pas citée quand la requête porte un secret du coffre.
+- `jeton_coffre` refusé sur `http://` hors boucle locale (jeton en clair).
+- Dépendances : `notify`, `roxmltree`, `ureq` (épinglé à 3.5.0), `lettre`.
+
+### CLI
+- Second exécutable `syncrustw.exe`, sans console, pour les tâches et la veille ; il est ajouté à l'archive de la release.
+- Commandes `planifier`, `deplanifier`, `taches`, `veille`, `journal`, `notifications` ; options `--declencheur`, `--donnees`, `--duree-max` et `--interactif` de `run`.
+
+### Serveur MCP et serveurs de test
+- Option `--autoriser-planificateur`, coupée par défaut : tâches réelles dans `\SyncRust\Tests` seulement, exécutées avec le confinement du serveur (`--executer`).
+- Récepteurs HTTP et SMTP de test sur 127.0.0.1, seules destinations permises aux notifications ; leurs ports sont transmis aux tâches de recette (`--recepteurs-test`).
+- Nouveaux outils pour les journaux, le verrou, le Planificateur, la veille (horloge simulée, événements injectés) et les notifications ; `syncrust_creer_profil` accepte `planification`, `declencheurs`, `notifications` et `journal`.
+
+### Documentation
+- README, ARCHITECTURE et recette `docs/recette/RECETTE_v0.5.0.html` (39 tests, dont 6 à faire par l'utilisateur).
+- Limites connues : veille dans une session ouverte seulement, volumes sans lettre non détectés, exécution manquée notifiée par toast seulement.
+
 ## 0.4.0 (13/12/2026)
 
 Emplacements distants : `gauche` et `droite` peuvent être une URL `ftp://`, `ftpes://` (TLS explicite), `ftps://` (TLS implicite) ou `sftp://`. Un profil sans URL suit exactement le chemin de la v0.3 ; toutes les options nouvelles ont une valeur par défaut.

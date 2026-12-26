@@ -245,6 +245,28 @@ pub fn coffre_pour_profil(profil: &Profil) -> Result<Option<Arc<Coffre>>, String
     Ok(Some(Arc::new(c)))
 }
 
+/// Ouvre le coffre du profil (protection d'après `profil.secrets`), sans
+/// condition.
+pub fn ouvrir_pour_profil(profil: &Profil) -> Result<Arc<Coffre>, String> {
+    let dossier = dossier_secrets()
+        .ok_or_else(|| "dossier de l'exécutable introuvable (data\\secrets)".to_string())?;
+    Ok(Arc::new(ouvrir_dossier(
+        &dossier,
+        profil.secrets.protection.into(),
+    )?))
+}
+
+/// Vrai si les notifications du profil citent des entrées du coffre
+/// (`url_coffre`, `jeton_coffre`, compte SMTP authentifié).
+pub fn notifications_citent_des_secrets(
+    profil: &Profil,
+    config: &syncrust_core::ConfigGlobale,
+) -> bool {
+    syncrust_planif::tache::gestion::secrets_cites(profil, Some(config))
+        .iter()
+        .any(|s| *s == "webhook" || *s == "SMTP")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

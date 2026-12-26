@@ -13,9 +13,13 @@ path = "src/main.rs"
 [dependencies]
 syncrust-core = { path = "../syncrust-core" }
 syncrust-distant = { path = "../syncrust-distant" }
+# v0.5 : Planificateur (option --autoriser-planificateur), veille, notifications.
+syncrust-planif = { path = "../syncrust-planif" }
+syncrust-notif = { path = "../syncrust-notif" }
 # Serveurs de test (option --serveurs-test) : jamais dans syncrust.exe.
 syncrust-serveurs-test = { path = "../syncrust-serveurs-test" }
 serde_json.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

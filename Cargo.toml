@@ -7,10 +7,12 @@ members = [
   "crates/syncrust-mcp",
   "crates/syncrust-distant",
   "crates/syncrust-serveurs-test",
+  "crates/syncrust-planif",
+  "crates/syncrust-notif",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/imtheyoyo/syncrust"
@@ -68,6 +70,27 @@ tokio = { version = "1.47", default-features = false, features = ["rt", "net", "
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7.1"
 sha2 = "0.11"
+# v0.5 : planification, veille, notifications (docs/PLAN_v0.5.md §2). Toutes
+# les dépendances de la version sont déclarées ici par le lot 0 : les lots
+# suivants ne touchent plus au verrou. Aucune n'entre dans `syncrust-core`
+# (contrôle de la CI).
+# Surveillance des fichiers (veille). 9.x exige Rust 1.91 (MSRV dépassée).
+notify = { version = "8.2", default-features = false }
+# SMTP synchrone (sans tokio ni native-tls) : rustls + ring, racines de la plateforme.
+lettre = { version = "0.11.26", default-features = false, features = [
+  "builder",
+  "smtp-transport",
+  "rustls",
+  "ring",
+  "rustls-platform-verifier",
+  "hostname",
+] }
+# Webhooks. Épinglé : 3.6 exige rustls >= 0.23.48 (incompatible avec l'épinglage
+# ci-dessous) et sa fonction `rustls` active aws-lc-rs. Sans fournisseur : ring
+# est passé explicitement. À désépingler avec rustls (risque R15).
+ureq = { version = "=3.5.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+# Relecture du XML des tâches du Planificateur (diagnostic).
+roxmltree = "0.21"
 # Serveurs de test seulement (jamais dans syncrust.exe, contrôle en CI).
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
 

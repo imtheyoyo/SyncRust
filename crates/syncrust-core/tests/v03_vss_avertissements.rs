@@ -49,7 +49,7 @@ fn toujours_non_active_execution_reelle_avertit_dans_le_rapport() {
     assert_eq!(code_retour(&r), 1);
     // Le fichier est copié quand même (lecture directe) et le journal le dit.
     assert!(t.path().join("d/a.txt").exists());
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains("AVERTISSEMENT") && journal.contains("VSS"));
 }
 
@@ -80,7 +80,7 @@ fn si_verrouille_reste_au_journal_seulement() {
     let r = lancer_avec_options(&p, false, &t.path().join("j"), &options()).unwrap();
     assert!(r.avertissements.is_empty(), "{:?}", r.avertissements);
     assert_eq!(code_retour(&r), 0);
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains("AVERTISSEMENT") && journal.contains("VSS"));
 }
 

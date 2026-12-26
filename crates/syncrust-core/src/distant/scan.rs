@@ -309,6 +309,9 @@ pub fn parcourir_arborescence(e: &mut dyn Emplacement, filtre: &Filtre) -> Resul
         pile: vec![(String::new(), 0)],
     };
     while let Some((dossier, profondeur)) = p.pile.pop() {
+        // Échéance et annulation (v0.5) : avant chaque dossier, si le moteur
+        // en a activé une pour ce fil. Jamais de liste partielle renvoyée.
+        crate::interruption::verifier_scan()?;
         match e.lister_dossier(&dossier) {
             Ok(elements) => p.traiter_dossier(&dossier, profondeur, elements),
             Err(x) if x.fatale || dossier.is_empty() => {

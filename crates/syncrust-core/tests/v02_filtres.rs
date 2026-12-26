@@ -152,7 +152,7 @@ fn variable_du_profil_dans_droite() {
     let annee = chrono::Local::now().format("%Y").to_string();
     assert_eq!(r.copies, 1);
     assert!(b.d.join("sauv_essai").join(&annee).join("a.txt").exists());
-    let journal = fs::read_to_string(r.journal.as_ref().unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(r.journal.as_ref().unwrap()).unwrap();
     assert!(journal.contains(&format!(
         "Droite : {}",
         b.d.join("sauv_essai").join(&annee).display()

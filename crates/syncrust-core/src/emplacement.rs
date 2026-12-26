@@ -21,6 +21,7 @@
 use crate::erreur::Result;
 use crate::executer::Rapport;
 use crate::filtre::Filtre;
+use crate::interruption::{controler_action, Interruption};
 use crate::journal::Journal;
 use crate::plan::{Action, Plan};
 use crate::profil::{ModeCompression, Profil};
@@ -369,6 +370,30 @@ pub fn executer_vers_emplacement(
     lecteur: &LecteurSource,
     dest: &mut dyn Emplacement,
 ) -> Rapport {
+    executer_vers_emplacement_interruptible(
+        p,
+        plan,
+        simulation,
+        j,
+        lecteur,
+        dest,
+        &Interruption::aucune(),
+    )
+}
+
+/// Comme [`executer_vers_emplacement`], avec contrôle de l'échéance et de
+/// l'annulation avant chaque action (v0.5) : en cas d'arrêt, les actions
+/// restantes ne sont pas exécutées et `dest.abandonner` est appelé (une
+/// archive en cours n'est pas mise en place).
+pub fn executer_vers_emplacement_interruptible(
+    p: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    j: &mut Journal,
+    lecteur: &LecteurSource,
+    dest: &mut dyn Emplacement,
+    interruption: &Interruption,
+) -> Rapport {
     let mut r = Rapport {
         simulation,
         ..Rapport::default()
@@ -378,6 +403,10 @@ pub fn executer_vers_emplacement(
     }
     let racine_lecture = lecteur.racine_lecture(&p.gauche);
     for (rang, action) in plan.actions.iter().enumerate() {
+        if let Some(msg) = controler_action(interruption, j, plan.actions.len() - rang) {
+            r.abandon = Some(msg);
+            break;
+        }
         match action {
             Action::CopierGaucheVersDroite(c) => {
                 copier(p, &racine_lecture, c, simulation, lecteur, dest, &mut r, j)

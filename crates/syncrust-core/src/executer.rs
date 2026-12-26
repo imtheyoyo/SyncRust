@@ -1,21 +1,23 @@
 //! Exécution du plan sur le disque (ou simulation sans aucune écriture).
 
-use crate::etat;
+use crate::etat::{self, EtatEnCours};
+use crate::interruption::{controler_action, Interruption};
 use crate::journal::Journal;
 use crate::liens;
 use crate::plan::{Action, Plan};
 use crate::profil::{Copie, EmplacementVersions, Mode, Profil};
-use crate::scan::joindre;
+use crate::scan::{joindre, secondes_unix};
 use crate::securite;
 use crate::session::Session;
 use crate::verrous::{ContenuCopie, LecteurSource, Niveau, OrigineLecture};
 use crate::versions;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Bilan d'une exécution.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -44,8 +46,17 @@ pub struct Rapport {
     /// au journal (« Vérification de x échouée (tentative 1/3) »). Même règle
     /// pour l'exécuteur disque et l'exécuteur générique (distant).
     pub verifications_echouees: usize,
-    /// Fichier de journal écrit, le cas échéant.
+    /// Fichier de journal écrit, le cas échéant : depuis la v0.5, le JSON
+    /// Lines (format natif) ; voir aussi `journal_html` et `journal_texte`.
     pub journal: Option<std::path::PathBuf>,
+    /// Rendu HTML du journal (v0.5), s'il a été produit.
+    pub journal_html: Option<std::path::PathBuf>,
+    /// Rendu texte v0.4 du journal (v0.5, `[journal] texte = true`).
+    pub journal_texte: Option<std::path::PathBuf>,
+    /// Origine de l'exécution (v0.5).
+    pub declencheur: crate::session::Declenchement,
+    /// Durée de l'exécution en millisecondes (v0.5).
+    pub duree_ms: u64,
     /// Liens symboliques et jonctions recréés (ou à recréer, en simulation).
     pub liens_copies: usize,
     /// Liens physiques recréés à destination.
@@ -109,6 +120,8 @@ struct Contexte<'a> {
     copieur: Option<&'a Copieur<'a>>,
     session: &'a Session,
     lecteur: LecteurSource<'a>,
+    /// État de base tenu à jour action par action (synchro).
+    etat: RefCell<EtatEnCours>,
     /// Suppressions prévues par le plan, par côté (chemins relatifs) : sert à
     /// prédire, en simulation, quels dossiers seront réellement supprimés.
     prevues_gauche: BTreeSet<&'a str>,
@@ -219,7 +232,8 @@ impl Contexte<'_> {
 }
 
 /// Exécute le plan. En simulation, rien n'est écrit sur le disque.
-/// En mode synchro, l'état de base est mis à jour si tout s'est bien passé.
+/// En mode synchro, l'état de base est recalculé si tout s'est bien passé,
+/// sinon mis à jour pour les seules actions réussies ([`EtatEnCours`]).
 ///
 /// Gère la vérification après copie (`profil.copie`), les versions
 /// (`profil.versions`) et l'abandon au-delà de `profil.garde.max_erreurs`.
@@ -238,7 +252,39 @@ pub fn executer_session(
     journal: &mut Journal,
     session: &Session,
 ) -> Rapport {
-    executer_interne(profil, plan, simulation, journal, session, None)
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        session,
+        None,
+        &Interruption::aucune(),
+    )
+}
+
+/// Comme [`executer_session`], avec contrôle de l'échéance et de
+/// l'annulation avant chaque action (v0.5). Une action commencée se termine ;
+/// en cas d'arrêt, les actions restantes ne sont pas exécutées, l'abandon est
+/// au rapport (code 3) et l'état de base n'enregistre que les actions
+/// réussies.
+pub fn executer_session_interruptible(
+    profil: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    journal: &mut Journal,
+    session: &Session,
+    interruption: &Interruption,
+) -> Rapport {
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        session,
+        None,
+        interruption,
+    )
 }
 
 /// Comme [`executer`], avec une fonction de copie fournie (tests de corruption).
@@ -257,6 +303,29 @@ pub fn executer_avec_copieur(
         journal,
         &Session::locale(profil),
         Some(copieur),
+        &Interruption::aucune(),
+    )
+}
+
+/// Comme [`executer_avec_copieur`], avec une [`Interruption`] (tests de
+/// l'échéance et de l'annulation : le copieur peut déclencher l'arrêt).
+#[doc(hidden)]
+pub fn executer_avec_copieur_interruptible(
+    profil: &Profil,
+    plan: &Plan,
+    simulation: bool,
+    journal: &mut Journal,
+    copieur: &Copieur<'_>,
+    interruption: &Interruption,
+) -> Rapport {
+    executer_interne(
+        profil,
+        plan,
+        simulation,
+        journal,
+        &Session::locale(profil),
+        Some(copieur),
+        interruption,
     )
 }
 
@@ -267,6 +336,7 @@ fn executer_interne(
     journal: &mut Journal,
     session: &Session,
     copieur: Option<&Copieur<'_>>,
+    interruption: &Interruption,
 ) -> Rapport {
     let prevues = |gauche: bool| -> BTreeSet<&str> {
         plan.actions
@@ -278,12 +348,15 @@ fn executer_interne(
             })
             .collect()
     };
+    let mut etat = EtatEnCours::charger(profil, simulation);
+    etat.oublier_absents(plan);
     let ctx = Contexte {
         profil,
         simulation,
         copieur,
         session,
         lecteur: LecteurSource::nouveau(&profil.verrous, &session.instantanes),
+        etat: RefCell::new(etat),
         prevues_gauche: prevues(true),
         prevues_droite: prevues(false),
     };
@@ -294,7 +367,33 @@ fn executer_interne(
     for avert in &plan.avertissements {
         journal.avertissement(avert);
     }
+    let mut suppressions_commencees = false;
     for (rang, action) in plan.actions.iter().enumerate() {
+        // Échéance et annulation : entre deux actions, jamais au milieu d'une
+        // copie (temporaire puis renommage).
+        if let Some(msg) = controler_action(interruption, journal, plan.actions.len() - rang) {
+            r.abandon = Some(msg);
+            break;
+        }
+        if !suppressions_commencees
+            && matches!(
+                action,
+                Action::SupprimerGauche(_) | Action::SupprimerDroite(_)
+            )
+        {
+            suppressions_commencees = true;
+            if let Err(e) = ctx.etat.borrow_mut().avant_suppressions(profil, plan) {
+                let msg =
+                    format!("État de base non enregistrable ({e}) : aucune suppression propagée");
+                journal.erreur(&msg);
+                journal.info(&format!(
+                    "{} action(s) non exécutée(s)",
+                    plan.actions.len() - rang
+                ));
+                r.abandon = Some(msg);
+                break;
+            }
+        }
         match action {
             Action::CopierGaucheVersDroite(c) => copier(
                 &ctx,
@@ -390,12 +489,15 @@ fn executer_interne(
         journal.avertissement(&a);
         r.avertissements.push(a);
     }
-    if profil.mode == Mode::Synchro && !simulation && r.erreurs.is_empty() && r.abandon.is_none() {
-        if let Err(e) = etat::enregistrer_apres_execution(profil, plan) {
-            let msg = format!("Mise à jour de l'état de base impossible : {e}");
-            journal.erreur(&msg);
-            r.erreurs.push(msg);
-        }
+    if profil.mode == Mode::Synchro && !simulation {
+        let tout_reussi = r.erreurs.is_empty() && r.abandon.is_none();
+        r.erreurs.extend(etat::cloturer(
+            profil,
+            &ctx.etat.borrow(),
+            tout_reussi,
+            journal,
+            || etat::enregistrer_apres_execution(profil, plan),
+        ));
     }
     journal.info(&format!(
         "Résumé : {} copie(s), {} suppression(s), {} dossier(s) créé(s), {} octet(s), {} version(s), {} conflit(s), {} erreur(s)",
@@ -510,6 +612,11 @@ fn est_fichier(chemin: &Path) -> bool {
     fs::symlink_metadata(chemin).is_ok_and(|m| m.is_file())
 }
 
+/// L'absence du chemin est-elle prouvée ? (Accès refusé : non.)
+fn absent(chemin: &Path) -> bool {
+    matches!(fs::symlink_metadata(chemin), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 /// Écrit dans le journal les lignes produites par le lecteur de sources.
 fn vider_messages_lecteur(ctx: &Contexte, journal: &mut Journal) {
     for m in ctx.lecteur.vider_messages() {
@@ -561,6 +668,9 @@ fn copier(
         Ok(succes) => {
             r.copies += 1;
             r.octets += succes.octets;
+            ctx.etat
+                .borrow_mut()
+                .fichier(chemin, succes.octets, secondes_unix(succes.mtime));
             if succes.origine == OrigineLecture::Instantane {
                 r.lus_depuis_instantane += 1;
             }
@@ -571,7 +681,19 @@ fn copier(
                 purger_versions(ctx, dst_cote, chemin, r, journal);
             }
         }
-        Err(EchecCopie::Verification(essais)) => {
+        Err(echec) => {
+            // Ancien contenu resté dans sa version (remise en place
+            // impossible) : la destination ne doit pas passer pour supprimée.
+            if absent(&dst) {
+                ctx.etat.borrow_mut().retirer(chemin);
+            }
+            let EchecCopie::Verification(essais) = echec else {
+                return erreur(
+                    r,
+                    journal,
+                    format!("Copie de {chemin} impossible : {echec}"),
+                );
+            };
             r.verifications_echouees += 1;
             erreur(
                 r,
@@ -582,7 +704,6 @@ fn copier(
                 ),
             );
         }
-        Err(e) => erreur(r, journal, format!("Copie de {chemin} impossible : {e}")),
     }
 }
 
@@ -639,6 +760,8 @@ impl From<io::Error> for EchecCopie {
 
 struct SuccesCopie {
     octets: u64,
+    /// Date posée sur la destination (celle du contenu lu).
+    mtime: SystemTime,
     /// D'où le contenu a été lu (instantané VSS, sauvegarde…).
     origine: OrigineLecture,
     /// Tentatives de lecture de la dernière copie (1 = du premier coup).
@@ -803,6 +926,7 @@ fn copier_fichier(
         }
         Ok(SuccesCopie {
             octets: contenu.octets,
+            mtime: contenu.mtime,
             origine: contenu.origine,
             tentatives: contenu.tentatives,
             version,
@@ -843,6 +967,7 @@ fn creer_dossier(
     match fs::create_dir_all(&dst) {
         Ok(()) => {
             r.dossiers_crees += 1;
+            ctx.etat.borrow_mut().dossier(chemin);
             if ctx.session.securite.actif {
                 let src = joindre(ctx.racine_lecture(src_cote), chemin);
                 if let Err(m) = securite::appliquer(&src, &dst, &ctx.session.securite) {
@@ -889,7 +1014,14 @@ fn copier_lien(
     // Les cibles absolues sont réécrites par rapport aux racines VIVANTES.
     let racines = (ctx.racine_ecriture(src_cote), ctx.racine_ecriture(dst_cote));
     match liens::copier_lien(&src, &dst, racines, ctx.profil.liens.corriger_cible) {
-        Ok(_) => r.liens_copies += 1,
+        Ok(_) => {
+            r.liens_copies += 1;
+            // Le lien vu de la gauche : la source, ou celui qui vient d'y être écrit.
+            let gauche = if src_cote == Cote::Gauche { &src } else { &dst };
+            if let Ok(Some(l)) = liens::lire_lien(gauche) {
+                ctx.etat.borrow_mut().lien(chemin, &l);
+            }
+        }
         Err(m) => erreur(r, journal, format!("Lien {chemin} impossible : {m}")),
     }
 }
@@ -987,7 +1119,10 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
             return;
         }
         match liens::supprimer_lien(&cible) {
-            Ok(()) => r.suppressions += 1,
+            Ok(()) => {
+                r.suppressions += 1;
+                ctx.etat.borrow_mut().retirer(chemin);
+            }
             Err(e) => erreur(
                 r,
                 journal,
@@ -1037,14 +1172,20 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
                 }
                 r.suppressions += 1;
                 r.versions_creees += 1;
+                ctx.etat.borrow_mut().retirer(chemin);
                 journal.detail(&format!("Version conservée : {}", v.display()));
                 purger_versions(ctx, cote, chemin, r, journal);
             }
-            Err(e) => erreur(
-                r,
-                journal,
-                format!("Suppression de {chemin} impossible : {e}"),
-            ),
+            Err(e) => {
+                if absent(&cible) {
+                    ctx.etat.borrow_mut().retirer(chemin);
+                }
+                erreur(
+                    r,
+                    journal,
+                    format!("Suppression de {chemin} impossible : {e}"),
+                )
+            }
         }
         return;
     }
@@ -1054,7 +1195,10 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
         Err(e) => Err(e),
     };
     match res {
-        Ok(()) => r.suppressions += 1,
+        Ok(()) => {
+            r.suppressions += 1;
+            ctx.etat.borrow_mut().retirer(chemin);
+        }
         // Dossier orphelin dont le contenu est exclu ou ignoré : il est conservé,
         // sans erreur ni avertissement (sinon le code de retour ne serait jamais 0).
         Err(e) if est_dossier && e.kind() == io::ErrorKind::DirectoryNotEmpty => {
@@ -1062,11 +1206,17 @@ fn supprimer(ctx: &Contexte, cote: Cote, chemin: &str, r: &mut Rapport, journal:
                 "Dossier conservé (il contient des éléments exclus ou ignorés) : {chemin}"
             ));
         }
-        Err(e) => erreur(
-            r,
-            journal,
-            format!("Suppression de {chemin} impossible : {e}"),
-        ),
+        Err(e) => {
+            // Déjà absent (supprimé entre-temps) : supprimé des deux côtés.
+            if absent(&cible) {
+                ctx.etat.borrow_mut().retirer(chemin);
+            }
+            erreur(
+                r,
+                journal,
+                format!("Suppression de {chemin} impossible : {e}"),
+            )
+        }
     }
 }
 

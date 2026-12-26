@@ -314,7 +314,7 @@ fn par_fichier_chiffre_aes() {
         .windows(10)
         .any(|w| w == b"confidenti".as_slice()));
     // Le mot de passe n'apparaît nulle part dans le journal.
-    let journal = fs::read_to_string(r.journal.unwrap()).unwrap();
+    let journal = syncrust_core::journal::lire_texte(&r.journal.unwrap()).unwrap();
     assert!(
         !journal.contains(MDP) && journal.contains("AES-256"),
         "{journal}"

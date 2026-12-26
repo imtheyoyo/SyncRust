@@ -22,3 +22,5 @@ getrandom.workspace = true
 tempfile.workspace = true
 # Client FTP réel du lot C : essais d'interopérabilité avec le serveur de test.
 suppaftp.workspace = true
+# Clients réels des récepteurs HTTP et SMTP (dev seulement, jamais livrés).
+lettre.workspace = true

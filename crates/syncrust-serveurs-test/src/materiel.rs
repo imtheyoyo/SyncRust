@@ -25,8 +25,9 @@ use zeroize::Zeroizing;
 pub(crate) const UTILISATEUR_FTP: &str = "ftptest";
 pub(crate) const UTILISATEUR_SFTP: &str = "sftptest";
 pub(crate) const UTILISATEUR_SFTP_NUE: &str = "sftpnue";
+pub(crate) const UTILISATEUR_SMTP: &str = "smtptest";
 
-fn es(e: impl std::fmt::Display) -> io::Error {
+pub(crate) fn es(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
@@ -44,7 +45,7 @@ pub(crate) fn sha256_hex(octets: &[u8]) -> String {
 }
 
 /// Écrit un fichier privé (lisible par son propriétaire seulement sous Unix).
-fn ecrire_prive(chemin: &Path, contenu: &[u8]) -> io::Result<()> {
+pub(crate) fn ecrire_prive(chemin: &Path, contenu: &[u8]) -> io::Result<()> {
     if let Some(p) = chemin.parent() {
         std::fs::create_dir_all(p)?;
     }
@@ -187,6 +188,7 @@ pub(crate) struct Secrets {
     pub sftp: Zeroizing<String>,
     pub phrase: Zeroizing<String>,
     pub sftp_nue: Zeroizing<String>,
+    pub smtp: Zeroizing<String>,
 }
 
 fn valeur<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
@@ -197,8 +199,11 @@ fn valeur<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
 }
 
 /// Relit les secrets persistants, ou les génère (24 caractères aléatoires).
+/// Le mot de passe SMTP, ajouté en v0.5, est complété seul dans un fichier
+/// existant (les autres secrets ne changent pas).
 pub(crate) fn secrets(dossier_etat: &Path) -> io::Result<Secrets> {
     let chemin = dossier_etat.join("comptes.txt");
+    let mut base = None;
     if let Ok(texte) = std::fs::read_to_string(&chemin) {
         if let (Some(a), Some(b), Some(c), Some(d)) = (
             valeur(&texte, "ftp"),
@@ -206,24 +211,32 @@ pub(crate) fn secrets(dossier_etat: &Path) -> io::Result<Secrets> {
             valeur(&texte, "phrase"),
             valeur(&texte, "sftp_nue"),
         ) {
-            return Ok(Secrets {
+            let smtp = valeur(&texte, "smtp").map(|v| Zeroizing::new(v.to_string()));
+            let complet = smtp.is_some();
+            let s = Secrets {
                 ftp: Zeroizing::new(a.to_string()),
                 sftp: Zeroizing::new(b.to_string()),
                 phrase: Zeroizing::new(c.to_string()),
                 sftp_nue: Zeroizing::new(d.to_string()),
-            });
+                smtp: smtp.unwrap_or_else(|| chaine_aleatoire(24)),
+            };
+            if complet {
+                return Ok(s);
+            }
+            base = Some(s);
         }
     }
-    let s = Secrets {
+    let s = base.unwrap_or_else(|| Secrets {
         ftp: chaine_aleatoire(24),
         sftp: chaine_aleatoire(24),
         phrase: chaine_aleatoire(24),
         sftp_nue: chaine_aleatoire(24),
-    };
+        smtp: chaine_aleatoire(24),
+    });
     let texte = Zeroizing::new(format!(
         "# Comptes des serveurs de test (127.0.0.1 seulement) : valeurs aléatoires.\n\
-         ftp={}\nsftp={}\nphrase={}\nsftp_nue={}\n",
-        *s.ftp, *s.sftp, *s.phrase, *s.sftp_nue
+         ftp={}\nsftp={}\nphrase={}\nsftp_nue={}\nsmtp={}\n",
+        *s.ftp, *s.sftp, *s.phrase, *s.sftp_nue, *s.smtp
     ));
     ecrire_prive(&chemin, texte.as_bytes())?;
     Ok(s)
