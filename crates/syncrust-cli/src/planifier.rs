@@ -103,6 +103,14 @@ pub(crate) fn config() -> Result<ConfigGlobale, String> {
 /// Action des tâches : `syncrustw.exe` à côté de l'exécutable courant (à
 /// défaut, l'exécutable courant lui-même).
 pub(crate) fn cible() -> Result<CibleAction, String> {
+    cible_avec(FormeAction::Cli {
+        journaux: None,
+        donnees: None,
+    })
+}
+
+/// Comme [`cible`], pour la forme d'action `forme`.
+pub(crate) fn cible_avec(forme: FormeAction) -> Result<CibleAction, String> {
     let courant = std::env::current_exe().map_err(|e| e.to_string())?;
     let courant = absolu(&courant).unwrap_or(courant);
     let dossier = courant
@@ -117,10 +125,7 @@ pub(crate) fn cible() -> Result<CibleAction, String> {
     Ok(CibleAction {
         exe: if w.exists() { w } else { courant },
         dossier_travail: dossier,
-        forme: FormeAction::Cli {
-            journaux: None,
-            donnees: None,
-        },
+        forme,
     })
 }
 

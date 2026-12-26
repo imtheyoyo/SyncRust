@@ -5,7 +5,7 @@
 //! le processus).
 
 use super::moteur::{MoteurVeille, ProfilInvalide};
-use super::{Decision, Demande, Evenement, Executant, Horloge, ProfilSurveille};
+use super::{Decision, Evenement, Executant, Horloge, ProfilSurveille};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
@@ -115,8 +115,21 @@ enum Niveau {
     Erreur,
 }
 
-/// Annonce d'un lancement interactif (toast « début », §5.5).
-pub type Annonce = Box<dyn Fn(&Demande) + Send>;
+/// Avis à montrer à l'utilisateur (toast), hors des notifications de fin
+/// d'exécution, qui sont faites par l'exécution elle-même.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Avis {
+    /// Lancement par un déclencheur interactif (§5.5).
+    Debut { profil: String, declencheur: String },
+    /// Exécutions planifiées manquées (`signaler_manquees`, §5.3).
+    Manquees { profil: String, liste: String },
+    /// Raccourci refusé par Windows (§5.4) : déclencheur inactif.
+    RaccourciInactif { profil: String, raison: String },
+}
+
+/// Affiche un avis : message en cas de réussite, raison en cas d'échec
+/// (jamais bloquant, porté au journal de la veille).
+pub type Annonce = Box<dyn Fn(&Avis) -> std::result::Result<String, String> + Send>;
 
 /// Pilote : moteur + exécutant + journal.
 pub struct Pilote {
@@ -125,8 +138,11 @@ pub struct Pilote {
     journal: Option<Journal>,
     /// Lignes récentes (état, MCP), les plus anciennes d'abord.
     lignes: VecDeque<String>,
-    /// Appelé avant le lancement d'une demande interactive (toast « début »).
+    /// Affichage des avis (toasts).
     annonce: Option<Annonce>,
+    /// Sortie de veille de l'ordinateur reçue depuis le dernier
+    /// [`Pilote::prendre_reprise`].
+    reprise: bool,
     signature: BTreeMap<PathBuf, Option<String>>,
 }
 
@@ -147,6 +163,7 @@ impl Pilote {
             journal,
             lignes: VecDeque::new(),
             annonce: None,
+            reprise: false,
             signature: BTreeMap::new(),
         }
     }
@@ -166,9 +183,32 @@ impl Pilote {
         Ok(p)
     }
 
-    /// Fonction appelée avant chaque lancement interactif (§5.5).
+    /// Fonction qui affiche les avis ([`Avis`]) ; aucune : avis au journal
+    /// seulement.
     pub fn definir_annonce(&mut self, f: Annonce) {
         self.annonce = Some(f);
+    }
+
+    /// Montre un avis ; le résultat est noté au journal de la veille.
+    pub fn aviser(&mut self, a: &Avis) {
+        let Some(r) = self.annonce.as_ref().map(|f| f(a)) else {
+            return;
+        };
+        let quoi = match a {
+            Avis::Debut { profil, .. } => format!("avis de début de {profil}"),
+            Avis::Manquees { profil, .. } => format!("avis d'exécution manquée de {profil}"),
+            Avis::RaccourciInactif { profil, .. } => {
+                format!("avis de raccourci inactif de {profil}")
+            }
+        };
+        match r {
+            Ok(m) | Err(m) => self.info(&format!("{quoi} : {m}")),
+        }
+    }
+
+    /// Vrai si l'ordinateur est sorti de veille depuis le dernier appel.
+    pub fn prendre_reprise(&mut self) -> bool {
+        std::mem::take(&mut self.reprise)
     }
 
     pub fn moteur(&self) -> &MoteurVeille {
@@ -211,6 +251,11 @@ impl Pilote {
     /// Ligne d'information au journal de la veille.
     pub fn info(&mut self, m: &str) {
         self.ecrire(Niveau::Info, m);
+    }
+
+    /// Ligne d'avertissement au journal de la veille.
+    pub fn avertissement(&mut self, m: &str) {
+        self.ecrire(Niveau::Avertissement, m);
     }
 
     /// Ligne d'erreur au journal de la veille.
@@ -265,7 +310,10 @@ impl Pilote {
                 };
                 self.info(&m);
             }
-            Evenement::Reprise => self.info("sortie de veille de l'ordinateur"),
+            Evenement::Reprise => {
+                self.reprise = true;
+                self.info("sortie de veille de l'ordinateur");
+            }
             Evenement::FinExecution { profil, code, .. } => {
                 let m = format!("fin de {} : code {code}", self.nom(profil));
                 if *code >= 2 {
@@ -276,7 +324,22 @@ impl Pilote {
             }
             _ => {}
         }
+        let raccourci_refuse = matches!(e, Evenement::RaccourciRefuse { .. });
         let decisions = self.moteur.traiter(e);
+        if raccourci_refuse {
+            // Déclencheur inactif (§5.4) : erreur au journal et avis.
+            for d in &decisions {
+                if let Decision::Ignorer { profil, raison } = d {
+                    let profil = self.nom(profil);
+                    self.erreur(&format!("{profil} : {raison}"));
+                    self.aviser(&Avis::RaccourciInactif {
+                        profil,
+                        raison: raison.clone(),
+                    });
+                }
+            }
+            return decisions;
+        }
         self.executer(decisions)
     }
 
@@ -298,9 +361,10 @@ impl Pilote {
                         a_faire.extend(self.moteur.refuser(&demande.profil, raison));
                     } else {
                         if demande.interactif {
-                            if let Some(a) = &self.annonce {
-                                a(demande);
-                            }
+                            self.aviser(&Avis::Debut {
+                                profil: nom.clone(),
+                                declencheur: decl.clone(),
+                            });
                         }
                         match self.executant.lancer(demande) {
                             Ok(l) => {

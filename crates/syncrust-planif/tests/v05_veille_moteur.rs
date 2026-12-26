@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use syncrust_core::config_globale::ConfigVeille;
 use syncrust_core::{CleProfil, CoteProfil, Declenchement, Profil};
-use syncrust_planif::veille::{Decision, Evenement, ExecutantMemoire, HorlogeSimulee, Pilote};
+use syncrust_planif::veille::{
+    Avis, Decision, Evenement, ExecutantMemoire, HorlogeSimulee, Pilote,
+};
 use syncrust_planif::{Horloge, MoteurVeille, ProfilInvalide, ProfilSurveille};
 
 /// Lundi 14 décembre 2026 (pas de changement d'heure à proximité).
@@ -554,10 +556,37 @@ fn profil_interactif_transmis() {
     let id = m.id_raccourci("Ctrl+Alt+A").unwrap();
     let x = Arc::new(ExecutantMemoire::nouveau());
     let mut p = Pilote::nouveau(m, x.clone(), None);
-    let annonces = Arc::new(std::sync::Mutex::new(0));
+    let annonces = Arc::new(std::sync::Mutex::new(Vec::new()));
     let a2 = annonces.clone();
-    p.definir_annonce(Box::new(move |_| *a2.lock().unwrap() += 1));
+    p.definir_annonce(Box::new(move |a| {
+        a2.lock().unwrap().push(a.clone());
+        Err("toast non affiché".into())
+    }));
     p.traiter(Evenement::Raccourci { id });
     assert!(x.demandes()[0].interactif);
-    assert_eq!(*annonces.lock().unwrap(), 1);
+    assert_eq!(
+        *annonces.lock().unwrap(),
+        vec![Avis::Debut {
+            profil: "a".into(),
+            declencheur: "raccourci=Ctrl+Alt+A".into()
+        }]
+    );
+    // Échec d'affichage : noté, jamais bloquant.
+    assert!(p
+        .lignes()
+        .iter()
+        .any(|l| l == "avis de début de a : toast non affiché"));
+    // Raccourci refusé par Windows : erreur au journal et avis.
+    p.traiter(Evenement::RaccourciRefuse {
+        id,
+        erreur: "déjà utilisé par un autre programme".into(),
+    });
+    assert!(p
+        .lignes()
+        .iter()
+        .any(|l| l.starts_with("ERREUR : a : raccourci") && l.contains("inactif")));
+    assert!(matches!(
+        annonces.lock().unwrap().last(),
+        Some(Avis::RaccourciInactif { .. })
+    ));
 }

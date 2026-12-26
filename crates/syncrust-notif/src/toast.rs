@@ -42,6 +42,18 @@ pub fn xml_toast(fin: &FinExecution<'_>) -> String {
     )
 }
 
+/// XML d'un toast simple (titre, lignes ; pur, échappé) : avis de la veille.
+pub fn xml_simple(titre: &str, lignes: &[&str]) -> String {
+    let mut x = String::from("<toast><visual><binding template=\"ToastGeneric\">");
+    for t in std::iter::once(&titre).chain(lignes) {
+        x.push_str("<text>");
+        x.push_str(&echapper(t, Echappement::Html));
+        x.push_str("</text>");
+    }
+    x.push_str("</binding></visual></toast>");
+    x
+}
+
 /// Affiche le toast : `(réussi, message)`.
 pub fn afficher(aumid: &str, xml: &str) -> (bool, String) {
     if !imp::session_interactive() {

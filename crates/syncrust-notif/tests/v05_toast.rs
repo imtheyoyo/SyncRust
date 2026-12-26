@@ -3,7 +3,7 @@
 mod commun;
 
 use commun::Donnees;
-use syncrust_notif::toast::xml_toast;
+use syncrust_notif::toast::{xml_simple, xml_toast};
 
 #[test]
 fn xml_echappe_et_sans_action() {
@@ -27,6 +27,15 @@ fn xml_echappe_et_sans_action() {
     assert!(xml_toast(&d.fin()).contains("placement=\"attribution\">Simulation</text>"));
     // Bien formé : autant de balises ouvrantes que fermantes.
     assert_eq!(x.matches("<text").count(), x.matches("</text>").count());
+}
+
+#[test]
+fn xml_simple_echappe() {
+    assert_eq!(
+        xml_simple("SyncRust : A & <B>", &["Début (raccourci=Ctrl+Alt+S)"]),
+        "<toast><visual><binding template=\"ToastGeneric\"><text>SyncRust : A &amp; &lt;B&gt;</text>\
+         <text>Début (raccourci=Ctrl+Alt+S)</text></binding></visual></toast>"
+    );
 }
 
 #[cfg(not(windows))]

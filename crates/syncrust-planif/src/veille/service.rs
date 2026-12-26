@@ -10,7 +10,11 @@
 //! - chaque exécution dans un processus enfant `syncrustw run` (P16) ;
 //! - journal `data\veille\journaux\veille_AAAAMMJJ-HHMMSS.jsonl` (rotation
 //!   `[veille] journal_garder_nombre`) et état `data\veille\etat.json`
-//!   réécrit atomiquement à chaque changement.
+//!   réécrit atomiquement à chaque changement ;
+//! - exécutions planifiées manquées signalées au démarrage, à la sortie de
+//!   veille de l'ordinateur et toutes les 10 min ([`super::suivi`]) ;
+//! - avis (lancement interactif, exécution manquée, raccourci refusé) montrés
+//!   par la fonction injectée [`OptionsService::avis`] (toasts de la CLI).
 //!
 //! Les exécutions en cours à l'arrêt de la veille continuent : ce sont des
 //! processus indépendants, qui tiennent chacun le verrou de leur profil.
@@ -19,9 +23,10 @@ use super::executant::ExecutantProcessus;
 use super::fichiers::{cibles_fichiers, SourceFichiers};
 use super::inactivite::SourceInactivite;
 use super::instance::{dossier_veille, prendre_instance, session_non_interactive, AttenteArret};
-use super::pilote::{boucle, charger_fichiers, charger_profil, fichiers_des_motifs, Pilote};
+use super::pilote::{boucle, charger_fichiers, charger_profil, fichiers_des_motifs, Avis, Pilote};
 use super::processus::{SourceProcessus, PERIODE};
 use super::sources_win::SourceFenetre;
+use super::suivi::{self, AccesTaches};
 use super::{EtatVeille, Evenement, Horloge, HorlogeSysteme, SourceEvenements};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -30,8 +35,12 @@ use std::time::Instant;
 use syncrust_core::journal::{formater_compact, schema::horodater, Entete, Fin, Journal};
 use syncrust_core::{ConfigGlobale, Declenchement, Erreur, OptionsJournal, Result};
 
+/// Affichage d'un avis avec la configuration globale en vigueur (AUMID).
+pub type FonctionAvis =
+    Arc<dyn Fn(&Avis, &ConfigGlobale) -> std::result::Result<String, String> + Send + Sync>;
+
 /// Options de la veille réelle.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OptionsService {
     /// Dossier des données (`data` à côté de l'exécutable, ou `--donnees`).
     pub donnees: PathBuf,
@@ -43,6 +52,12 @@ pub struct OptionsService {
     pub exe_enfant: PathBuf,
     /// `--donnees` transmis aux enfants.
     pub donnees_enfant: Option<PathBuf>,
+    /// Affichage des avis (toasts), injecté par la CLI ; `None` : journal
+    /// seulement.
+    pub avis: Option<FonctionAvis>,
+    /// Tâches planifiées, pour les exécutions manquées ; `None` : pas de
+    /// suivi (Planificateur absent).
+    pub taches: Option<AccesTaches>,
 }
 
 /// Issue de la veille.
@@ -110,6 +125,51 @@ fn charger_config(donnees: &Path, base: &Path) -> Result<ConfigGlobale> {
     Ok(c)
 }
 
+/// Signale les exécutions planifiées manquées (§5.3) : journal de la veille,
+/// et avis si le profil a `signaler_manquees = true`. Une panne du
+/// Planificateur n'est écrite qu'une fois de suite (`derniere_erreur`).
+fn signaler_manquees(
+    p: &mut Pilote,
+    acces: Option<&AccesTaches>,
+    config: &ConfigGlobale,
+    donnees: &Path,
+    maintenant: chrono::DateTime<chrono::Local>,
+    derniere_erreur: &mut Option<String>,
+) {
+    let Some(acces) = acces else { return };
+    match suivi::verifier(acces, &config.planificateur.dossier, donnees, maintenant) {
+        Ok(v) => {
+            *derniere_erreur = None;
+            for m in v {
+                p.avertissement(&format!(
+                    "{} : {} exécution(s) planifiée(s) manquée(s) : {}{}",
+                    m.profil,
+                    m.occurrences.len(),
+                    m.liste(),
+                    if m.rattrapage {
+                        " (rattrapage confié au Planificateur de tâches)"
+                    } else {
+                        ""
+                    }
+                ));
+                if m.notifier {
+                    p.aviser(&Avis::Manquees {
+                        profil: m.profil.clone(),
+                        liste: m.liste(),
+                    });
+                }
+            }
+        }
+        Err(e) => {
+            let e = e.to_string();
+            if derniere_erreur.as_ref() != Some(&e) {
+                p.avertissement(&format!("exécutions manquées non vérifiées : {e}"));
+                *derniere_erreur = Some(e);
+            }
+        }
+    }
+}
+
 /// Lance la veille et rend la main à son arrêt.
 pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
     if session_non_interactive() {
@@ -173,6 +233,13 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
         executant,
         Some(journal),
     )?;
+    let config_avis = Arc::new(Mutex::new(config.clone()));
+    if let Some(f) = o.avis.clone() {
+        let c = config_avis.clone();
+        pilote.definir_annonce(Box::new(move |a| {
+            f(a, &c.lock().unwrap_or_else(|e| e.into_inner()))
+        }));
+    }
     pilote.info(&format!(
         "veille démarrée : {} profil(s), file d'attente {}",
         pilote.moteur().etat().profils.len(),
@@ -206,6 +273,16 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
     let mut fichiers = demarrer_fichiers(&mut pilote);
     let mut attente_arret = AttenteArret::demarrer(&o.donnees, envoi.clone())?;
     pilote.traiter(Evenement::Tic);
+    let mut erreur_manquees = None;
+    let mut verif_manquees = Instant::now();
+    signaler_manquees(
+        &mut pilote,
+        o.taches.as_ref(),
+        &config,
+        &o.donnees,
+        horloge.maintenant(),
+        &mut erreur_manquees,
+    );
 
     let pid = std::process::id();
     let mut dernier_ecrit = String::new();
@@ -246,6 +323,7 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
                     Ok(c) => {
                         p.info("configuration globale rechargée");
                         p.moteur_mut().definir_file_attente(c.veille.file_attente);
+                        *config_avis.lock().unwrap_or_else(|e| e.into_inner()) = c.clone();
                         config_courante = c;
                     }
                     Err(e) => p.erreur(&format!(
@@ -262,6 +340,17 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
                 fichiers = demarrer_fichiers(p);
                 p.traiter(Evenement::Tic);
             }
+        }
+        if p.prendre_reprise() || verif_manquees.elapsed() >= suivi::PERIODE {
+            verif_manquees = Instant::now();
+            signaler_manquees(
+                p,
+                o.taches.as_ref(),
+                &config_courante,
+                &o.donnees,
+                horloge.maintenant(),
+                &mut erreur_manquees,
+            );
         }
         ecrire(p, true, &mut dernier_ecrit);
         true

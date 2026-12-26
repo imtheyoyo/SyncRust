@@ -1,5 +1,5 @@
 //! Lot 0 v0.5 : options de `run`, binaire sans console `syncrustw`,
-//! sous-commandes en bouchons.
+//! aperçu de la tâche de la veille.
 
 use std::fs;
 use std::path::Path;
@@ -111,15 +111,55 @@ fn syncrustw_ecrit_un_journal_de_lancement_sur_erreur() {
 }
 
 #[test]
-fn sous_commandes_v05_en_bouchons() {
-    let bouchons: &[&[&str]] = &[&["veille", "installer"]];
-    for args in bouchons {
-        let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))
-            .args(*args)
+fn veille_installer_apercu_xml() {
+    let t = tempfile::tempdir().unwrap();
+    let syncrust = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_syncrust"))
+            .args(args)
             .output()
-            .unwrap();
-        assert_eq!(sortie.status.code(), Some(2), "{args:?}");
-        let e = String::from_utf8_lossy(&sortie.stderr);
-        assert!(e.contains("non implémenté"), "{args:?} : {e}");
+            .unwrap()
+    };
+    // Données par défaut : pas de --donnees dans l'action.
+    let o = syncrust(&["veille", "installer", "--xml"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let x = String::from_utf8_lossy(&o.stdout);
+    for morceau in [
+        "<LogonTrigger><Enabled>true</Enabled><UserId>S-1-",
+        "<LogonType>InteractiveToken</LogonType>",
+        "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+        "<Arguments>veille</Arguments>",
+        "syncrustw",
+        "&quot;type&quot;:&quot;veille&quot;",
+    ] {
+        assert!(x.contains(morceau), "absent : {morceau}\n{x}");
+    }
+    // Autre dossier de données : transmis, en absolu.
+    let d = t.path().join("autres données");
+    let o = syncrust(&[
+        "veille",
+        "installer",
+        "--xml",
+        "--donnees",
+        d.to_str().unwrap(),
+    ]);
+    let x = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        x.contains(&format!(
+            "<Arguments>veille --donnees &quot;{}&quot;</Arguments>",
+            d.display()
+        )),
+        "{x}"
+    );
+    // --profils n'est pas gardé par la tâche : refus clair.
+    let o = syncrust(&["veille", "--profils", "x.toml", "installer"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("[veille] profils"));
+    // Hors Windows : pas de Planificateur.
+    if !cfg!(windows) {
+        for c in ["installer", "desinstaller"] {
+            let o = syncrust(&["veille", c]);
+            assert_eq!(o.status.code(), Some(2), "{c}");
+            assert!(String::from_utf8_lossy(&o.stderr).contains("Windows"));
+        }
     }
 }

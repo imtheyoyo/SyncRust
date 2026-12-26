@@ -27,7 +27,7 @@ pub use tache::{
     TacheLue,
 };
 pub use veille::{
-    Decision, Demande, EtatVeille, Evenement, Executant, ExecutantMemoire, ExecutionVeille,
+    Avis, Decision, Demande, EtatVeille, Evenement, Executant, ExecutantMemoire, ExecutionVeille,
     Horloge, HorlogeSimulee, HorlogeSysteme, Lancement, MoteurVeille, Pilote, ProfilInvalide,
     ProfilSurveille, SourceEvenements, SourceInjectee,
 };

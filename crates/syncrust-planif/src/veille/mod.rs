@@ -15,7 +15,7 @@
 //!   raccourcis, volumes, reprise) ;
 //! - [`executant`] : processus enfant `syncrustw run` (P16) ;
 //! - [`instance`] : instance unique et événement d'arrêt ; [`service`] :
-//!   `syncrust veille`.
+//!   `syncrust veille` ; [`suivi`] : exécutions planifiées manquées.
 
 pub mod executant;
 pub mod fichiers;
@@ -27,9 +27,10 @@ pub mod pilote;
 pub mod processus;
 pub mod service;
 pub mod sources_win;
+pub mod suivi;
 
 pub use moteur::{MoteurVeille, ProfilInvalide};
-pub use pilote::Pilote;
+pub use pilote::{Avis, Pilote};
 
 use chrono::{DateTime, Duration, Local};
 use serde::{Deserialize, Serialize};

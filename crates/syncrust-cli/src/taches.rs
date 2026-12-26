@@ -12,6 +12,7 @@ use clap::Subcommand;
 use std::path::{Path, PathBuf};
 use syncrust_core::Profil;
 use syncrust_planif::tache::gestion::{self, TacheDiagnostiquee};
+use syncrust_planif::tache::GenreTache;
 use syncrust_planif::{CibleAction, DonneesSyncRust, EtatDiagnostic, Planificateur};
 
 /// Actions de `syncrust taches` (défaut : `lister`).
@@ -149,6 +150,14 @@ pub fn executer(c: Option<CommandeTaches>) -> Result<i32, String> {
                     EtatDiagnostic::AMettreAJour | EtatDiagnostic::CheminObsolete
                 )
             }) {
+                if t.tache
+                    .donnees
+                    .as_ref()
+                    .is_some_and(|d| d.genre == GenreTache::Veille)
+                {
+                    println!("{} : relancer `syncrust veille installer`", t.tache.chemin);
+                    continue;
+                }
                 let Some(p) = t.tache.donnees.as_ref().and_then(|d| charger(d, &cible)) else {
                     println!(
                         "{} : profil introuvable, tâche laissée telle quelle",
