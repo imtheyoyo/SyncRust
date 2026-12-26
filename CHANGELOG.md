@@ -11,6 +11,8 @@ Planification, veille, journaux et notifications. Un profil v0.1 à v0.4 se lit,
 - Durée maximale (`duree_max_min`, `--duree-max`) et Ctrl+C : arrêt entre deux actions, code 3.
 - Synchronisation arrêtée ou en erreur (durée maximale, Ctrl+C, `max_erreurs`, connexion perdue, processus tué) : l'état de base retient désormais les actions réussies. Auparavant (toutes versions), un fichier dont la suppression avait été propagée, puis restauré à la même date, était effacé au passage suivant. Si l'état de base ne peut pas être enregistré, aucune suppression n'est propagée (code 3).
 - Historique des exécutions par profil (`data\planif\historique\<id>.jsonl`).
+- Journaux et historique rangés dans un dossier synchronisé : jamais copiés, supprimés ni en conflit, des deux côtés (un miroir supprimait le journal en cours). Les autres fichiers du dossier des journaux restent traités. Un journal disparu pendant l'exécution donne un avertissement.
+- Profil `elevation = "toujours"` lancé dans une console : la première passe, avant la relance en administrateur, n'est ni notifiée comme un échec ni inscrite à l'historique.
 
 ### Planificateur de tâches et veille (`syncrust-planif`)
 - Une tâche par profil dans `\SyncRust` : quotidien, hebdomadaire, mensuel, une fois, ouverture de session, répétition ; comptes connecté, avec mot de passe (jamais enregistré par SyncRust) ou sans mot de passe. Diagnostic et réparation ; une tâche étrangère n'est jamais modifiée.

@@ -159,7 +159,16 @@ mod imp {
     use super::*;
     use std::fs::{File, OpenOptions, TryLockError};
 
-    pub struct Verrou(#[allow(dead_code)] File);
+    pub struct Verrou(File);
+
+    impl Drop for Verrou {
+        fn drop(&mut self) {
+            // Libération explicite : un programme lancé au même moment par un
+            // autre fil hérite un instant du descripteur (entre `fork` et
+            // `exec`) ; la seule fermeture laisserait le verrou « occupé ».
+            let _ = self.0.unlock();
+        }
+    }
 
     pub enum Issue {
         Pris(Verrou),

@@ -7,6 +7,68 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// Motif des noms de journaux d'un profil : exactement
+/// `<base>_AAAAMMJJ-HHMMSS[_n].{jsonl,html,log}`. Le journal de `Photos_NAS`
+/// n'est donc jamais pris pour un journal de `Photos`.
+#[derive(Debug, Clone)]
+pub struct Motif(Regex);
+
+/// Nom de journal analysé. L'ordre est chronologique (horodatage, puis numéro).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NomJournal {
+    /// `AAAAMMJJHHMMSS`.
+    pub horodatage: String,
+    /// Suffixe `_n` (1 sans suffixe).
+    pub numero: u32,
+    /// Nom de base sans extension.
+    pub nom: String,
+    pub extension: String,
+}
+
+impl Motif {
+    /// Motif des journaux de base `base` ([`crate::Profil::nom_fichier`]).
+    pub fn nouveau(base: &str) -> Result<Motif> {
+        Regex::new(&format!(
+            r"^({}_(\d{{8}})-(\d{{6}})(?:_(\d+))?)\.(jsonl|html|log)$",
+            regex::escape(base)
+        ))
+        .map(Motif)
+        .map_err(|e| Erreur::Profil(e.to_string()))
+    }
+
+    /// `nom` est-il celui d'un journal de cette base ?
+    pub fn analyser(&self, nom: &str) -> Option<NomJournal> {
+        let c = self.0.captures(nom)?;
+        Some(NomJournal {
+            horodatage: format!("{}{}", &c[2], &c[3]),
+            numero: c.get(4).and_then(|m| m.as_str().parse().ok()).unwrap_or(1),
+            nom: c[1].to_string(),
+            extension: c[5].to_string(),
+        })
+    }
+}
+
+/// `nom` a-t-il la forme exacte d'un journal, quel que soit le profil ?
+/// (Casse indifférente : les clés d'un scan sont en minuscules.)
+pub fn est_nom_de_journal(nom: &str) -> bool {
+    let nom = nom.to_ascii_lowercase();
+    let Some((tige, "jsonl" | "html" | "log")) = nom.rsplit_once('.') else {
+        return false;
+    };
+    let chiffres = |t: &str, n: usize| t.len() == n && t.bytes().all(|b| b.is_ascii_digit());
+    let horodate = |t: &str| {
+        t.rsplit_once('_').is_some_and(|(base, h)| {
+            !base.is_empty()
+                && h.split_once('-')
+                    .is_some_and(|(j, s)| chiffres(j, 8) && chiffres(s, 6))
+        })
+    };
+    horodate(tige)
+        || tige.rsplit_once('_').is_some_and(|(t, n)| {
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && horodate(t)
+        })
+}
+
 /// Un groupe = une exécution (même nom de base, extensions `.jsonl`, `.html`, `.log`).
 struct Groupe {
     /// Nom de base sans extension.
@@ -34,11 +96,7 @@ pub fn appliquer(
     if garder_nombre == 0 && garder_jours == 0 {
         return Ok((supprimes, avertissements));
     }
-    let motif = Regex::new(&format!(
-        r"^({}_(\d{{8}})-(\d{{6}})(?:_(\d+))?)\.(jsonl|html|log)$",
-        regex::escape(base)
-    ))
-    .map_err(|e| Erreur::Profil(e.to_string()))?;
+    let motif = Motif::nouveau(base)?;
 
     // Clé de tri : (date-heure, numéro de suffixe).
     let mut groupes: BTreeMap<(String, u32), Groupe> = BTreeMap::new();
@@ -47,7 +105,7 @@ pub fn appliquer(
     {
         let Ok(entree) = entree else { continue };
         let nom = entree.file_name().to_string_lossy().into_owned();
-        let Some(c) = motif.captures(&nom) else {
+        let Some(j) = motif.analyser(&nom) else {
             continue;
         };
         // Fichiers ordinaires seulement : jamais un lien, jamais un dossier.
@@ -55,14 +113,11 @@ pub fn appliquer(
             Ok(m) if m.file_type().is_file() => {}
             _ => continue,
         }
-        let jour = c[2].to_string();
-        let horo = format!("{}{}", &c[2], &c[3]);
-        let n: u32 = c.get(4).and_then(|m| m.as_str().parse().ok()).unwrap_or(1);
         groupes
-            .entry((horo, n))
+            .entry((j.horodatage.clone(), j.numero))
             .or_insert_with(|| Groupe {
-                nom: c[1].to_string(),
-                jour,
+                nom: j.nom,
+                jour: j.horodatage[..8].to_string(),
                 fichiers: Vec::new(),
             })
             .fichiers

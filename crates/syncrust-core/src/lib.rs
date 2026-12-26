@@ -16,6 +16,7 @@ pub mod config_globale;
 pub mod distant;
 pub mod elevation;
 pub mod emplacement;
+pub mod en_usage;
 pub mod erreur;
 pub mod etat;
 pub mod exclusion;
@@ -62,7 +63,7 @@ pub use executer::{code_retour, executer, Rapport};
 pub use filtre::{avertissements_barre_oblique, filtrer_tailles, Filtre};
 pub use garde::{verifier, verifier_tout, Abandon, GardeFou};
 pub use journal::Journal;
-pub use moteur::{calculer_plan, lancer, lancer_avec, lancer_avec_options};
+pub use moteur::{calculer_plan, est_confine, lancer, lancer_avec, lancer_avec_options};
 pub use notification::{FinExecution, Notificateur, NotificateurMemoire, ResultatNotification};
 pub use plan::{
     planifier, planifier_a, planifier_avec, Action, ComparateurContenu, ComparateurDisque, Conflit,
