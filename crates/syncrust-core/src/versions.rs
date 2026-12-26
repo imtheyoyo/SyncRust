@@ -127,7 +127,12 @@ pub fn creer_version_avec_detail(
     });
     let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
     let horodatage = maintenant.format(FORMAT_HORODATAGE).to_string();
-    let mut n = 1u32;
+    let presents: Vec<String> = fs::read_dir(&dossier)
+        .map_err(|e| Erreur::io(&dossier, e))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut n = premier_numero(&presents, radical, ext, &horodatage);
     loop {
         let suffixe = if n == 1 {
             String::new()
@@ -186,7 +191,9 @@ pub fn chemin_version_libre(
     let dossier = dossier_versions_relatif(chemin_relatif, cfg);
     let presents: std::collections::HashSet<String> =
         noms_presents.iter().map(|n| n.to_lowercase()).collect();
-    let mut n = 1u32;
+    let (radical, ext) = separer_nom(nom_fichier(chemin_relatif));
+    let horodatage = maintenant.format(FORMAT_HORODATAGE).to_string();
+    let mut n = premier_numero(noms_presents, radical, ext, &horodatage);
     loop {
         let nom = nom_version(chemin_relatif, maintenant, n);
         if !presents.contains(&nom.to_lowercase()) {
@@ -295,6 +302,22 @@ pub fn lister_versions(
             .then_with(|| b.1.chemin.cmp(&a.1.chemin))
     });
     Ok(versions.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Numéro à donner à une nouvelle version : après le plus grand déjà pris pour
+/// cet horodatage. Un numéro libéré par la purge n'est jamais repris, sinon la
+/// version la plus récente passerait pour la plus ancienne.
+fn premier_numero(noms: &[String], radical: &str, ext: &str, horodatage: &str) -> u32 {
+    let Ok(date) = NaiveDateTime::parse_from_str(horodatage, FORMAT_HORODATAGE) else {
+        return 1;
+    };
+    let (radical, ext) = (radical.to_lowercase(), ext.to_lowercase());
+    noms.iter()
+        .filter_map(|nom| lire_horodatage(&nom.to_lowercase(), &radical, &ext))
+        .filter(|(d, _)| *d == date)
+        .map(|(_, n)| n.saturating_add(1))
+        .max()
+        .unwrap_or(1)
 }
 
 /// Extrait l'horodatage et le numéro (suffixe ` (n)`, 1 sans suffixe) d'un nom
@@ -489,6 +512,26 @@ mod tests {
             noms_restants(dir.path()),
             vec!["a [2026-03-04 05h06m07s] (2).txt"]
         );
+    }
+
+    #[test]
+    fn numero_libere_par_la_purge_jamais_repris() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Versions {
+            max_versions: 1,
+            ..Versions::default()
+        };
+        let t = date(2026, 3, 4, 5, 6, 7);
+        for contenu in ["v1", "v2", "v3", "v4"] {
+            fs::write(dir.path().join("a.txt"), contenu).unwrap();
+            let v = creer_version(dir.path(), "a.txt", &cfg, t).unwrap();
+            purger(dir.path(), "a.txt", &cfg, t).unwrap();
+            assert_eq!(fs::read_to_string(v).unwrap(), contenu);
+        }
+        // Partie pure : même règle.
+        let seul = vec!["A [2026-03-04 05h06m07s] (2).txt".to_string()];
+        assert!(chemin_version_libre("a.txt", &cfg, t, &seul)
+            .ends_with("a [2026-03-04 05h06m07s] (3).txt"));
     }
 
     #[test]
