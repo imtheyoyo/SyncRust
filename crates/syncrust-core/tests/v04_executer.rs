@@ -320,7 +320,7 @@ fn versions_distantes_suppression_et_purge() {
 }
 
 #[test]
-fn erreur_fatale_abandon_code_3_etat_non_enregistre() {
+fn erreur_fatale_abandon_code_3_etat_des_seules_copies_faites() {
     let b = banc();
     for n in ["a", "b", "c", "d"] {
         b.ecrire(&format!("{n}.txt"), n.as_bytes(), T0);
@@ -337,7 +337,14 @@ fn erreur_fatale_abandon_code_3_etat_non_enregistre() {
         .unwrap()
         .contains("exécution interrompue"));
     assert!(r.copies < 4);
-    assert!(!b.etat().join("essai.etat.json").exists());
+    // État de base : les copies faites, rien d'autre.
+    let etat = fs::read_to_string(b.etat().join("essai.etat.json")).unwrap();
+    let etat: serde_json::Value = serde_json::from_str(&etat).unwrap();
+    let vus = etat["fichiers_vus"].as_object().unwrap();
+    assert_eq!(vus.len(), r.copies, "{vus:?}");
+    for k in vus.keys() {
+        assert!(b.distant.contenu(k).is_some(), "{k}");
+    }
     let journaux = contenu_disque(&b.tmp.path().join("journaux"));
     let texte = String::from_utf8_lossy(&journaux[0].1).into_owned();
     assert!(texte.contains("action(s) non exécutée(s)"), "{texte}");

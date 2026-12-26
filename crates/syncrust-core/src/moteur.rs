@@ -1188,6 +1188,7 @@ fn preparer_et_executer_distant(
     let mut suivi = SuiviDistant {
         dates: crate::distant::dates::TableDates::charger(profil)?,
         reprise: crate::distant::reprise::RegistreReprise::charger(profil)?,
+        ..SuiviDistant::default()
     };
     let mut gauche_local = None;
     let mut droite_local = None;
@@ -1318,6 +1319,7 @@ fn preparer_et_executer_distant(
         });
     }
 
+    suivi.etat = crate::etat::EtatEnCours::nouveau(profil, simulation, base);
     let mut rapport = executer_entre_emplacements_interruptible(
         profil,
         &plan,
@@ -1329,17 +1331,16 @@ fn preparer_et_executer_distant(
         &interruption,
     );
     if !simulation {
-        // État de base recalculé par une nouvelle liste des deux emplacements.
-        if profil.mode == Mode::Synchro && rapport.erreurs.is_empty() && rapport.abandon.is_none() {
-            let etat =
-                scanner_emplacements(profil, gauche, droite, &suivi, distants).and_then(|s2| {
-                    crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
-                });
-            if let Err(e) = etat {
-                let msg = format!("Mise à jour de l'état de base impossible : {e}");
-                journal.erreur(&msg);
-                rapport.erreurs.push(msg);
-            }
+        // État de base recalculé par une nouvelle liste des deux
+        // emplacements ; après un arrêt ou une erreur, mis à jour pour les
+        // seules actions réussies.
+        if profil.mode == Mode::Synchro {
+            let tout_reussi = rapport.erreurs.is_empty() && rapport.abandon.is_none();
+            let erreurs = crate::etat::cloturer(profil, &suivi.etat, tout_reussi, journal, || {
+                let s2 = scanner_emplacements(profil, gauche, droite, &suivi, distants)?;
+                crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
+            });
+            rapport.erreurs.extend(erreurs);
         }
         // Table des dates et registre : enregistrés même après un abandon,
         // pour ce qui a réussi.

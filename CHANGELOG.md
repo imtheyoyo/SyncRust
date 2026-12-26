@@ -8,7 +8,8 @@ Planification, veille, journaux et notifications. Un profil v0.1 à v0.4 se lit,
 - Profil : clé `id`, sections `[planification]`, `[[declencheurs]]`, `[notifications]` (`toast`, `webhook`, `email`) et `[journal]`. Configuration globale facultative `data\syncrust.toml` (`[veille]`, `[planificateur]`, `[notifications]`, `[smtp.<nom>]`).
 - Journal structuré `.jsonl` (schéma versionné, écrit au fil de l'eau), page `.html` autonome sans script ni ressource externe, texte v0.4 en option ; rotation `garder_nombre` et `garder_jours`, désactivée par défaut.
 - Exécution unique : verrou nommé par profil, valable entre la ligne de commande, les tâches, la veille et le serveur MCP. Un profil occupé donne le code 3 sans aucune action.
-- Durée maximale (`duree_max_min`, `--duree-max`) et Ctrl+C : arrêt entre deux actions, code 3, état de base non enregistré.
+- Durée maximale (`duree_max_min`, `--duree-max`) et Ctrl+C : arrêt entre deux actions, code 3.
+- Synchronisation arrêtée ou en erreur (durée maximale, Ctrl+C, `max_erreurs`, connexion perdue, processus tué) : l'état de base retient désormais les actions réussies. Auparavant (toutes versions), un fichier dont la suppression avait été propagée, puis restauré à la même date, était effacé au passage suivant. Si l'état de base ne peut pas être enregistré, aucune suppression n'est propagée (code 3).
 - Historique des exécutions par profil (`data\planif\historique\<id>.jsonl`).
 
 ### Planificateur de tâches et veille (`syncrust-planif`)

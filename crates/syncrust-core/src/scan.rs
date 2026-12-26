@@ -815,13 +815,15 @@ pub fn joindre(racine: &Path, relatif: &str) -> std::path::PathBuf {
 
 /// Date de modification en secondes Unix (négative avant 1970).
 fn mtime_secondes(meta: &std::fs::Metadata) -> i64 {
-    use std::time::UNIX_EPOCH;
-    match meta.modified() {
-        Ok(t) => match t.duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_secs() as i64,
-            Err(e) => -(e.duration().as_secs() as i64),
-        },
-        Err(_) => 0,
+    meta.modified().map_or(0, secondes_unix)
+}
+
+/// Date système en secondes Unix (négative avant 1970), arrondie comme la
+/// date des éléments d'un scan.
+pub(crate) fn secondes_unix(t: std::time::SystemTime) -> i64 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
     }
 }
 

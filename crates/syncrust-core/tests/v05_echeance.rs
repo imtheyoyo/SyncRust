@@ -3,8 +3,9 @@
 //!
 //! Critères : abandon code 3 avec « durée maximale dépassée » ou « exécution
 //! annulée », aucun fichier à moitié copié, aucun `*.syncrust.tmp` restant,
-//! état de base non enregistré, actions restantes comptées au journal ; une
-//! synchro interrompue puis relancée ne propage aucune suppression.
+//! état de base mis à jour pour les seules actions réussies, actions restantes
+//! comptées au journal ; une synchro interrompue (quelle qu'en soit la cause)
+//! puis relancée ne propage aucune suppression à tort.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -221,7 +222,7 @@ fn executeur_disque_echeance_depassee_pendant_une_copie() {
 }
 
 #[test]
-fn executeur_disque_synchro_interrompue_n_enregistre_pas_l_etat() {
+fn executeur_disque_synchro_interrompue_n_enregistre_que_les_copies_faites() {
     let b = Banc::nouveau(3);
     let p = b.profil(Mode::Synchro);
     let plan = plan_de(&p);
@@ -235,7 +236,219 @@ fn executeur_disque_synchro_interrompue_n_enregistre_pas_l_etat() {
     let r =
         executer_avec_copieur_interruptible(&p, &plan, false, &mut Journal::new(), &copieur, &i);
     assert_eq!(r.abandon.as_deref(), Some(MESSAGE_ANNULEE));
-    assert!(Etat::charger(&p).unwrap().is_none(), "état enregistré");
+    let copies = fichiers(&b.d);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(fichiers_de_l_etat(&p), copies);
+}
+
+/// Fichiers (sans les dossiers) de l'état de base du profil.
+fn fichiers_de_l_etat(p: &Profil) -> Vec<String> {
+    let e = Etat::charger(p).unwrap().expect("état de base");
+    e.fichiers_vus
+        .iter()
+        .filter(|(_, v)| !v.est_dossier)
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+// ------------------------- synchro arrêtée : état de base partiel (disque)
+
+/// Contenu et date fixes : le fichier « restauré depuis la corbeille ».
+fn ecrire(chemin: &Path, contenu: &str, mtime: i64) {
+    fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    fs::write(chemin, contenu).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(chemin)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64))
+        .unwrap();
+}
+
+/// Banc de synchro (sans fichier au départ) avec les fichiers donnés, déjà
+/// synchronisés (état de base enregistré).
+fn banc_synchronise(noms: &[&str]) -> (Banc, Profil) {
+    let b = Banc::nouveau(0);
+    fs::remove_file(b.g.join("sous/s.txt")).unwrap();
+    fs::remove_dir(b.g.join("sous")).unwrap();
+    for n in noms {
+        ecrire(&b.g.join(n), n, T);
+    }
+    let p = b.profil(Mode::Synchro);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &b.options()).unwrap();
+    assert_eq!(code_retour(&r), 0, "{r:?}");
+    assert_eq!(fichiers_de_l_etat(&p).len(), noms.len());
+    (b, p)
+}
+
+/// Exécute le plan du profil, avec le copieur par défaut.
+fn executer_plan(p: &Profil, plan: &syncrust_core::Plan) -> syncrust_core::Rapport {
+    syncrust_core::executer::executer(p, plan, false, &mut Journal::new())
+}
+
+/// Scénario commun : `a`, `b`, `c` supprimés à gauche ; la synchro supprime
+/// `c` à droite, échoue sur `b` (disparu entre-temps) et s'arrête là
+/// (`max_erreurs`) avant `a`.
+fn suppressions_arretees(regler: impl Fn(&mut Profil)) -> (Banc, Profil) {
+    let (b, mut p) = banc_synchronise(&["a.txt", "b.txt", "c.txt", "garde.txt"]);
+    regler(&mut p);
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        fs::remove_file(b.g.join(n)).unwrap();
+    }
+    p.garde.max_erreurs = Some(0);
+    let plan = plan_de(&p);
+    assert_eq!(plan.nb_suppressions(), 3, "{plan:?}");
+    fs::remove_file(b.d.join("b.txt")).unwrap();
+    let r = executer_plan(&p, &plan);
+    assert!(r.abandon.is_some(), "{r:?}");
+    assert_eq!(r.suppressions, 1, "{r:?}");
+    assert!(!b.d.join("c.txt").exists());
+    assert!(b.d.join("a.txt").exists());
+    (b, p)
+}
+
+#[test]
+fn synchro_disque_arretee_un_fichier_restaure_n_est_pas_efface() {
+    let (b, p) = suppressions_arretees(|_| ());
+    // Seules les suppressions faites sont retirées ; `a`, non traité, reste.
+    assert_eq!(fichiers_de_l_etat(&p), ["a.txt", "garde.txt"]);
+    // L'utilisateur restaure `b` et `c` depuis la corbeille (même date et taille).
+    ecrire(&b.g.join("b.txt"), "b.txt", T);
+    ecrire(&b.g.join("c.txt"), "c.txt", T);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &b.options()).unwrap();
+    assert_eq!(code_retour(&r), 0, "{r:?}");
+    // `a` (toujours supprimé à gauche) est propagé ; `b` et `c` reviennent.
+    assert_eq!(fichiers(&b.g), ["b.txt", "c.txt", "garde.txt"]);
+    assert_eq!(fichiers(&b.d), ["b.txt", "c.txt", "garde.txt"]);
+    assert_eq!(fichiers_de_l_etat(&p), ["b.txt", "c.txt", "garde.txt"]);
+}
+
+#[test]
+fn synchro_disque_arretee_avec_versions_et_autoinc() {
+    let (b, p) = suppressions_arretees(|p| {
+        p.versions.droite = true;
+        p.autoinc.actif = true;
+    });
+    assert_eq!(fichiers_de_l_etat(&p), ["a.txt", "garde.txt"]);
+    ecrire(&b.g.join("c.txt"), "c.txt", T);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &b.options()).unwrap();
+    assert_eq!(code_retour(&r), 0, "{r:?}");
+    assert_eq!(fichiers(&b.g), ["c.txt", "garde.txt"]);
+    assert_eq!(fichiers_de_l_etat(&p), ["c.txt", "garde.txt"]);
+    // L'ancienne version de `c` est toujours dans `$SRV$`.
+    let versions: Vec<String> = fichiers(&b.d)
+        .into_iter()
+        .filter(|f| f.contains("$SRV$"))
+        .collect();
+    assert_eq!(versions.len(), 2, "{versions:?}");
+}
+
+#[test]
+fn synchro_disque_en_erreur_sans_arret_met_aussi_l_etat_a_jour() {
+    // Une erreur isolée (sans `max_erreurs`) laissait elle aussi l'ancien état.
+    let (b, p) = banc_synchronise(&["a.txt", "b.txt", "garde.txt"]);
+    fs::remove_file(b.g.join("a.txt")).unwrap();
+    fs::remove_file(b.g.join("b.txt")).unwrap();
+    let plan = plan_de(&p);
+    fs::remove_file(b.d.join("b.txt")).unwrap();
+    let r = executer_plan(&p, &plan);
+    assert_eq!((r.erreurs.len(), r.suppressions), (1, 1), "{r:?}");
+    assert!(r.abandon.is_none());
+    ecrire(&b.g.join("a.txt"), "a.txt", T);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &b.options()).unwrap();
+    assert_eq!((code_retour(&r), r.suppressions), (0, 0), "{r:?}");
+    assert!(b.g.join("a.txt").exists() && b.d.join("a.txt").exists());
+}
+
+#[test]
+fn synchro_disque_arretee_copies_et_conflits() {
+    let (b, mut p) = banc_synchronise(&["conflit.txt", "m1.txt", "m2.txt"]);
+    let avant = Etat::charger(&p).unwrap().unwrap();
+    // Conflit (modifié des deux côtés), deux modifications à gauche ; la
+    // deuxième copie échoue et arrête l'exécution.
+    ecrire(&b.g.join("conflit.txt"), "gauche", T + 100);
+    ecrire(&b.d.join("conflit.txt"), "a droite", T + 200);
+    ecrire(&b.g.join("m1.txt"), "m1 modifie", T + 100);
+    ecrire(&b.g.join("m2.txt"), "m2 modifie", T + 100);
+    p.garde.max_erreurs = Some(0);
+    let plan = plan_de(&p);
+    let copieur = |src: &Path, dst: &Path| {
+        if src.ends_with("m2.txt") {
+            return Err(std::io::Error::other("panne"));
+        }
+        fs::copy(src, dst)
+    };
+    let r = executer_avec_copieur_interruptible(
+        &p,
+        &plan,
+        false,
+        &mut Journal::new(),
+        &copieur,
+        &Interruption::aucune(),
+    );
+    assert!(r.abandon.is_some(), "{r:?}");
+    assert_eq!((r.copies, r.conflits.len()), (1, 1), "{r:?}");
+    let apres = Etat::charger(&p).unwrap().unwrap();
+    // Conflit et copie manquée : ancienne entrée. Copie faite : nouvelle.
+    for k in ["conflit.txt", "m2.txt"] {
+        assert_eq!(apres.fichiers_vus[k], avant.fichiers_vus[k], "{k}");
+    }
+    assert_eq!(apres.fichiers_vus["m1.txt"].taille, 10);
+    assert_eq!(apres.fichiers_vus["m1.txt"].mtime, T + 100);
+    // L'utilisateur remet l'ANCIEN m1 à gauche : c'est lui qui est propagé
+    // (avec l'ancien état, la droite l'aurait écrasé).
+    ecrire(&b.g.join("m1.txt"), "m1.txt", T);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &b.options()).unwrap();
+    assert_eq!((r.suppressions, r.conflits.len()), (0, 1), "{r:?}");
+    assert_eq!(fs::read_to_string(b.g.join("m1.txt")).unwrap(), "m1.txt");
+    assert_eq!(fs::read_to_string(b.d.join("m1.txt")).unwrap(), "m1.txt");
+    assert_eq!(
+        fs::read_to_string(b.d.join("m2.txt")).unwrap(),
+        "m2 modifie"
+    );
+    assert_eq!(
+        fs::read_to_string(b.g.join("conflit.txt")).unwrap(),
+        "gauche"
+    );
+    assert_eq!(
+        fs::read_to_string(b.d.join("conflit.txt")).unwrap(),
+        "a droite"
+    );
+}
+
+#[test]
+fn processus_tue_pendant_les_suppressions_l_etat_est_deja_protege() {
+    // L'état provisoire, écrit avant la première suppression, ne contient
+    // plus les éléments à supprimer (le processus peut être tué ensuite).
+    let (b, p) = banc_synchronise(&["a.txt", "garde.txt"]);
+    fs::remove_file(b.g.join("a.txt")).unwrap();
+    let plan = plan_de(&p);
+    let mut e = syncrust_core::etat::EtatEnCours::charger(&p, false);
+    e.avant_suppressions(&p, &plan).unwrap();
+    assert_eq!(fichiers_de_l_etat(&p), ["garde.txt"]);
+    // Sans mort du processus, une suppression non faite est rétablie.
+    assert!(e.enregistrer(&p).unwrap());
+    assert_eq!(fichiers_de_l_etat(&p), ["a.txt", "garde.txt"]);
+    // En simulation : inactif.
+    let mut s = syncrust_core::etat::EtatEnCours::charger(&p, true);
+    s.avant_suppressions(&p, &plan).unwrap();
+    s.retirer("a.txt");
+    assert!(!s.enregistrer(&p).unwrap());
+    assert_eq!(fichiers_de_l_etat(&p), ["a.txt", "garde.txt"]);
+}
+
+#[test]
+fn etat_non_enregistrable_aucune_suppression() {
+    let (b, p) = banc_synchronise(&["a.txt", "garde.txt"]);
+    fs::remove_file(b.g.join("a.txt")).unwrap();
+    let plan = plan_de(&p);
+    // Un dossier à la place du temporaire de l'état : écriture impossible.
+    let etat = syncrust_core::etat::chemin_etat(&p).unwrap();
+    fs::create_dir_all(etat.with_extension("json.tmp")).unwrap();
+    let r = executer_plan(&p, &plan);
+    assert_eq!(code_retour(&r), 3, "{r:?}");
+    assert_eq!(r.suppressions, 0);
+    assert!(b.d.join("a.txt").exists());
 }
 
 #[test]
@@ -336,6 +549,9 @@ struct Espion {
     apres_listes: Option<usize>,
     apres_lectures: Option<usize>,
     apres_ecritures: Option<usize>,
+    /// Suppressions, ou mises en version (renommages).
+    apres_suppressions: Option<usize>,
+    suppressions: Arc<AtomicUsize>,
     listes: Arc<AtomicUsize>,
     lectures: Arc<AtomicUsize>,
     ecritures: Arc<AtomicUsize>,
@@ -349,6 +565,8 @@ impl Espion {
             apres_listes: None,
             apres_lectures: None,
             apres_ecritures: None,
+            apres_suppressions: None,
+            suppressions: Arc::default(),
             listes: Arc::default(),
             lectures: Arc::default(),
             ecritures: Arc::default(),
@@ -391,7 +609,9 @@ impl Emplacement for Espion {
         chemin: &str,
         est_dossier: bool,
     ) -> Result<Option<PathBuf>, ErreurEmplacement> {
-        self.interne.supprimer(chemin, est_dossier)
+        let r = self.interne.supprimer(chemin, est_dossier);
+        self.compter(&self.suppressions, self.apres_suppressions);
+        r
     }
     fn finaliser(&mut self, journal: &mut Journal) -> Result<(), String> {
         self.interne.finaliser(journal)
@@ -428,7 +648,11 @@ impl Emplacement for Espion {
         self.interne.ouvrir_lecture(chemin, position)
     }
     fn renommer(&mut self, de: &str, vers: &str) -> Result<(), ErreurEmplacement> {
-        self.interne.renommer(de, vers)
+        let r = self.interne.renommer(de, vers);
+        if vers.contains("$SRV$") {
+            self.compter(&self.suppressions, self.apres_suppressions);
+        }
+        r
     }
     fn poser_date(
         &mut self,
@@ -577,8 +801,15 @@ fn synchro_interrompue_puis_relancee_ne_propage_aucune_suppression() {
     let r = lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap();
     assert_eq!(r.abandon.as_deref(), Some(MESSAGE_ANNULEE));
     assert_eq!(r.copies, 1);
-    // État de base inchangé (pas enregistré par l'exécution interrompue).
-    assert_eq!(Etat::charger(&p).unwrap().unwrap(), etat_avant);
+    // État de base : l'ancien, plus la seule copie faite.
+    let apres = Etat::charger(&p).unwrap().unwrap().fichiers_vus;
+    let ajoutes: Vec<&String> = apres
+        .keys()
+        .filter(|k| !etat_avant.fichiers_vus.contains_key(*k))
+        .collect();
+    assert_eq!(apres.len(), etat_avant.fichiers_vus.len() + 1);
+    assert_eq!(ajoutes.len(), 1, "{ajoutes:?}");
+    assert!(m.contenu(ajoutes[0]).is_some(), "copie inscrite non faite");
 
     // 3. Relance complète : les deux fichiers manquants à droite sont copiés,
     //    rien n'est supprimé d'aucun côté.
@@ -591,6 +822,139 @@ fn synchro_interrompue_puis_relancee_ne_propage_aucune_suppression() {
         assert!(b.g.join(n).is_file(), "{n} supprimé à gauche");
         assert_eq!(m.contenu(n).as_deref(), Some(n.as_bytes()), "{n} à droite");
     }
+}
+
+/// Synchro disque -> mémoire de `a`, `b`, `c` et `garde`, puis `a`, `b`, `c`
+/// supprimés à gauche. Renvoie le banc, l'emplacement droit et le profil.
+fn distant_a_supprimer(versions: bool) -> (Banc, EmplacementMemoire, Profil) {
+    let b = Banc::nouveau(0);
+    for n in ["a.txt", "b.txt", "c.txt", "garde.txt"] {
+        ecrire(&b.g.join(n), n, T);
+    }
+    let m = EmplacementMemoire::nouveau("d");
+    let mut p = Profil::nouveau("p", &b.g, URL, Mode::Synchro);
+    p.dossier_etat = Some(b.tmp.path().join("etat"));
+    p.versions.droite = versions;
+    let a = drapeau();
+    let e = Espion::nouveau(&m, &a);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap();
+    assert_eq!(code_retour(&r), 0, "{r:?}");
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        fs::remove_file(b.g.join(n)).unwrap();
+    }
+    (b, m, p)
+}
+
+/// Restaure `c` (supprimé à droite par l'exécution arrêtée) et relance.
+fn relancer_apres_restauration(b: &Banc, m: &EmplacementMemoire, p: &Profil) {
+    assert!(m.contenu("c.txt").is_none(), "{:?}", m.chemins());
+    ecrire(&b.g.join("c.txt"), "c.txt", T);
+    let a = drapeau();
+    let e = Espion::nouveau(m, &a);
+    let r = lancer_avec_options(p, false, &b.journaux(), &options_espion(b, e, &a)).unwrap();
+    assert_eq!(code_retour(&r), 0, "{r:?}");
+    assert!(b.g.join("c.txt").exists(), "fichier restauré effacé");
+    assert_eq!(m.contenu("c.txt").as_deref(), Some(b"c.txt".as_slice()));
+}
+
+#[test]
+fn synchro_distante_annulee_pendant_les_suppressions() {
+    for versions in [false, true] {
+        let (b, m, p) = distant_a_supprimer(versions);
+        let a = drapeau();
+        let mut e = Espion::nouveau(&m, &a);
+        e.apres_suppressions = Some(1);
+        let r = lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap();
+        assert_eq!(r.abandon.as_deref(), Some(MESSAGE_ANNULEE), "{r:?}");
+        assert_eq!(r.suppressions, 1);
+        let etat = fichiers_de_l_etat(&p);
+        assert!(!etat.contains(&"c.txt".to_string()), "{etat:?}");
+        assert!(etat.contains(&"a.txt".to_string()), "{etat:?}");
+        relancer_apres_restauration(&b, &m, &p);
+        // Les suppressions restantes ont été propagées.
+        assert!(m.contenu("a.txt").is_none() && m.contenu("b.txt").is_none());
+        assert!(!b.g.join("a.txt").exists());
+    }
+}
+
+#[test]
+fn synchro_distante_connexion_perdue_pendant_les_suppressions() {
+    let (b, m, p) = distant_a_supprimer(false);
+    {
+        let mut e = m.etat();
+        // Connexion perdue juste après la prochaine écriture réussie : `c`
+        // est supprimé, `b` échoue sans réponse.
+        e.pannes.perdre_connexion_apres = Some(1);
+    }
+    let a = drapeau();
+    let e = Espion::nouveau(&m, &a);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap();
+    assert!(r.abandon.is_some(), "{r:?}");
+    let etat = fichiers_de_l_etat(&p);
+    assert!(!etat.contains(&"c.txt".to_string()), "{etat:?}");
+    assert!(etat.contains(&"a.txt".to_string()), "{etat:?}");
+    {
+        let mut e = m.etat();
+        e.pannes = Default::default();
+    }
+    relancer_apres_restauration(&b, &m, &p);
+}
+
+#[test]
+fn synchro_distante_suppression_refusee_l_entree_reste() {
+    let (b, m, p) = distant_a_supprimer(false);
+    m.etat().pannes.chemins_refuses = vec!["b.txt".into()];
+    let a = drapeau();
+    let e = Espion::nouveau(&m, &a);
+    let r = lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap();
+    assert_eq!((code_retour(&r), r.suppressions), (2, 2), "{r:?}");
+    let etat = fichiers_de_l_etat(&p);
+    assert!(etat.contains(&"b.txt".to_string()), "{etat:?}");
+    m.etat().pannes = Default::default();
+    relancer_apres_restauration(&b, &m, &p);
+    // La suppression refusée est propagée au passage suivant.
+    assert!(m.contenu("b.txt").is_none());
+    assert!(!b.g.join("b.txt").exists());
+}
+
+#[test]
+fn synchro_distante_transfert_coupe_n_est_pas_inscrit() {
+    // Remplacement coupé (temporaire partiel, inscrit au registre de reprise) :
+    // l'état garde l'ancienne entrée, le passage suivant reprend la copie.
+    let b = Banc::nouveau(0);
+    let gros = "x".repeat(2 * 1024 * 1024);
+    ecrire(&b.g.join("gros.bin"), "ancien", T);
+    let m = EmplacementMemoire::nouveau("d");
+    let mut p = Profil::nouveau("p", &b.g, URL, Mode::Synchro);
+    p.dossier_etat = Some(b.tmp.path().join("etat"));
+    p.distant.droite = Some(OptionsDistant {
+        reprise_seuil_mo: 1,
+        ..OptionsDistant::default()
+    });
+    let a = drapeau();
+    let lancer = || {
+        let e = Espion::nouveau(&m, &a);
+        lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap()
+    };
+    assert_eq!(code_retour(&lancer()), 0);
+    let avant = Etat::charger(&p).unwrap().unwrap();
+    ecrire(&b.g.join("gros.bin"), &gros, T + 100);
+    {
+        let mut e = m.etat();
+        e.essais = 0;
+        e.pannes.couper_apres_octets = Some(1_500_000);
+    }
+    let r = lancer();
+    assert_eq!((r.erreurs.len(), r.copies), (1, 0), "{r:?}");
+    assert_eq!(Etat::charger(&p).unwrap().unwrap(), avant);
+    m.etat().pannes = Default::default();
+    let r = lancer();
+    assert_eq!((code_retour(&r), r.reprises), (0, 1), "{r:?}");
+    assert_eq!(m.contenu("gros.bin").unwrap(), gros.as_bytes());
+    assert_eq!(
+        Etat::charger(&p).unwrap().unwrap().fichiers_vus["gros.bin"].mtime,
+        T + 100
+    );
 }
 
 #[test]
