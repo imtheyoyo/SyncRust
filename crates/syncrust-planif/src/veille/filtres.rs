@@ -7,7 +7,7 @@
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone};
 use syncrust_core::profil_v05::{DeclPeripherique, JourSemaine};
-use syncrust_core::{FenetreHoraire, Raccourci};
+use syncrust_core::{Contexte, FenetreHoraire, Profil, Raccourci};
 
 /// Vrai si `texte` correspond au `motif` : `*` (toute suite, même vide) et
 /// `?` (un caractère), sans casse.
@@ -74,6 +74,61 @@ pub fn volume_correspond(d: &DeclPeripherique, v: &VolumeArrive<'_>) -> bool {
         }
     }
     au_moins_un
+}
+
+/// Lettre de lecteur (majuscule) d'un chemin Windows absolu (`E:\…`,
+/// `\\?\E:\…`) ; `None` : chemin relatif, UNC, URL ou volume sans lettre.
+pub fn lettre_du_chemin(chemin: &str) -> Option<char> {
+    let c = chemin.trim();
+    let c = c.strip_prefix(r"\\?\").unwrap_or(c);
+    match c.as_bytes() {
+        [l, b':', ..] if l.is_ascii_alphabetic() => Some(char::from(l.to_ascii_uppercase())),
+        _ => None,
+    }
+}
+
+/// Raison de refuser l'exécution de `p` à l'arrivée du volume `lettre` : des
+/// côtés sont sur des lecteurs à lettre, mais aucun sur celui qui arrive.
+/// Windows a pu donner à la clé une autre lettre que celle du profil, et le
+/// lecteur visé est alors un autre disque. `None` : lancement permis (aussi
+/// quand aucun côté n'a de lettre : partages réseau, emplacements distants).
+pub fn refus_volume(p: &Profil, lettre: char) -> Option<String> {
+    let brut = [&p.gauche, &p.droite].map(|c| c.to_string_lossy().into_owned());
+    let cotes = if brut.iter().any(|c| c.contains('%')) {
+        let d = syncrust_core::developper_profil(p, &Contexte::depuis_profil(p));
+        [&d.gauche, &d.droite].map(|c| c.to_string_lossy().into_owned())
+    } else {
+        brut
+    };
+    let lettres: Vec<char> = cotes
+        .iter()
+        .filter_map(|c| lettre_du_chemin(c).or_else(|| lettre_du_relatif(c)))
+        .collect();
+    if lettres.is_empty() || lettres.contains(&lettre.to_ascii_uppercase()) {
+        return None;
+    }
+    let vus: Vec<String> = lettres.iter().map(|l| format!("{l}:")).collect();
+    Some(format!(
+        "volume arrivé en {lettre}: alors que le profil vise {} : non lancé, ce serait \
+         peut-être un autre disque. Donnez au volume la lettre attendue, ou désignez-le dans le \
+         profil par son étiquette (%LABEL=étiquette%)",
+        vus.join(" et ")
+    ))
+}
+
+/// Lettre du lecteur d'un chemin relatif (dossier courant) ; hors Windows,
+/// aucune.
+#[cfg(windows)]
+fn lettre_du_relatif(chemin: &str) -> Option<char> {
+    if chemin.contains("://") || chemin.starts_with(['\\', '/']) {
+        return None;
+    }
+    lettre_du_chemin(&std::path::absolute(chemin).ok()?.to_string_lossy())
+}
+
+#[cfg(not(windows))]
+fn lettre_du_relatif(_chemin: &str) -> Option<char> {
+    None
 }
 
 /// Numéro de série d'un volume au format `XXXX-XXXX` (hexadécimal majuscule).

@@ -10,7 +10,8 @@
 //! - chaque exécution dans un processus enfant `syncrustw run` (P16) ;
 //! - journal `data\veille\journaux\veille_AAAAMMJJ-HHMMSS.jsonl` (rotation
 //!   `[veille] journal_garder_nombre`) et état `data\veille\etat.json`
-//!   réécrit atomiquement à chaque changement ;
+//!   réécrit atomiquement à chaque changement (une échéance seulement
+//!   déplacée ne compte pas : elle bouge à chaque fichier modifié) ;
 //! - exécutions planifiées manquées signalées au démarrage, à la sortie de
 //!   veille de l'ordinateur et toutes les 10 min ([`super::suivi`]) ;
 //! - avis (lancement interactif, exécution manquée, raccourci refusé) montrés
@@ -112,6 +113,22 @@ fn ecrire_etat(donnees: &Path, f: &FichierEtat) -> std::io::Result<()> {
     let texte = serde_json::to_string_pretty(f).map_err(std::io::Error::other)?;
     std::fs::write(&tmp, texte)?;
     std::fs::rename(&tmp, &c)
+}
+
+/// Ce qui, en changeant, fait réécrire `etat.json` : tout sauf l'heure des
+/// échéances (leur présence compte).
+fn cle_etat(etat: &EtatVeille, lignes: &[String], active: bool) -> String {
+    let mut e = etat.clone();
+    let marquer = |x: &mut Option<String>| {
+        if let Some(t) = x {
+            t.clear();
+        }
+    };
+    marquer(&mut e.prochaine_echeance);
+    e.profils
+        .iter_mut()
+        .for_each(|p| marquer(&mut p.prochaine_echeance));
+    serde_json::to_string(&(&e, lignes, active)).unwrap_or_default()
 }
 
 /// Vrai si une veille tourne pour ces données (sonde de l'instance).
@@ -259,8 +276,15 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
     let _ = processus.demarrer(envoi.clone());
     let mut inactivite = SourceInactivite::nouvelle();
     let _ = inactivite.demarrer(envoi.clone());
+    // Les tâches de profil écrivent dans les données par défaut, qui peuvent
+    // différer de celles de la veille.
+    let mut dossiers_donnees = vec![o.donnees.clone()];
+    dossiers_donnees.extend(o.taches.iter().map(|t| t.donnees.clone()));
     let demarrer_fichiers = |p: &mut Pilote| {
-        let mut s = SourceFichiers::nouvelle(cibles_fichiers(&p.moteur().profils_actifs()));
+        let mut s = SourceFichiers::nouvelle(cibles_fichiers(
+            &p.moteur().profils_actifs(),
+            &dossiers_donnees,
+        ));
         let r = s.demarrer(envoi.clone());
         for e in s.erreurs.clone() {
             p.erreur(&e);
@@ -287,16 +311,17 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
     let pid = std::process::id();
     let mut dernier_ecrit = String::new();
     let ecrire = |p: &Pilote, active: bool, dernier: &mut String| {
+        let etat = p.moteur().etat();
         let f = FichierEtat {
             active,
             pid,
             demarree: demarree.clone(),
             mise_a_jour: String::new(),
             journal: nom_journal.as_ref().map(|n| format!("{n}.jsonl")),
-            etat: serde_json::to_value(p.moteur().etat()).unwrap_or_default(),
+            etat: serde_json::to_value(&etat).unwrap_or_default(),
             lignes: p.lignes().into_iter().rev().take(20).rev().collect(),
         };
-        let cle = serde_json::to_string(&(&f.etat, &f.lignes, f.active)).unwrap_or_default();
+        let cle = cle_etat(&etat, &f.lignes, f.active);
         if &cle != dernier {
             *dernier = cle;
             let f = FichierEtat {
@@ -322,7 +347,8 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
                 match charger_config(&o.donnees, &o.base) {
                     Ok(c) => {
                         p.info("configuration globale rechargée");
-                        p.moteur_mut().definir_file_attente(c.veille.file_attente);
+                        let d = p.moteur_mut().definir_file_attente(c.veille.file_attente);
+                        p.executer(d);
                         *config_avis.lock().unwrap_or_else(|e| e.into_inner()) = c.clone();
                         config_courante = c;
                     }
@@ -336,12 +362,20 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
                 let (_, chargement) = charger(&config_courante);
                 p.appliquer_chargement(chargement);
                 fenetre.mettre_a_jour(p.moteur().raccourcis());
-                fichiers.arreter();
+                // La nouvelle surveillance d'abord : aucun changement perdu
+                // entre les deux.
                 fichiers = demarrer_fichiers(p);
                 p.traiter(Evenement::Tic);
             }
         }
-        if p.prendre_reprise() || verif_manquees.elapsed() >= suivi::PERIODE {
+        for lettre in p.prendre_volumes() {
+            fichiers.reverifier(Some(lettre));
+        }
+        let reprise = p.prendre_reprise();
+        if reprise {
+            fichiers.reverifier(None);
+        }
+        if reprise || verif_manquees.elapsed() >= suivi::PERIODE {
             verif_manquees = Instant::now();
             signaler_manquees(
                 p,
@@ -422,4 +456,32 @@ pub fn resumer(f: &FichierEtat, active: bool) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::veille::EtatProfilVeille;
+
+    #[test]
+    fn echeance_deplacee_sans_reecriture_de_l_etat() {
+        let etat = |e: Option<&str>, en_cours| EtatVeille {
+            profils: vec![EtatProfilVeille {
+                nom: "a".into(),
+                chemin: "a.toml".into(),
+                actif: true,
+                erreur: None,
+                declencheurs: vec![],
+                prochaine_echeance: e.map(String::from),
+                en_cours,
+                en_file: false,
+            }],
+            prochaine_echeance: e.map(String::from),
+            ..EtatVeille::default()
+        };
+        let cle = |e, c| cle_etat(&etat(e, c), &[], true);
+        assert_eq!(cle(Some("10:00"), false), cle(Some("10:01"), false));
+        assert_ne!(cle(Some("10:00"), false), cle(None, false));
+        assert_ne!(cle(None, true), cle(None, false));
+    }
 }

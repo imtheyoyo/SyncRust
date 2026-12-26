@@ -261,7 +261,10 @@ fn demarrer(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     let mut pilote =
         Pilote::depuis_chargement(&config.veille, chargement, horloge.clone(), executant, None)
             .map_err(|e| e.to_string())?;
-    let mut source = SourceFichiers::nouvelle(cibles_fichiers(&pilote.moteur().profils_actifs()));
+    let mut source = SourceFichiers::nouvelle(cibles_fichiers(
+        &pilote.moteur().profils_actifs(),
+        &[racine.join("data")],
+    ));
     let _ = source.demarrer(envoi.clone());
     for e in source.erreurs.clone() {
         pilote.erreur(&e);
@@ -320,8 +323,10 @@ fn avec_veille(
         let chargement = charger_fichiers(&liste, &chargeur(racine, cfg));
         let mut p = v.pilote.lock().unwrap_or_else(|e| e.into_inner());
         p.appliquer_chargement(chargement);
-        v.fichiers.arreter();
-        let mut s = SourceFichiers::nouvelle(cibles_fichiers(&p.moteur().profils_actifs()));
+        let mut s = SourceFichiers::nouvelle(cibles_fichiers(
+            &p.moteur().profils_actifs(),
+            &[racine.join("data")],
+        ));
         let _ = s.demarrer(v.envoi.clone());
         v.fichiers = s;
         p.traiter(Evenement::Tic);
@@ -358,6 +363,9 @@ fn decisions_json(d: &[Decision], v: &VeilleMcp) -> Vec<Value> {
             }
             Decision::Ignorer { profil, raison } => {
                 json!({"decision":"ignorer","profil":nom(profil),"raison":raison})
+            }
+            Decision::Refuser { profil, raison } => {
+                json!({"decision":"refuser","profil":nom(profil),"raison":raison})
             }
         })
         .collect()
