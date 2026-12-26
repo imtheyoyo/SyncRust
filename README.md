@@ -222,6 +222,8 @@ expediteur = "SyncRust <moi@example.org>"
 - Une exécution manquée est notifiée par toast seulement, pas par webhook ni par e-mail.
 - Pas d'icône dans la zone de notification (prévue avec l'interface graphique, v0.6).
 
+Si ce fichier est illisible (faute de frappe), les profils s'exécutent quand même avec les valeurs par défaut : le fichier est ignoré en entier, aucun e-mail ne part (pas de compte SMTP), et l'exécution se termine avec un avertissement (code 1). La veille et `syncrust planifier` le refusent toujours.
+
 ## Emplacements distants (v0.4)
 
 `gauche` et `droite` acceptent, en plus d'un chemin local, une URL `protocole://hote[:port]/chemin` :

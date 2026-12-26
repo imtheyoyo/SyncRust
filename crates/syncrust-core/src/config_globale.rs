@@ -202,6 +202,34 @@ impl ConfigGlobale {
         }
     }
 
+    /// Pour EXÉCUTER un profil : comme [`ConfigGlobale::charger`], mais un
+    /// fichier illisible donne les valeurs par défaut et un avertissement (une
+    /// faute de frappe ne doit pas arrêter les sauvegardes).
+    ///
+    /// Le fichier est ignoré en ENTIER, jamais lu à moitié : aucun réglage de
+    /// sécurité n'est assoupli (sans compte SMTP lisible, aucun e-mail ne
+    /// part). L'avertissement ne cite pas le chemin absolu.
+    pub fn charger_ou_defaut(dossier_donnees: &Path) -> (ConfigGlobale, Option<String>) {
+        let raison = match std::fs::read_to_string(Self::chemin(dossier_donnees)) {
+            Ok(texte) => match Self::depuis_texte(&texte) {
+                Ok(c) => return (c, None),
+                Err(Erreur::Toml(t)) => t.message().to_string(),
+                Err(autre) => autre.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (ConfigGlobale::default(), None)
+            }
+            Err(e) => e.to_string(),
+        };
+        (
+            ConfigGlobale::default(),
+            Some(format!(
+                "data\\{NOM_FICHIER} illisible, ignoré en entier : valeurs par défaut, aucun \
+                 compte SMTP ({raison})"
+            )),
+        )
+    }
+
     /// Lit la configuration depuis un texte TOML (BOM toléré).
     pub fn depuis_texte(texte: &str) -> Result<ConfigGlobale> {
         let texte = texte.strip_prefix('\u{feff}').unwrap_or(texte);
@@ -372,6 +400,19 @@ delai_s = 30
             .to_string()
             .contains("configuration globale"));
         assert!(ConfigGlobale::depuis_texte("version = 2").is_err());
+        // Pour une exécution : défauts et avertissement, fichier ignoré en entier.
+        let faute = format!("{EXEMPLE}port = \n");
+        for texte in ["version = [", "version = 2", faute.as_str()] {
+            std::fs::write(ConfigGlobale::chemin(d.path()), texte).unwrap();
+            let (c, a) = ConfigGlobale::charger_ou_defaut(d.path());
+            assert_eq!(c, ConfigGlobale::default());
+            let a = a.unwrap();
+            assert!(a.contains("syncrust.toml illisible"), "{a}");
+            assert!(!a.contains(&*d.path().to_string_lossy()), "{a}");
+        }
+        std::fs::write(ConfigGlobale::chemin(d.path()), EXEMPLE).unwrap();
+        let (c, a) = ConfigGlobale::charger_ou_defaut(d.path());
+        assert!(a.is_none() && c.smtp.len() == 1);
     }
 
     #[test]

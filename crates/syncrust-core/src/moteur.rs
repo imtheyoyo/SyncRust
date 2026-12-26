@@ -135,6 +135,9 @@ pub fn lancer_avec_options(
     if let Some(m) = &refus_dossier {
         journal.avertissement(m);
     }
+    for a in &o.avertissements {
+        journal.avertissement(a);
+    }
 
     // Verrou d'exécution unique (§5.1) : pris avant toute action.
     let _verrou = match o.verrou {
@@ -217,7 +220,10 @@ pub fn lancer_avec_options(
     };
     let profil = &profil_en_cours;
 
-    let resultat = executer_profil(profil, simulation, o, &mut journal);
+    let mut resultat = executer_profil(profil, simulation, o, &mut journal);
+    if let Ok(r) = &mut resultat {
+        r.avertissements.extend(o.avertissements.iter().cloned());
+    }
     match &resultat {
         Ok(_) => journal.info("Fin"),
         Err(e) => {
