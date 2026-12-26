@@ -13,7 +13,9 @@
 //! - action des tâches (P15) : `syncrust-mcp.exe --racine <racine> <options
 //!   de confinement du serveur> --executer "<profil relatif>" --declencheur
 //!   planificateur` : l'exécution planifiée applique exactement le confinement
-//!   du serveur ;
+//!   du serveur. Récepteurs de test démarrés : leurs ports sont ajoutés
+//!   (`--recepteurs-test`), pour que les notifications de la tâche les joignent
+//!   (127.0.0.1 seulement) ; si les récepteurs changent de ports, replanifier ;
 //! - sorties : chemins relatifs à la racine, SID remplacé par `<utilisateur>`.
 //!
 //! Hors Windows (ou avec la variable `SYNCRUST_MCP_PLANIFICATEUR=memoire`),
@@ -21,6 +23,7 @@
 //! faite dans le processus, par le même chemin que `--executer`.
 
 use crate::outils::{charger, options_lancement, relatif, resoudre, texte, Config};
+use crate::outils_serveurs_test::{recepteurs_actifs, RecepteursActifs};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -181,8 +184,35 @@ fn sans_prefixe(p: &Path) -> PathBuf {
     }
 }
 
-/// Action des tâches de recette (P15).
-fn cible(racine: &Path, chemin_profil: &Path) -> Result<CibleAction, String> {
+/// Option des tâches : ports des récepteurs de test.
+const OPTION_RECEPTEURS: &str = "--recepteurs-test";
+
+/// Récepteurs cités par l'action d'une tâche enregistrée.
+fn recepteurs_de_tache(xml: &str) -> Option<RecepteursActifs> {
+    let suite = xml.split_once(OPTION_RECEPTEURS)?.1;
+    // Valeur seule ou entre guillemets (échappés ou non dans le XML).
+    let suite = suite.trim_start().trim_start_matches("&quot;");
+    let valeur: String = suite
+        .trim_start_matches('"')
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect();
+    RecepteursActifs::depuis_argument(&valeur)
+}
+
+/// Action des tâches de recette (P15). `recepteurs` : ceux du serveur pour
+/// enregistrer une tâche, ceux de la tâche pour la diagnostiquer (l'arrêt des
+/// récepteurs ne rend pas une tâche « modifiee »).
+fn cible(
+    racine: &Path,
+    chemin_profil: &Path,
+    recepteurs: Option<RecepteursActifs>,
+) -> Result<CibleAction, String> {
+    let mut options = OPTIONS_SERVEUR.get().cloned().unwrap_or_default();
+    if let Some(r) = recepteurs {
+        options.push(OPTION_RECEPTEURS.into());
+        options.push(r.vers_argument());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dossier = exe
         .parent()
@@ -193,7 +223,7 @@ fn cible(racine: &Path, chemin_profil: &Path) -> Result<CibleAction, String> {
         dossier_travail: dossier,
         forme: FormeAction::Mcp {
             racine: sans_prefixe(racine),
-            options: OPTIONS_SERVEUR.get().cloned().unwrap_or_default(),
+            options,
             profil_relatif: relatif(racine, chemin_profil),
         },
     })
@@ -364,8 +394,13 @@ fn tache_xml(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
         pl.compte = gestion::compte_profil(&c);
     }
     let sid = sid()?;
-    let xml = syncrust_planif::generer_xml(&p, &chemin, &cible(racine, &chemin)?, &sid)
-        .map_err(|e| e.to_string())?;
+    let xml = syncrust_planif::generer_xml(
+        &p,
+        &chemin,
+        &cible(racine, &chemin, recepteurs_actifs())?,
+        &sid,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(json!({"xml": assainir_xml(&xml, racine, &sid)}))
 }
 
@@ -374,7 +409,7 @@ fn planifier(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     let compte = compte(a, &p0)?;
     let config = config_globale(racine)?;
     let sid = sid()?;
-    let cible = cible(racine, &chemin)?;
+    let cible = cible(racine, &chemin, recepteurs_actifs())?;
     let maintenant = Local::now().naive_local();
     // Contrôles complets avant de toucher au profil (id fictif au besoin).
     let mut essai = p0.clone();
@@ -476,7 +511,7 @@ fn taches(racine: &Path, cfg: &Config) -> Result<Value, String> {
         let trouve = profil_de_tache(&t, racine);
         let (diag, manquees) = match &trouve {
             Some((p, chemin)) => {
-                let c = cible(racine, chemin)?;
+                let c = cible(racine, chemin, recepteurs_de_tache(&t.xml))?;
                 let d = diagnostiquer(&t, Some(p), &c).map_err(|e| e.to_string())?;
                 let h = p
                     .id

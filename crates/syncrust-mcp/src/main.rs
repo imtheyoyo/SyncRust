@@ -31,6 +31,13 @@
 //! autres options, puis sort avec le code de l'exécution (0 à 3), sans lire
 //! l'entrée standard. C'est l'action des tâches de recette.
 //!
+//! `--recepteurs-test <http>,<smtp>,<smtps>` (v0.5, avec `--executer`
+//! seulement) : ports, toujours sur 127.0.0.1, des récepteurs de test du serveur
+//! qui a enregistré la tâche ; seules destinations permises aux webhooks et aux
+//! e-mails de cette exécution. Ajouté par le serveur à l'action des tâches quand
+//! ses récepteurs sont démarrés ; `--serveurs-test` n'est jamais recopié (la
+//! tâche ne démarre aucun serveur et ne joint pas les serveurs FTP et SFTP).
+//!
 //! `--autoriser-planificateur` (v0.5) : active les outils du Planificateur de
 //! tâches de Windows qui touchent le système, limités au dossier
 //! `\SyncRust\Tests` (au plus 10 tâches, comptes `connecte` et
@@ -100,6 +107,16 @@ fn main() {
                     std::process::exit(2);
                 }
             },
+            "--recepteurs-test" => {
+                config.recepteurs_test = args
+                    .next()
+                    .as_deref()
+                    .and_then(outils_serveurs_test::RecepteursActifs::depuis_argument);
+                if config.recepteurs_test.is_none() {
+                    eprintln!("Erreur : --recepteurs-test attend trois ports : http,smtp,smtps.");
+                    std::process::exit(2);
+                }
+            }
             "--serveurs-test" => config.serveurs_test = true,
             "--autoriser-planificateur" => config.autoriser_planificateur = true,
             "--hote-distant" => {
@@ -141,6 +158,10 @@ fn main() {
         }
     };
     outils_planificateur::memoriser_options(options_confinement);
+    if config.recepteurs_test.is_some() && executer.is_none() {
+        eprintln!("Erreur : --recepteurs-test ne vaut qu'avec --executer (tâches de recette).");
+        std::process::exit(2);
+    }
 
     // Mode exécution unique (tâches de recette, P15) : un profil, avec le
     // confinement de ce serveur, puis sortie avec le code (0 à 3).

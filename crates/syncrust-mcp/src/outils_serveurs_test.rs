@@ -169,6 +169,26 @@ pub struct RecepteursActifs {
     pub smtps: u16,
 }
 
+impl RecepteursActifs {
+    /// Valeur de `--recepteurs-test` : `http,smtp,smtps`.
+    pub fn vers_argument(self) -> String {
+        format!("{},{},{}", self.http, self.smtp, self.smtps)
+    }
+
+    /// Lit la valeur de `--recepteurs-test` : trois ports non nuls, jamais un
+    /// hôte (toujours 127.0.0.1).
+    pub fn depuis_argument(t: &str) -> Option<Self> {
+        let v: Vec<u16> = t
+            .split(',')
+            .map(|p| p.parse().ok().filter(|p| *p != 0))
+            .collect::<Option<_>>()?;
+        match v[..] {
+            [http, smtp, smtps] => Some(RecepteursActifs { http, smtp, smtps }),
+            _ => None,
+        }
+    }
+}
+
 /// Récepteurs de test actifs, ou `None` s'ils ne sont pas démarrés.
 pub fn recepteurs_actifs() -> Option<RecepteursActifs> {
     verrou().as_ref().map(|d| {

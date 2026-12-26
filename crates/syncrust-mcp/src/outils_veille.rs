@@ -266,6 +266,16 @@ fn demarrer(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     for e in source.erreurs.clone() {
         pilote.erreur(&e);
     }
+    // Avis (lancement interactif) : toast, comme `syncrust veille`.
+    let aumid = config.notifications.aumid.clone();
+    pilote.definir_annonce(Box::new(move |a| {
+        let (profil, ligne) = a.texte();
+        let xml = syncrust_notif::toast::xml_simple(&format!("SyncRust : {profil}"), &[&ligne]);
+        match syncrust_notif::toast::afficher(&aumid, &xml) {
+            (true, m) => Ok(m),
+            (false, m) => Err(m),
+        }
+    }));
     pilote.info("veille démarrée (serveur MCP)");
     pilote.traiter(Evenement::Tic);
     let pilote = Arc::new(Mutex::new(pilote));

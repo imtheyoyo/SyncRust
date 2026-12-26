@@ -7,6 +7,8 @@
 //!   exacts HTTP, SMTP et SMTPS) : toute autre URL de webhook ou tout autre
 //!   serveur SMTP est refusé avant connexion (« destination de notification
 //!   non autorisée »). Sans récepteurs démarrés, aucune destination réseau.
+//!   Une tâche de recette (`--executer`) reçoit ces ports par
+//!   `--recepteurs-test`, posé par le serveur dans l'action de la tâche.
 //!   Les toasts sont permis.
 //! - `syncrust_notifier_essai {profil, canal?}` : notification d'essai, sans
 //!   les filtres (`quand`, simulation, `pas_manuel`) ; pour un toast, rend
@@ -21,10 +23,11 @@ use std::sync::Arc;
 use syncrust_core::ConfigGlobale;
 use syncrust_notif::{Canal, Destination, NotificateurSyncRust, Restrictions};
 
-/// Destinations permises : récepteurs de test actifs, sinon aucune.
-pub fn restrictions() -> Restrictions {
+/// Destinations permises : récepteurs de test actifs (ou transmis à une tâche
+/// de recette), sinon aucune.
+pub fn restrictions(cfg: &Config) -> Restrictions {
     let hote = "127.0.0.1".to_string();
-    Restrictions::seulement(match recepteurs_actifs() {
+    Restrictions::seulement(match recepteurs_actifs().or(cfg.recepteurs_test) {
         Some(r) => vec![
             Destination::Http {
                 hote: hote.clone(),
@@ -47,10 +50,11 @@ pub fn restrictions() -> Restrictions {
 /// destinations limitées aux récepteurs de test, chemins relatifs à la racine.
 pub fn notificateur(
     racine: &Path,
+    cfg: &Config,
     config: Arc<ConfigGlobale>,
     coffre: Arc<syncrust_core::Coffre>,
 ) -> NotificateurSyncRust {
-    NotificateurSyncRust::nouveau(config, Some(coffre), restrictions()).avec_base(racine)
+    NotificateurSyncRust::nouveau(config, Some(coffre), restrictions(cfg)).avec_base(racine)
 }
 
 /// Descriptions des outils de ce module (format `tools/list`).
@@ -92,7 +96,7 @@ fn essai(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     };
     let (profil, _) = charger(racine, a, cfg)?;
     let config = Arc::new(ConfigGlobale::charger(&racine.join("data")).map_err(|e| e.to_string())?);
-    let n = notificateur(racine, config, coffre_mcp(racine)?);
+    let n = notificateur(racine, cfg, config, coffre_mcp(racine)?);
     let resultats = n.essayer(&profil, canal);
     if resultats.is_empty() {
         return Err(match canal {

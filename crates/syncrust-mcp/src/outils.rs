@@ -42,6 +42,10 @@ pub struct Config {
     /// `\SyncRust\Tests` (lot C). Sans elle, ils répondent « Planificateur
     /// non autorisé (option --autoriser-planificateur) ».
     pub autoriser_planificateur: bool,
+    /// `--recepteurs-test` (mode `--executer` seulement) : ports, sur
+    /// 127.0.0.1, des récepteurs de test du serveur qui a enregistré la tâche.
+    /// Seules destinations réseau des notifications de cette exécution.
+    pub recepteurs_test: Option<outils_serveurs_test::RecepteursActifs>,
     /// URL exactes des serveurs de test démarrés (rempli par le lot E) :
     /// seules URL locales autorisées, jamais un autre port de 127.0.0.1.
     pub serveurs_actifs: Arc<Mutex<Vec<PrefixeDistant>>>,
@@ -271,6 +275,10 @@ pub fn liste() -> Value {
                  "exclusions":{"type":"array","items":{"type":"string"}},
                  "garde_suppression_pct":{"type":"integer"},
                  "tolerance_s":{"type":"integer"},"tolerance_heure":{"type":"boolean"},
+                 "planification":{"type":"object","description":"Section [planification] (ex. {\"type\":\"hebdomadaire\",\"debut\":\"2027-01-04T21:30\",\"jours\":[\"lun\",\"jeu\"]})."},
+                 "declencheurs":{"type":"array","items":{"type":"object"},"description":"Tables [[declencheurs]] de la veille (ex. [{\"type\":\"raccourci\",\"touches\":\"Ctrl+Alt+F11\"}])."},
+                 "notifications":{"type":"object","description":"Section [notifications] : quand, pas_manuel, toast, webhook (tableau), email."},
+                 "journal":{"type":"object","description":"Section [journal] : html, texte, garder_nombre, garder_jours, dossier."},
                  "options":{"type":"object","description":"Autres champs du profil TOML (ex. {\"decisions\":{\"deux_cotes\":\"plus_grand\"},\"versions\":{\"droite\":true}}), fusionnés récursivement. Emplacements distants : `gauche`/`droite` peuvent être une URL ftp://, ftpes://, ftps:// ou sftp://hote[:port]/chemin (sans identifiant, hôte autorisé par --hote-distant ou serveur de test démarré) ; leurs réglages vont dans `distant.gauche` / `distant.droite` (ex. {\"distant\":{\"droite\":{\"identifiant\":\"test-sftp\",\"cle_hote\":\"SHA256:…\",\"cle_privee\":\"serveurs_test/cles/client_ed25519\",\"phrase_cle\":\"test-sftp-phrase\",\"empreinte_certificat\":\"<sha256 hex>\",\"mode_ftp\":\"actif\",\"essais\":0,\"pause_s\":1}}}) ; `identifiant` et `phrase_cle` sont des NOMS d'entrées du coffre, jamais des secrets."}}),
           json!(["profil","gauche","droite","mode"])),
         o("syncrust_plan", "Calcule le plan d'actions sans rien modifier.",
@@ -657,7 +665,7 @@ pub(crate) fn options_lancement(
         // Notifications (lot D) : destinations limitées aux récepteurs de
         // test démarrés par ce processus.
         notificateur: Some(Arc::new(outils_notifications::notificateur(
-            racine, config, coffre,
+            racine, cfg, config, coffre,
         ))),
         ..OptionsLancement::default()
     })
@@ -841,7 +849,19 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
                 p.tolerance_heure = x;
             }
             let mut avertissements: Vec<String> = Vec::new();
-            if let Some(opts) = a.get("options").filter(|o| o.is_object()) {
+            // Sections v0.5 données à part : mêmes contrôles que `options`.
+            let mut opts = a
+                .get("options")
+                .filter(|o| o.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            for section in ["planification", "declencheurs", "notifications", "journal"] {
+                if let Some(v) = a.get(section).filter(|v| !v.is_null()) {
+                    fusionner(&mut opts, &json!({ section: v }));
+                }
+            }
+            if opts.as_object().is_some_and(|o| !o.is_empty()) {
+                let opts = &opts;
                 // Une clé mal nommée dans `options` serait perdue sans bruit :
                 // elle est renvoyée tout de suite.
                 avertissements.extend(

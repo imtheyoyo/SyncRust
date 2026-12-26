@@ -84,17 +84,7 @@ pub fn notificateur(
 /// Toast d'un avis de la veille (lancement interactif, exécution planifiée
 /// manquée, raccourci refusé) : message affiché ou raison de l'échec.
 pub fn afficher_avis(a: &syncrust_planif::Avis, config: &ConfigGlobale) -> Result<String, String> {
-    use syncrust_planif::Avis;
-    let (profil, ligne) = match a {
-        Avis::Debut {
-            profil,
-            declencheur,
-        } => (profil, format!("Début de l'exécution ({declencheur})")),
-        Avis::Manquees { profil, liste } => {
-            (profil, format!("Exécution planifiée manquée : {liste}"))
-        }
-        Avis::RaccourciInactif { profil, raison } => (profil, raison.clone()),
-    };
+    let (profil, ligne) = a.texte();
     let xml = syncrust_notif::toast::xml_simple(&format!("SyncRust : {profil}"), &[&ligne]);
     match syncrust_notif::toast::afficher(&config.notifications.aumid, &xml) {
         (true, m) => Ok(format!("toast {m}")),

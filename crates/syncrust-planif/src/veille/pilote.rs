@@ -127,6 +127,22 @@ pub enum Avis {
     RaccourciInactif { profil: String, raison: String },
 }
 
+impl Avis {
+    /// Nom du profil et texte de l'avis (titre et ligne du toast).
+    pub fn texte(&self) -> (&str, String) {
+        match self {
+            Avis::Debut {
+                profil,
+                declencheur,
+            } => (profil, format!("Début de l'exécution ({declencheur})")),
+            Avis::Manquees { profil, liste } => {
+                (profil, format!("Exécution planifiée manquée : {liste}"))
+            }
+            Avis::RaccourciInactif { profil, raison } => (profil, raison.clone()),
+        }
+    }
+}
+
 /// Affiche un avis : message en cas de réussite, raison en cas d'échec
 /// (jamais bloquant, porté au journal de la veille).
 pub type Annonce = Box<dyn Fn(&Avis) -> std::result::Result<String, String> + Send>;
