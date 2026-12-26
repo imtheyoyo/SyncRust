@@ -1405,6 +1405,7 @@ fn preparer_et_executer_distant(
     }
 
     suivi.etat = crate::etat::EtatEnCours::nouveau(profil, simulation, base);
+    suivi.etat.oublier_absents(&plan);
     let mut rapport = executer_entre_emplacements_interruptible(
         profil,
         &plan,

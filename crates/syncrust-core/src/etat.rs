@@ -284,6 +284,16 @@ impl EtatEnCours {
         }
     }
 
+    /// À appeler au départ de l'exécution : oublie les éléments absents des
+    /// deux côtés ([`Plan::base_absente`]), comme le ferait le recalcul complet.
+    /// Sans cela, une erreur qui revient à chaque passage les garderait, et
+    /// l'élément restauré d'un seul côté serait effacé.
+    pub fn oublier_absents(&mut self, plan: &Plan) {
+        for k in &plan.base_absente {
+            self.retirer(k);
+        }
+    }
+
     /// À appeler avant la première suppression du plan : enregistre l'état
     /// SANS les éléments à supprimer. Si le processus est tué pendant les
     /// suppressions, un élément supprimé puis restauré n'est pas effacé (un

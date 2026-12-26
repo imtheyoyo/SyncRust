@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use syncrust_core::distant::memoire::EmplacementMemoire;
+use syncrust_core::distant::memoire::{EmplacementMemoire, PannesMemoire};
 use syncrust_core::executer::executer_avec_copieur_interruptible;
 use syncrust_core::interruption::{Interruption, MESSAGE_ANNULEE, MESSAGE_DUREE};
 use syncrust_core::journal::lire_texte;
@@ -985,4 +985,136 @@ fn archive_zip_annulee_garde_l_ancienne_archive() {
         .filter(|f| f.to_lowercase().contains(".syncrust.tmp"))
         .collect();
     assert!(restes.is_empty(), "{restes:?}");
+}
+
+// ----------------- état partiel : éléments absents des deux côtés oubliés
+
+/// Synchro disque de `noms`, avec une copie qui échoue à chaque passage
+/// (`panne.txt` ne peut pas être écrit : un dossier est à la place de son
+/// temporaire).
+fn banc_en_panne(noms: &[&str]) -> (Banc, Profil) {
+    let (b, p) = banc_synchronise(noms);
+    ecrire(&b.g.join("panne.txt"), "panne", T);
+    ecrire(&b.d.join("panne.txt.syncrust.tmp/x.txt"), "x", T);
+    (b, p)
+}
+
+fn passage_en_erreur(b: &Banc, p: &Profil) {
+    let r = lancer_avec_options(p, false, &b.journaux(), &b.options()).unwrap();
+    assert_eq!(r.erreurs.len(), 1, "{r:?}");
+}
+
+#[test]
+fn erreur_permanente_un_fichier_supprime_partout_puis_restaure_reste() {
+    let (b, p) = banc_en_panne(&["a.txt", "garde.txt"]);
+    fs::remove_file(b.g.join("a.txt")).unwrap();
+    fs::remove_file(b.d.join("a.txt")).unwrap();
+    passage_en_erreur(&b, &p);
+    let etat = fichiers_de_l_etat(&p);
+    assert!(!etat.contains(&"a.txt".to_string()), "{etat:?}");
+    assert!(etat.contains(&"garde.txt".to_string()), "{etat:?}");
+    ecrire(&b.g.join("a.txt"), "a.txt", T);
+    passage_en_erreur(&b, &p);
+    assert!(b.g.join("a.txt").exists(), "fichier restauré effacé");
+    assert!(b.d.join("a.txt").exists());
+}
+
+#[test]
+fn erreur_permanente_un_fichier_exclu_puis_reinclus_reste() {
+    let (b, mut p) = banc_en_panne(&["a.bak", "garde.txt"]);
+    p.exclusions = vec!["*.bak".into()];
+    passage_en_erreur(&b, &p);
+    // Supprimé d'un côté pendant qu'il était exclu, puis ré-inclus.
+    fs::remove_file(b.d.join("a.bak")).unwrap();
+    p.exclusions.clear();
+    passage_en_erreur(&b, &p);
+    assert!(b.g.join("a.bak").exists(), "fichier ré-inclus effacé");
+    assert!(b.d.join("a.bak").exists());
+}
+
+#[test]
+fn absent_des_deux_cotes_simulation_et_scan_en_echec_ne_changent_pas_l_etat() {
+    let (b, p) = banc_en_panne(&["a.txt", "garde.txt"]);
+    fs::remove_file(b.g.join("a.txt")).unwrap();
+    fs::remove_file(b.d.join("a.txt")).unwrap();
+    lancer_avec_options(&p, true, &b.journaux(), &b.options()).unwrap();
+    let a = drapeau();
+    a.store(true, Ordering::SeqCst);
+    let o = OptionsLancement {
+        annulation: Some(a),
+        ..b.options()
+    };
+    let r = lancer_avec_options(&p, false, &b.journaux(), &o).unwrap();
+    assert!(r.abandon.is_some());
+    assert_eq!(fichiers_de_l_etat(&p), ["a.txt", "garde.txt"]);
+}
+
+#[test]
+fn distant_erreur_permanente_un_fichier_supprime_partout_puis_restaure_reste() {
+    let (b, m, p) = distant_a_supprimer(false);
+    let a = drapeau();
+    let lancer = || {
+        let e = Espion::nouveau(&m, &a);
+        lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap()
+    };
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        m.etat().noeuds.remove(n);
+    }
+    ecrire(&b.g.join("panne.txt"), "panne", T);
+    m.etat().pannes.chemins_refuses = vec!["panne.txt".into()];
+    let r = lancer();
+    assert_eq!(r.erreurs.len(), 1, "{r:?}");
+    let etat = fichiers_de_l_etat(&p);
+    assert!(!etat.contains(&"a.txt".to_string()), "{etat:?}");
+    assert!(etat.contains(&"garde.txt".to_string()), "{etat:?}");
+    ecrire(&b.g.join("a.txt"), "a.txt", T);
+    lancer();
+    assert!(b.g.join("a.txt").exists(), "fichier restauré effacé");
+    assert!(m.contenu("a.txt").is_some());
+}
+
+#[test]
+fn distant_coupure_entre_la_mise_en_version_et_le_renommage() {
+    // Copie vérifiée : l'ancien contenu est dans `$SRV$`, puis la connexion est
+    // perdue avant la mise en place. La destination, absente, ne doit pas passer
+    // pour supprimée.
+    let b = Banc::nouveau(0);
+    ecrire(&b.g.join("a.txt"), "ancien", T);
+    let m = EmplacementMemoire::nouveau("d");
+    let mut p = Profil::nouveau("p", &b.g, URL, Mode::Synchro);
+    p.dossier_etat = Some(b.tmp.path().join("etat"));
+    p.versions.droite = true;
+    p.copie.verifier = true;
+    let a = drapeau();
+    let lancer = || {
+        let e = Espion::nouveau(&m, &a);
+        lancer_avec_options(&p, false, &b.journaux(), &options_espion(&b, e, &a)).unwrap()
+    };
+    assert_eq!(code_retour(&lancer()), 0);
+    ecrire(&b.g.join("a.txt"), "nouveau contenu", T + 100);
+    let mut coupee = false;
+    for n in 1..10 {
+        m.configurer(PannesMemoire {
+            perdre_connexion_apres: Some(n),
+            ..PannesMemoire::default()
+        });
+        lancer();
+        m.etat().pannes = Default::default();
+        if m.contenu("a.txt").is_none() {
+            coupee = true;
+            break;
+        }
+        assert_eq!(m.contenu("a.txt").unwrap(), b"ancien", "écriture {n}");
+        assert!(
+            fichiers_de_l_etat(&p).contains(&"a.txt".to_string()),
+            "coupure {n} avant la mise de côté : l'entrée reste"
+        );
+    }
+    assert!(coupee);
+    assert!(!fichiers_de_l_etat(&p).contains(&"a.txt".to_string()));
+    // L'utilisateur revient à l'ancien contenu : il est recopié, pas effacé.
+    ecrire(&b.g.join("a.txt"), "ancien", T);
+    lancer();
+    assert!(b.g.join("a.txt").exists(), "fichier restauré effacé");
+    assert_eq!(m.contenu("a.txt").unwrap(), b"ancien");
 }

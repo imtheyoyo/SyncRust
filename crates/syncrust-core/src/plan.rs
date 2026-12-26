@@ -51,6 +51,12 @@ pub struct Plan {
     /// les modifications des deux côtés restent détectées au passage suivant.
     #[serde(skip)]
     pub base_conservee: Vec<String>,
+    /// En synchro, clés de l'état de base absentes des DEUX côtés du scan
+    /// filtré (supprimées partout, ou désormais exclues). L'exécution les oublie
+    /// même si elle échoue ensuite : sinon un élément restauré, ou de nouveau
+    /// inclus, d'un seul côté passerait pour supprimé de l'autre.
+    #[serde(skip)]
+    pub base_absente: Vec<String>,
     /// Groupes de liens physiques à recréer à droite après les copies
     /// (`liens.liens_physiques`, lot A) : chaque groupe liste les chemins
     /// relatifs (casse d'origine, séparateur `/`) d'au moins deux fichiers de
@@ -524,6 +530,13 @@ pub fn planifier_avec(
     }
     avertissements.append(&mut ctx.avertissements);
     let groupes_liens_physiques = groupes_liens_physiques(&ctx, gauche, droite);
+    let base_absente = ctx
+        .base
+        .iter()
+        .flat_map(|b| b.fichiers_vus.keys())
+        .filter(|k| !gauche.contains_key(*k) && !droite.contains_key(*k))
+        .cloned()
+        .collect();
     ctx.suppressions.sort_by(|a, b| a.0.cmp(&b.0));
     ctx.suppressions.reverse();
     let mut actions = ctx.ecritures;
@@ -533,6 +546,7 @@ pub fn planifier_avec(
         conflits: ctx.conflits,
         avertissements,
         base_conservee: ctx.base_conservee.into_iter().collect(),
+        base_absente,
         groupes_liens_physiques,
         identiques_presumes: ctx.identiques_presumes,
     }

@@ -176,6 +176,9 @@ struct Execution<'p, 'e> {
     /// La racine du côté existe (créée, pour un côté distant, avant sa
     /// première écriture).
     racine_prete: [bool; 2],
+    /// L'ancien contenu de la destination en cours a été mis de côté et n'a
+    /// pas pu être remis à sa place.
+    destination_ecartee: bool,
     r: Rapport,
 }
 
@@ -241,6 +244,7 @@ pub fn executer_entre_emplacements_interruptible(
         prevues: [prevues(CoteProfil::Gauche), prevues(CoteProfil::Droite)],
         suivi,
         racine_prete: [false; 2],
+        destination_ecartee: false,
         r: Rapport {
             simulation,
             ..Rapport::default()
@@ -966,6 +970,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                 inscrit = true;
             }
         }
+        self.destination_ecartee = false;
         let resultat = if self.p.copie.verifier {
             self.copier_verifie(src, dst, chemin, cible, &meta, version.as_deref(), j)
         } else {
@@ -1041,7 +1046,16 @@ impl<'p, 'e> Execution<'p, 'e> {
                 }
                 Ok(())
             }
-            Err(Echec::Fatale(m)) => Err(Echec::Fatale(format!("Copie de {chemin} : {m}"))),
+            Err(Echec::Fatale(m)) => {
+                // Coupure entre la mise de côté et le renommage : la
+                // destination, absente, ne doit pas passer pour supprimée.
+                // (Coupure pendant le transfert : elle est intacte, l'entrée
+                // reste pour détecter un conflit.)
+                if self.destination_ecartee {
+                    self.suivi.etat.retirer(chemin);
+                }
+                Err(Echec::Fatale(format!("Copie de {chemin} : {m}")))
+            }
             Err(echec) => {
                 // État de la destination incertain : listes relues au besoin.
                 self.oublier(dst, parent(cible));
@@ -1215,6 +1229,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             let mut message = e.message.clone();
             if let Some(a) = &ancien {
                 if let Err(e2) = self.e(c).renommer(a, chemin) {
+                    self.destination_ecartee = true;
                     message = format!(
                         "{message} ; remise en place impossible, l'ancien contenu reste dans {a} \
                          ({})",

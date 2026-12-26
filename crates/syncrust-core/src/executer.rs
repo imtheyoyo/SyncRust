@@ -348,13 +348,15 @@ fn executer_interne(
             })
             .collect()
     };
+    let mut etat = EtatEnCours::charger(profil, simulation);
+    etat.oublier_absents(plan);
     let ctx = Contexte {
         profil,
         simulation,
         copieur,
         session,
         lecteur: LecteurSource::nouveau(&profil.verrous, &session.instantanes),
-        etat: RefCell::new(EtatEnCours::charger(profil, simulation)),
+        etat: RefCell::new(etat),
         prevues_gauche: prevues(true),
         prevues_droite: prevues(false),
     };
