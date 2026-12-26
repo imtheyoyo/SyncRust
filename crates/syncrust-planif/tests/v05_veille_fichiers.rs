@@ -254,7 +254,8 @@ fn dossier_qui_disparait_puis_revient() {
     attend_un_changement(&r);
     // Arrêtée : plus rien.
     s.arreter();
-    while r.try_recv().is_ok() {}
+    // Un rappel de a.txt déjà en cours peut encore aboutir : attendre le silence.
+    while r.recv_timeout(Duration::from_millis(300)).is_ok() {}
     fs::write(g.join("b.txt"), "x").unwrap();
     assert!(r.recv_timeout(Duration::from_millis(300)).is_err());
 }
