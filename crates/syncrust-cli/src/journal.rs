@@ -29,10 +29,12 @@ fn est_profil(c: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
 }
 
-/// Dernier journal (`.jsonl` de préférence, sinon `.log`) d'un profil.
+/// Dernier journal d'un profil : le plus récent (horodatage, puis numéro),
+/// `.jsonl` de préférence à son rendu `.log`. Même motif exact que la rotation :
+/// le journal de `Photos_NAS` n'est pas celui de `Photos`.
 fn dernier_journal(profil: &Profil, chemin: &Path) -> Result<PathBuf, String> {
     let dossier = dossier_journaux_profil(profil, chemin);
-    let base = format!("{}_", profil.nom_fichier());
+    let motif = rotation::Motif::nouveau(&profil.nom_fichier()).map_err(|e| e.to_string())?;
     let noms = lister_journaux(&dossier).map_err(|e| {
         format!(
             "dossier des journaux illisible ({}) : {e}",
@@ -41,25 +43,54 @@ fn dernier_journal(profil: &Profil, chemin: &Path) -> Result<PathBuf, String> {
     })?;
     let choisi = noms
         .iter()
-        .filter(|n| n.starts_with(&base))
-        // Tri sur le nom sans extension : un `.log` plus récent l'emporte.
-        .max_by_key(|n| {
-            n.rsplit_once('.')
-                .map_or(n.to_string(), |(a, _)| a.to_string())
-        })
+        .filter_map(|n| motif.analyser(n).map(|j| (j, n)))
+        .max_by_key(|(j, _)| (j.horodatage.clone(), j.numero, j.extension == "jsonl"))
+        .map(|(_, n)| n)
         .ok_or_else(|| format!("aucun journal pour ce profil dans {}", dossier.display()))?;
     Ok(dossier.join(choisi))
 }
 
+/// Ouvre la page dans le programme associé, SANS interpréteur de commandes : un
+/// chemin qui contient `&`, `%` ou `^` n'est jamais interprété.
+#[cfg(windows)]
 fn ouvrir_navigateur(chemin: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    let r = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verbe: Vec<u16> = "open\0".encode_utf16().collect();
+    let fichier: Vec<u16> = chemin.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `verbe` et `fichier` sont des chaînes UTF-16 terminées par un zéro
+    // qui vivent jusqu'à la fin de l'appel ; fenêtre parente, paramètres et
+    // dossier nuls sont permis.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verbe.as_ptr(),
+            fichier.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Documenté : une valeur supérieure à 32 indique la réussite.
+    let code = r as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "ouverture de {} impossible (code Windows {code})",
+            chemin.display()
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn ouvrir_navigateur(chemin: &Path) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
         .arg(chemin)
-        .status();
-    #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(chemin).status();
-    r.map(|_| ())
+        .status()
+        .map(|_| ())
         .map_err(|e| format!("ouverture impossible : {e}"))
 }
 
@@ -136,4 +167,42 @@ pub fn executer(
     }
     print!("{}", sortie(&j, format)?);
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syncrust_core::Mode;
+
+    #[test]
+    fn dernier_journal_d_un_profil_pas_d_un_homonyme() {
+        let d = tempfile::tempdir().unwrap();
+        let journaux = d.path().join("journaux");
+        std::fs::create_dir_all(&journaux).unwrap();
+        for n in [
+            "Photos_20260101-000000.jsonl",
+            "Photos_20260101-000000.log",
+            "Photos_20260101-000000_2.jsonl",
+            "Photos_20260101-000000_10.jsonl",
+            "Photos_20260101-000000_10.log",
+            "Photos_NAS_20270101-000000.jsonl",
+            "Photos_ancien.log",
+        ] {
+            std::fs::write(journaux.join(n), "").unwrap();
+        }
+        let chemin = d.path().join("p.toml");
+        let dernier = |nom: &str| {
+            let p = Profil::nouveau(nom, "g", "d", Mode::Miroir);
+            dernier_journal(&p, &chemin).map(|c| c.file_name().unwrap().to_owned())
+        };
+        assert_eq!(
+            dernier("Photos").unwrap(),
+            "Photos_20260101-000000_10.jsonl"
+        );
+        assert_eq!(
+            dernier("Photos_NAS").unwrap(),
+            "Photos_NAS_20270101-000000.jsonl"
+        );
+        assert!(dernier("Phot").is_err());
+    }
 }

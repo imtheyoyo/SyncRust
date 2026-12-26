@@ -246,7 +246,7 @@ Aucun champ n'est ajouté hors des sections `[distant.gauche]` et `[distant.droi
 - Racine distante lue (gauche ; droite en synchro avec un état de base) : son absence (prouvée : FTP 550, SFTP `NoSuchFile`) est une erreur avant le scan, au plan comme à l'exécution ; jamais un dossier vide. Une droite absente est créée à sa première écriture.
 - L'exécuteur écrit sous le nom déjà présent côté destination (casse, dossiers compris) et tient ses listes de dossiers à jour en place (nombre de listes indépendant du nombre de fichiers) ; la version d'un remplacement ne dépend jamais d'une liste en direct.
 - SFTP : chaque opération est reprise au plus `essais` fois après une coupure (délai dépassé compris), puis erreur fatale ; la source d'un envoi est lue hors du `block_on` (copie SFTP → SFTP).
-- Une erreur fatale d'un emplacement (connexion perdue sans reconnexion possible) abandonne l'exécution (code 3) : actions restantes non exécutées, état de base non enregistré.
+- Une erreur fatale d'un emplacement (connexion perdue sans reconnexion possible) abandonne l'exécution (code 3) : actions restantes non exécutées, état de base mis à jour pour les seules actions réussies.
 - MCP : seuls les serveurs de test (ports exacts) et les préfixes `--hote-distant` sont joignables ; `cle_privee` reste dans la racine ; les serveurs de test n'écoutent que sur 127.0.0.1 ; `syncrust_hote_oublier` n'oublie que l'hôte du serveur SFTP de test démarré.
 - `syncrust.exe` ne contient aucun serveur (`syncrust-serveurs-test` et `rcgen` absents de `cargo tree -p syncrust-cli -e normal`, contrôlé en CI).
 - Le moteur doit être appelé hors de tout runtime asynchrone (un runtime tokio est créé par connexion SFTP) : une future interface devra l'appeler dans `spawn_blocking`.
@@ -278,8 +278,10 @@ Fichiers écrits sous `data\` : `planif\historique\<id>.jsonl` ; `veille\etat.js
 ## Invariants v0.5
 
 - Jamais deux exécutions simultanées d'un même profil : verrou nommé, pris avant toute action ; occupé = code 3 sans aucune action.
-- Une exécution interrompue (durée maximale, annulation) s'arrête entre deux actions : aucun fichier à moitié écrit, état de base non enregistré.
+- Une exécution interrompue (durée maximale, annulation) s'arrête entre deux actions : aucun fichier à moitié écrit.
+- État de base (synchro) après un arrêt ou une erreur, quelle qu'en soit la cause : ancien état + effets des actions réussies (`etat::EtatEnCours`), jamais une action non faite. Avant la première suppression, un état provisoire SANS les éléments à supprimer est enregistré (processus tué) ; s'il ne peut pas l'être, aucune suppression n'est faite (code 3). Dans le doute (connexion perdue pendant une suppression), l'entrée est retirée : un élément peut réapparaître, jamais être effacé à tort. Une destination archive n'est pas concernée (pas de synchro).
 - Le JSONL est écrit au fil de l'eau et porte `v` sur chaque ligne. Les rendus texte (format v0.4) et HTML en dérivent. Le HTML ne charge aucune ressource et n'exécute aucun script.
+- Le dossier des journaux en usage et l'historique du profil, s'ils sont dans un côté, sont écartés des DEUX côtés du scan (`en_usage.rs`) : seulement les fichiers au nom exact d'un journal, jamais les autres fichiers du dossier. Sous confinement, le dossier des journaux est contrôlé liens résolus.
 - La rotation ne supprime que des journaux du profil au nom exact, jamais le journal en cours, jamais à travers un lien.
 - Une notification n'est jamais bloquante et ne change pas le code de retour. Aucune variable d'environnement dans un gabarit. Aucun secret au journal (URL réduite, jeton masqué).
 - SMTP : jamais de repli en clair après une demande de STARTTLS ; jamais d'authentification sur une connexion en clair.

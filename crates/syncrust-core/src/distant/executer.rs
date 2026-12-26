@@ -27,8 +27,9 @@
 //!   en place (version ou mise de côté, renommage) ; un échec final laisse la
 //!   destination d'origine intacte ;
 //! - `max_erreurs` ; erreur **fatale** d'un emplacement (connexion perdue,
-//!   §5.7) : abandon (code 3), actions restantes non exécutées, état de base non
-//!   enregistré par le moteur ;
+//!   §5.7) : abandon (code 3), actions restantes non exécutées ;
+//! - synchro : état de base tenu à jour action par action
+//!   (`SuiviDistant::etat`), enregistré par le moteur en cas d'arrêt ou d'erreur ;
 //! - reprise d'une exécution à l'autre : registre (`SuiviDistant::reprise`)
 //!   tenu pour les fichiers d'au moins `reprise_seuil_mo` quand un côté est
 //!   distant, autorisation par [`decider_reprise`] ; un temporaire laissé par
@@ -47,6 +48,7 @@ use crate::emplacement::{
     ElementDistant, Emplacement, ErreurEmplacement, MetaSource, NatureElement, OptionsEcriture,
     Source,
 };
+use crate::etat::EtatEnCours;
 use crate::executer::Rapport;
 use crate::interruption::{controler_action, Interruption};
 use crate::journal::Journal;
@@ -64,6 +66,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub struct SuiviDistant {
     pub dates: TableDates,
     pub reprise: RegistreReprise,
+    /// État de base tenu à jour action par action (synchro ; inactif par défaut).
+    pub etat: EtatEnCours,
 }
 
 /// Échec d'une opération : simple (l'élément garde son ancien état,
@@ -203,8 +207,8 @@ pub fn executer_entre_emplacements(
 /// Comme [`executer_entre_emplacements`], avec contrôle de l'échéance et de
 /// l'annulation avant chaque action (v0.5). Une action commencée se termine
 /// (temporaire puis mise en place) ; en cas d'arrêt, les actions restantes ne
-/// sont pas exécutées, les emplacements sont abandonnés et l'état de base
-/// n'est pas enregistré par le moteur.
+/// sont pas exécutées, les emplacements sont abandonnés et le moteur
+/// n'enregistre dans l'état de base que les actions réussies.
 #[allow(clippy::too_many_arguments)]
 pub fn executer_entre_emplacements_interruptible(
     p: &Profil,
@@ -265,11 +269,29 @@ impl<'p, 'e> Execution<'p, 'e> {
             }
         }
         let actions = &self.plan.actions;
+        let mut suppressions_commencees = false;
         for (n, action) in actions.iter().enumerate() {
             // Échéance et annulation : entre deux actions seulement.
             if let Some(msg) = controler_action(interruption, j, actions.len() - n) {
                 self.r.abandon = Some(msg);
                 break;
+            }
+            if !suppressions_commencees
+                && matches!(
+                    action,
+                    Action::SupprimerGauche(_) | Action::SupprimerDroite(_)
+                )
+            {
+                suppressions_commencees = true;
+                if let Err(e) = self.suivi.etat.avant_suppressions(self.p, self.plan) {
+                    let msg = format!(
+                        "État de base non enregistrable ({e}) : aucune suppression propagée"
+                    );
+                    j.erreur(&msg);
+                    j.info(&format!("{} action(s) non exécutée(s)", actions.len() - n));
+                    self.r.abandon = Some(msg);
+                    break;
+                }
             }
             let res = match action {
                 Action::CopierGaucheVersDroite(c) => self.copier(Gauche, Droite, c, j),
@@ -753,6 +775,26 @@ impl<'p, 'e> Execution<'p, 'e> {
         Ok(observe)
     }
 
+    /// Suppression tentée : retire l'entrée de l'état de base si elle a
+    /// réussi, si l'élément est de toute façon absent, ou si la connexion s'est
+    /// perdue avant la réponse (dans le doute, un élément réapparaît, il n'est
+    /// jamais effacé à tort). Refusée par le serveur : l'entrée reste.
+    fn retirer_si_supprime(
+        &mut self,
+        c: CoteProfil,
+        chemin: &str,
+        erreur: Option<&ErreurEmplacement>,
+    ) {
+        let retirer = match erreur {
+            None => true,
+            Some(e) if e.fatale => true,
+            Some(_) => matches!(self.e(c).lire_element(chemin), Ok(None)),
+        };
+        if retirer {
+            self.suivi.etat.retirer(chemin);
+        }
+    }
+
     // ---------- actions ----------
 
     fn creer_dossier(&mut self, c: CoteProfil, chemin: &str, j: &mut Journal) -> Res<()> {
@@ -782,6 +824,7 @@ impl<'p, 'e> Execution<'p, 'e> {
         match res {
             Ok(()) => {
                 self.noter_dossier(c, chemin);
+                self.suivi.etat.dossier(chemin);
                 self.r.dossiers_crees += 1
             }
             Err(e) if e.fatale => return Err(Echec::Fatale(e.message)),
@@ -945,6 +988,11 @@ impl<'p, 'e> Execution<'p, 'e> {
                 }
                 self.r.copies += 1;
                 self.r.octets += e.octets;
+                // Avant toute requête suivante (date relue, purge) : une
+                // coupure ne fait plus oublier la copie.
+                self.suivi
+                    .etat
+                    .fichier(chemin, e.octets, secondes_systeme(meta.mtime));
                 self.r.reconnexions += e.reconnexions as usize;
                 if e.repris_depuis > 0 {
                     self.r.reprises += 1;
@@ -999,6 +1047,11 @@ impl<'p, 'e> Execution<'p, 'e> {
                 self.oublier(dst, parent(cible));
                 if let Some(v) = &version {
                     self.oublier(dst, parent(v));
+                }
+                // Destination prouvée absente (ancien contenu resté dans sa
+                // version) : elle ne doit pas passer pour supprimée.
+                if let Ok(None) = self.e(dst).taille(cible) {
+                    self.suivi.etat.retirer(chemin);
                 }
                 match echec {
                     Echec::Verification(n) => {
@@ -1272,6 +1325,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             } else {
                 self.oublier(c, parent(chemin));
             }
+            self.retirer_si_supprime(c, chemin, res.as_ref().err());
             return match res {
                 Ok(_) => {
                     self.r.suppressions += 1;
@@ -1339,6 +1393,7 @@ impl<'p, 'e> Execution<'p, 'e> {
                 self.oublier(c, parent(chemin));
                 self.oublier(c, parent(&v));
             }
+            self.retirer_si_supprime(c, chemin, res.as_ref().err());
             return match res {
                 Ok(()) => {
                     self.r.suppressions += 1;
@@ -1377,6 +1432,7 @@ impl<'p, 'e> Execution<'p, 'e> {
             self.oublier(c, parent(chemin));
         }
         self.oublier(c, chemin);
+        self.retirer_si_supprime(c, chemin, res.as_ref().err());
         match res {
             Ok(_) => {
                 self.r.suppressions += 1;

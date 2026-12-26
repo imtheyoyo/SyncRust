@@ -138,7 +138,7 @@ syncrust veille desinstaller
 ### Exécution unique, durée maximale, arrêt
 
 - Un profil déjà en cours (ligne de commande, tâche, veille ou serveur MCP) n'est jamais lancé une seconde fois : l'exécution s'arrête aussitôt avec le code 3 et le message « une exécution de ce profil est déjà en cours ».
-- `duree_max_min` (ou `syncrust run --duree-max <minutes>`) et Ctrl+C arrêtent l'exécution **entre deux actions** : le fichier en cours est terminé, aucun fichier n'est à moitié copié, l'état de base n'est pas enregistré, code 3.
+- `duree_max_min` (ou `syncrust run --duree-max <minutes>`) et Ctrl+C arrêtent l'exécution **entre deux actions** : le fichier en cours est terminé, aucun fichier n'est à moitié copié, code 3. En synchronisation, l'état de base retient les seules actions réussies : un fichier supprimé par l'exécution interrompue puis restauré n'est pas effacé au passage suivant.
 - `syncrust run --interactif` permet l'invite administrateur sans console (`elevation = "toujours"`) ; `--declencheur` indique l'origine portée au journal. La veille et les tâches ajoutent ces options elles-mêmes.
 
 ## Notifications (v0.5)
@@ -168,7 +168,7 @@ joindre = "zip"                 # aucun, zip (JSONL et HTML) ou html
 ```
 
 - **Toasts** : Windows n'affiche que les programmes inscrits. `syncrust notifications enregistrer` écrit une seule clé, `HKCU\Software\Classes\AppUserModelId\SyncRust.Portable` ; `syncrust notifications desenregistrer` la retire. C'est la seule écriture de SyncRust dans le registre, et seulement par cette commande. Un toast n'apparaît pas pour une tâche exécutée hors de votre session.
-- **Webhooks** : POST si `message` est rempli, GET sinon. `url_coffre` remplace `url` quand l'adresse contient un jeton. Aucune redirection n'est suivie, et le proxy de l'environnement est ignoré.
+- **Webhooks** : POST si `message` est rempli, GET sinon. `url_coffre` remplace `url` quand l'adresse contient un jeton. `jeton_coffre` exige `https://` (sauf vers `127.0.0.1`, `::1` ou `localhost`) : en `http://`, la notification échoue sans être envoyée. Quand l'adresse ou le jeton vient du coffre, la réponse d'un serveur en erreur n'est pas citée au journal, seul son statut l'est. Aucune redirection n'est suivie, et le proxy de l'environnement est ignoré.
 - **E-mail** : le serveur est décrit une fois dans `data\syncrust.toml`. STARTTLS (défaut) ou TLS implicite ; jamais de repli en clair, jamais d'authentification en clair.
 - **Variables** : `%PROFILENAME%`, `%RUNRESULT%`, `%CODE%`, `%MODE%`, `%DECLENCHEUR%`, `%SIMULATION%`, `%DEBUT%`, `%FIN%`, `%DUREE%`, `%COPIES%`, `%SUPPRESSIONS%`, `%OCTETS%`, `%ERREURS%`, `%AVERTISSEMENTS%`, `%CONFLITS%`, `%JOURNAL%`, `%ABANDON%`. Les variables d'environnement ne sont pas développées.
 - **Un échec de notification ne change jamais le code de retour** : une sauvegarde réussie reste un succès. L'échec est écrit au journal, sans secret (adresse réduite à `https://hôte/…`).
@@ -221,6 +221,8 @@ expediteur = "SyncRust <moi@example.org>"
 - Une copie de très gros fichier peut dépasser `duree_max_min` : l'arrêt attend la fin du fichier. Le Planificateur coupe la tâche 15 minutes après cette durée.
 - Une exécution manquée est notifiée par toast seulement, pas par webhook ni par e-mail.
 - Pas d'icône dans la zone de notification (prévue avec l'interface graphique, v0.6).
+
+Si ce fichier est illisible (faute de frappe), les profils s'exécutent quand même avec les valeurs par défaut : le fichier est ignoré en entier, aucun e-mail ne part (pas de compte SMTP), et l'exécution se termine avec un avertissement (code 1). La veille et `syncrust planifier` le refusent toujours.
 
 ## Emplacements distants (v0.4)
 
@@ -298,7 +300,7 @@ Une option qui ne concerne pas le protocole du côté (`cle_privee` avec `ftp://
 ### Comportement
 - **Jamais de fichier tronqué** : un fichier est écrit sous `<nom>.syncrust.tmp`, puis renommé. Quand le serveur refuse de renommer par-dessus un fichier existant, l'ancien est d'abord mis de côté (`<nom>.ancien.syncrust.tmp`, vue comme le fichier lui-même, puis restaurée par l'exécution réelle suivante si l'échange a été interrompu). Les noms `*.syncrust.tmp` sont réservés.
 - **Dates** : la date de modification est posée sur le serveur quand il le permet (SFTP ; FTP : `MFMT`, `SITE UTIME` ou `MDTM`). Sinon, SyncRust garde une table des dates à côté de l'état du profil (`<profil>.dates_distantes.json`) et le rapport porte un avertissement (« date(s) non posée(s) par le serveur distant : comparaison par la table des dates »). Un serveur sans dates fiables (LIST sans `MDTM`) est jugé identique sur la seule taille, avec un avertissement.
-- **Reprise** : une coupure pendant un transfert est reprise par reconnexion (`essais`, `pause_s`) à partir de l'octet atteint, après vérification du recouvrement. Un fichier d'au moins `reprise_seuil_mo` Mio coupé définitivement est inscrit dans `<profil>.reprise.json` (entrées purgées après 30 jours) : l'exécution suivante reprend là où la précédente s'est arrêtée. Connexion perdue sans reconnexion possible : abandon, code de retour 3, état de base non enregistré.
+- **Reprise** : une coupure pendant un transfert est reprise par reconnexion (`essais`, `pause_s`) à partir de l'octet atteint, après vérification du recouvrement. Un fichier d'au moins `reprise_seuil_mo` Mio coupé définitivement est inscrit dans `<profil>.reprise.json` (entrées purgées après 30 jours) : l'exécution suivante reprend là où la précédente s'est arrêtée. Connexion perdue sans reconnexion possible : abandon, code de retour 3 ; l'état de base ne retient que les actions réussies.
 - **Simulation et plan** : connexion et lecture seulement. Rien n'est écrit sur le serveur, ni dans `hotes_connus`, la table des dates, le registre de reprise ou l'état.
 - **Dossier distant absent** : une gauche distante absente est refusée (« le dossier de gauche n'existe pas : <url> »), au plan comme à l'exécution, comme une gauche locale ; en synchro avec un état de base, une droite distante absente est refusée de même. Une droite absente est créée à la première écriture. Seule une absence prouvée par le serveur (FTP 550, SFTP « no such file ») compte ; tout autre refus est une erreur.
 - **Versions** (`$SRV$`), `copie.verifier`, `methode_lente`, garde-fous, filtres, `versions` : comme en local. `copie.verifier` et `methode_lente` coûtent un téléchargement par fichier.

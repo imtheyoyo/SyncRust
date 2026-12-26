@@ -996,6 +996,10 @@ pub struct Profil {
     /// ignorées à la lecture et signalées au journal (non sérialisé).
     #[serde(skip)]
     pub champs_inconnus: Vec<String>,
+    /// Fichiers écrits par l'exécution en cours, écartés du scan (non
+    /// sérialisé ; posé par le moteur).
+    #[serde(skip)]
+    pub en_usage: crate::en_usage::EnUsage,
 }
 
 impl Profil {
@@ -1044,6 +1048,7 @@ impl Profil {
             journal: OptionsJournal::default(),
             chemin_fichier: None,
             champs_inconnus: Vec::new(),
+            en_usage: Default::default(),
         }
     }
 

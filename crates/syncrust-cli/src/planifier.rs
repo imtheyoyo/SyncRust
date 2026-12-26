@@ -167,17 +167,6 @@ pub(crate) fn compte_tache(c: CompteProfil) -> Result<CompteTache, String> {
     })
 }
 
-/// Écrit `texte` à la place de `chemin` (temporaire puis renommage).
-fn ecrire_atomique(chemin: &Path, texte: &str) -> Result<(), String> {
-    let tmp = chemin.with_extension("toml.syncrust.tmp");
-    std::fs::write(&tmp, texte)
-        .and_then(|_| std::fs::rename(&tmp, chemin))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{} : {e}", chemin.display())
-        })
-}
-
 /// Ajoute un identifiant au profil s'il n'en a pas (P7) ; rend le profil
 /// chargé.
 fn profil_avec_id(chemin: &Path, oui: bool) -> Result<Profil, String> {
@@ -201,9 +190,8 @@ fn profil_avec_id(chemin: &Path, oui: bool) -> Result<Profil, String> {
             return Err("planification abandonnée : identifiant non ajouté".into());
         }
     }
-    let texte = std::fs::read_to_string(chemin).map_err(|e| e.to_string())?;
-    let (nouveau, id) = syncrust_core::inserer_id(&texte).map_err(|e| e.to_string())?;
-    ecrire_atomique(chemin, &nouveau)?;
+    // Refusé pendant une exécution du profil (la clé du verrou change).
+    let id = syncrust_core::exclusion::ajouter_id(chemin).map_err(|e| e.to_string())?;
     println!("Identifiant ajouté au profil : {id}");
     Profil::charger(chemin).map_err(|e| e.to_string())
 }

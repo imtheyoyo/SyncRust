@@ -644,9 +644,10 @@ pub(crate) fn options_lancement(
     verbeux: bool,
 ) -> Result<OptionsLancement, String> {
     let coffre = outils_secrets::coffre_mcp(racine)?;
-    let config = Arc::new(
-        syncrust_core::ConfigGlobale::charger(&racine.join("data")).map_err(|e| e.to_string())?,
-    );
+    // Illisible : valeurs par défaut et avertissement au rapport (comme la CLI).
+    let (config, avertissement) =
+        syncrust_core::ConfigGlobale::charger_ou_defaut(&racine.join("data"));
+    let config = Arc::new(config);
     Ok(OptionsLancement {
         verbeux,
         interactif: false,
@@ -662,6 +663,7 @@ pub(crate) fn options_lancement(
         // racine (`data/syncrust.toml`, facultative).
         declencheur: syncrust_core::Declenchement::Mcp,
         config: Some(config.clone()),
+        avertissements: avertissement.into_iter().collect(),
         // Notifications (lot D) : destinations limitées aux récepteurs de
         // test démarrés par ce processus.
         notificateur: Some(Arc::new(outils_notifications::notificateur(

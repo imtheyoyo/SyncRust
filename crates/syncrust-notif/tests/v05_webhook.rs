@@ -228,3 +228,72 @@ fn filtres_quand_et_simulation() {
         .is_empty());
     assert_eq!(s.requetes_recues(true).len(), 2);
 }
+
+/// Serveur qui répond 500 en citant le corps donné, une fois.
+fn serveur_bavard(corps: &'static str) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut f, _) = l.accept().unwrap();
+        // Requête lue jusqu'au bout : sous Windows, fermer avec des octets non
+        // lus couperait la réponse.
+        let (mut recu, mut tampon) = (Vec::new(), [0u8; 1024]);
+        while !recu.ends_with(b"corps") {
+            match f.read(&mut tampon) {
+                Ok(n) if n > 0 => recu.extend_from_slice(&tampon[..n]),
+                _ => break,
+            }
+        }
+        let _ = write!(
+            f,
+            "HTTP/1.1 500 Erreur\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}",
+            corps.len()
+        );
+    });
+    port
+}
+
+#[test]
+fn secret_partiellement_cite_par_le_serveur_absent_du_message() {
+    // Segment seul, valeur de requête décodée, début du jeton : aucun n'est
+    // l'URL, le chemin ou le jeton exact.
+    let corps = "topic SEGMENT-SECRET unknown, key=VALEUR SECRETE, token JETON-SE...";
+    let port = serveur_bavard(corps);
+    let url = format!("http://127.0.0.1:{port}/hook/SEGMENT-SECRET?cle=VALEUR%20SECRETE");
+    let c = coffre(&[("url-test", "x", &url), ("jeton-test", "x", "JETON-SECRET")]);
+    let mut d = Donnees::nouvelles("w");
+    d.profil.notifications.webhook = vec![NotifWebhook {
+        url_coffre: "url-test".into(),
+        ..webhook(String::new(), "corps")
+    }];
+    let r = notificateur(Some(c.clone()), Restrictions::aucune()).notifier(&d.fin());
+    assert!(!r[0].reussi && r[0].message.contains("statut 500"), "{r:?}");
+    assert!(!r[0].message.contains("SECRET"), "{r:?}");
+    // Jeton seul au coffre.
+    let port = serveur_bavard(corps);
+    d.profil.notifications.webhook = vec![NotifWebhook {
+        jeton_coffre: "jeton-test".into(),
+        ..webhook(format!("http://127.0.0.1:{port}/x"), "corps")
+    }];
+    let r = notificateur(Some(c), Restrictions::aucune()).notifier(&d.fin());
+    assert!(r[0].message.contains("statut 500"), "{r:?}");
+    assert!(!r[0].message.contains("JETON"), "{r:?}");
+    // Sans secret : la réponse reste citée (diagnostic).
+    let port = serveur_bavard(corps);
+    d.profil.notifications.webhook = vec![webhook(format!("http://127.0.0.1:{port}/x"), "corps")];
+    let r = notificateur(None, Restrictions::aucune()).notifier(&d.fin());
+    assert!(r[0].message.contains("topic"), "{r:?}");
+}
+
+#[test]
+fn jeton_refuse_en_clair_hors_boucle_locale() {
+    let c = coffre(&[("jeton-test", "x", "JETON-SECRET")]);
+    let mut d = Donnees::nouvelles("w");
+    d.profil.notifications.webhook = vec![NotifWebhook {
+        jeton_coffre: "jeton-test".into(),
+        ..webhook("http://exemple.invalid/x".into(), "corps")
+    }];
+    let r = notificateur(Some(c), Restrictions::aucune()).notifier(&d.fin());
+    assert!(!r[0].reussi && r[0].message.contains("en clair"), "{r:?}");
+}

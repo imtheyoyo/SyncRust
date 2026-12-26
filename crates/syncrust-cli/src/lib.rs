@@ -310,12 +310,16 @@ fn executer(cli: Cli) -> Result<i32, String> {
             let declencheur = declencheur.unwrap_or_default();
             // Données portables : `--donnees`, sinon `data` à côté de l'exécutable.
             let dossier_donnees = donnees.or_else(syncrust_core::secrets::dossier_donnees);
-            let config = match &dossier_donnees {
-                Some(d) => Some(Arc::new(
-                    syncrust_core::ConfigGlobale::charger(d).map_err(|e| e.to_string())?,
-                )),
-                None => None,
-            };
+            // Illisible : l'exécution a lieu avec les valeurs par défaut.
+            let mut avertissements = Vec::new();
+            let config = dossier_donnees.as_ref().map(|d| {
+                let (c, avert) = syncrust_core::ConfigGlobale::charger_ou_defaut(d);
+                avertissements.extend(avert);
+                Arc::new(c)
+            });
+            for a in &avertissements {
+                eprintln!("Avertissement : {a}");
+            }
             // Durée maximale : `--duree-max`, sinon `[planification] duree_max_min`.
             let minutes = duree_max.unwrap_or_else(|| {
                 p.planification
@@ -343,6 +347,7 @@ fn executer(cli: Cli) -> Result<i32, String> {
                 dossier_donnees,
                 config,
                 declencheur,
+                avertissements,
                 echeance,
                 // Ctrl+C : arrêt entre deux actions, code 3 (§5.7).
                 annulation: Some(annulation::drapeau_ctrl_c()),

@@ -5,7 +5,10 @@
 //! Secrets (P12) : `url_coffre` (URL entière dans le coffre) et
 //! `jeton_coffre` (en-tête `Authorization: Bearer …`). Au journal, l'URL est
 //! réduite à `schéma://hôte[:port]/…` ; un corps de réponse en erreur est cité
-//! sur 200 caractères au plus, après masquage.
+//! sur 200 caractères au plus, et JAMAIS si la requête porte un secret : un
+//! serveur peut en citer une partie (segment de chemin, valeur décodée, début
+//! du jeton) qu'aucun masquage exact ne reconnaît. Un jeton n'est envoyé sur
+//! `http://` qu'à la boucle locale.
 
 use crate::gabarit::{developper_gabarit, Echappement};
 use crate::{masquer, Restrictions};
@@ -27,6 +30,9 @@ pub struct EnvoiWebhook {
     pub type_contenu: String,
     pub corps: String,
     pub jeton: Option<Zeroizing<String>>,
+    /// L'URL ou le jeton vient du coffre : ni le corps de la réponse, ni le
+    /// détail d'une erreur ne sont cités.
+    pub secrete: bool,
     pub delai: Duration,
     pub essais: u32,
     pub pause: Duration,
@@ -82,6 +88,24 @@ pub fn hote_port(url: &str) -> Result<(String, u16), String> {
     Ok((hote, autorite.port_u16().unwrap_or(defaut)))
 }
 
+/// L'URL est-elle en `https`, ou en `http` vers la boucle locale
+/// (`127.0.0.0/8`, `::1`, `localhost`) ?
+fn chiffree_ou_locale(url: &str) -> Result<bool, String> {
+    let u: Uri = url
+        .parse()
+        .map_err(|_| "URL de webhook illisible".to_string())?;
+    if u.scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+    {
+        return Ok(true);
+    }
+    let (hote, _) = hote_port(url)?;
+    Ok(hote == "localhost"
+        || hote
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()))
+}
+
 /// Prépare la requête : URL (gabarit, valeurs encodées), corps (gabarit,
 /// échappement JSON si `type_contenu` est JSON), secrets lus dans le coffre.
 pub fn preparer(
@@ -130,6 +154,13 @@ pub fn preparer(
     let jeton = if w.jeton_coffre.trim().is_empty() {
         None
     } else {
+        if !chiffree_ou_locale(&url)? {
+            return Err(format!(
+                "jeton_coffre refusé sur http:// : le jeton partirait en clair vers {} \
+                 (utiliser https://)",
+                reduire_url(&url)
+            ));
+        }
         Some(lire(w.jeton_coffre.trim(), "jeton_coffre")?)
     };
     Ok(EnvoiWebhook {
@@ -137,6 +168,7 @@ pub fn preparer(
         url,
         type_contenu,
         corps,
+        secrete: jeton.is_some() || !w.url_coffre.trim().is_empty(),
         jeton,
         delai: Duration::from_secs(u64::from(w.delai_s.max(1))),
         essais: w.essais.clamp(1, 5),
@@ -224,6 +256,7 @@ fn essai(agent: &ureq::Agent, e: &EnvoiWebhook) -> Essai {
             ureq::Error::HostNotFound => "hôte introuvable".to_string(),
             ureq::Error::ConnectionFailed => "connexion impossible".to_string(),
             ureq::Error::Io(io) => format!("connexion impossible ({})", io.kind()),
+            _ if e.secrete => "requête impossible".to_string(),
             autre => autre.to_string(),
         }),
     }
@@ -277,7 +310,9 @@ pub fn envoyer(e: &EnvoiWebhook) -> (bool, String) {
                     );
                 }
                 let corps = masquer(&corps, &secrets, 200);
-                dernier = if corps.trim().is_empty() {
+                dernier = if e.secrete {
+                    format!("statut {statut} (réponse non citée : la requête porte un secret)")
+                } else if corps.trim().is_empty() {
                     format!("statut {statut}")
                 } else {
                     format!("statut {statut} : {}", corps.trim())
@@ -316,6 +351,18 @@ mod tests {
             ("exemple.org".into(), 443)
         );
         assert!(hote_port("ftp://h/x").is_err());
+        for (url, ok) in [
+            ("https://ntfy.example.org/x", true),
+            ("http://127.0.0.1:80/x", true),
+            ("http://127.8.8.8/x", true),
+            ("http://[::1]:80/x", true),
+            ("http://LOCALHOST/x", true),
+            ("http://192.168.1.10/x", false),
+            ("http://127.0.0.1.exemple.org/x", false),
+            ("http://localhost.exemple.org/x", false),
+        ] {
+            assert_eq!(chiffree_ou_locale(url).unwrap(), ok, "{url}");
+        }
         assert!(hote_port("https://u:p@h/x").is_err());
     }
 }

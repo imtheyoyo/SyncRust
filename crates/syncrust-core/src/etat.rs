@@ -3,10 +3,11 @@
 
 use crate::comparaison::{comparer, EtatComparaison, Tolerance};
 use crate::erreur::{Erreur, Result};
+use crate::journal::Journal;
 use crate::liens::{empreinte_lien, liens_equivalents};
 use crate::plan::{Action, Plan};
-use crate::profil::Profil;
-use crate::scan::{cle, scanner_profil, CarteEntrees};
+use crate::profil::{Mode, Profil};
+use crate::scan::{cle, scanner_profil, CarteEntrees, Lien};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -182,10 +183,169 @@ pub fn enregistrer_depuis_cartes(
     nouvel.sauver(profil)
 }
 
+/// État de base tenu à jour action par action pendant une exécution : ancien
+/// état, plus les effets des actions RÉUSSIES seulement.
+///
+/// Sans lui, une synchro arrêtée après avoir propagé des suppressions
+/// laisserait l'ancien état : un fichier que l'utilisateur restaure ensuite
+/// (même date, même taille) serait vu « inchangé d'un côté, supprimé de
+/// l'autre », donc effacé au passage suivant.
+///
+/// - Exécution complète : l'état est recalculé par une nouvelle liste
+///   ([`enregistrer_depuis_cartes`]) et cet objet n'est pas utilisé.
+/// - Arrêt anticipé, erreur, ou nouvelle liste impossible :
+///   [`EtatEnCours::enregistrer`].
+/// - Processus tué : [`EtatEnCours::avant_suppressions`] a déjà retiré du
+///   fichier les éléments dont la suppression allait commencer.
+///
+/// En cas de doute sur une suppression, l'entrée est retirée : au pire,
+/// l'élément réapparaît de l'autre côté, jamais il n'est effacé à tort.
+///
+/// Inactif (sans aucun effet) par défaut, hors synchro, en simulation et sans
+/// emplacement d'état.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EtatEnCours {
+    etat: Option<Etat>,
+    a_ecrire: bool,
+}
+
+impl EtatEnCours {
+    /// Suivi d'une exécution qui part de l'état `base` (celui du plan).
+    pub fn nouveau(profil: &Profil, simulation: bool, base: Option<Etat>) -> Self {
+        let actif = profil.mode == Mode::Synchro && !simulation && chemin_etat(profil).is_some();
+        EtatEnCours {
+            etat: actif.then(|| base.unwrap_or_else(|| Etat::vide(profil))),
+            a_ecrire: false,
+        }
+    }
+
+    /// Comme [`EtatEnCours::nouveau`], en lisant l'état du profil. Illisible, il
+    /// est traité comme absent (comme par le plan).
+    pub fn charger(profil: &Profil, simulation: bool) -> Self {
+        let mut e = Self::nouveau(profil, simulation, None);
+        if e.etat.is_some() {
+            if let Ok(Some(base)) = Etat::charger(profil) {
+                e.etat = Some(base);
+            }
+        }
+        e
+    }
+
+    /// Élément désormais identique des deux côtés.
+    pub fn vu(&mut self, chemin: &str, vu: FichierVu) {
+        if let Some(e) = &mut self.etat {
+            e.fichiers_vus.insert(cle(chemin), vu);
+            self.a_ecrire = true;
+        }
+    }
+
+    /// Fichier copié : `taille` et `mtime` (secondes Unix) du contenu écrit.
+    pub fn fichier(&mut self, chemin: &str, taille: u64, mtime: i64) {
+        self.vu(
+            chemin,
+            FichierVu {
+                est_dossier: false,
+                taille,
+                mtime,
+            },
+        );
+    }
+
+    /// Dossier créé.
+    pub fn dossier(&mut self, chemin: &str) {
+        self.vu(
+            chemin,
+            FichierVu {
+                est_dossier: true,
+                taille: 0,
+                mtime: 0,
+            },
+        );
+    }
+
+    /// Lien recréé ; `lien` : le lien vu de la gauche.
+    pub fn lien(&mut self, chemin: &str, lien: &Lien) {
+        self.vu(
+            chemin,
+            FichierVu {
+                est_dossier: false,
+                taille: empreinte_lien(lien),
+                mtime: 0,
+            },
+        );
+    }
+
+    /// Élément supprimé, ou dont un côté a disparu.
+    pub fn retirer(&mut self, chemin: &str) {
+        if let Some(e) = &mut self.etat {
+            if e.fichiers_vus.remove(&cle(chemin)).is_some() {
+                self.a_ecrire = true;
+            }
+        }
+    }
+
+    /// À appeler avant la première suppression du plan : enregistre l'état
+    /// SANS les éléments à supprimer. Si le processus est tué pendant les
+    /// suppressions, un élément supprimé puis restauré n'est pas effacé (un
+    /// élément non encore supprimé réapparaît de l'autre côté). Une erreur
+    /// interdit de commencer les suppressions.
+    pub fn avant_suppressions(&mut self, profil: &Profil, plan: &Plan) -> Result<()> {
+        let Some(etat) = &self.etat else {
+            return Ok(());
+        };
+        let mut provisoire = etat.clone();
+        for a in &plan.actions {
+            if let Action::SupprimerGauche(c) | Action::SupprimerDroite(c) = a {
+                provisoire.fichiers_vus.remove(&cle(c));
+            }
+        }
+        // Le fichier provisoire devra être remplacé, quoi qu'il arrive.
+        self.a_ecrire = true;
+        provisoire.sauver(profil)
+    }
+
+    /// Enregistre l'état partiel ; `Ok(false)` si rien n'a changé.
+    pub fn enregistrer(&self, profil: &Profil) -> Result<bool> {
+        match &self.etat {
+            Some(etat) if self.a_ecrire => etat.sauver(profil).map(|()| true),
+            _ => Ok(false),
+        }
+    }
+}
+
+/// Fin d'une exécution en synchro : état complet recalculé par `complet` si
+/// tout a réussi, sinon (arrêt anticipé, erreurs, ou recalcul impossible) état
+/// partiel de `en_cours`. Renvoie les messages d'erreur (déjà au journal).
+pub(crate) fn cloturer(
+    profil: &Profil,
+    en_cours: &EtatEnCours,
+    tout_reussi: bool,
+    journal: &mut Journal,
+    complet: impl FnOnce() -> Result<()>,
+) -> Vec<String> {
+    let mut erreurs = Vec::new();
+    let mut signaler = |journal: &mut Journal, e: Erreur| {
+        let msg = format!("Mise à jour de l'état de base impossible : {e}");
+        journal.erreur(&msg);
+        erreurs.push(msg);
+    };
+    if tout_reussi {
+        match complet() {
+            Ok(()) => return erreurs,
+            Err(e) => signaler(journal, e),
+        }
+    }
+    match en_cours.enregistrer(profil) {
+        Ok(true) => journal.info("État de base mis à jour pour les seules actions réussies"),
+        Ok(false) => {}
+        Err(e) => signaler(journal, e),
+    }
+    erreurs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profil::Mode;
 
     fn profil(dir: &Path) -> Profil {
         let mut p = Profil::nouveau("essai", "G", "D", Mode::Synchro);

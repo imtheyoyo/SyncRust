@@ -8,6 +8,7 @@ use crate::distant::{
 };
 use crate::elevation;
 use crate::emplacement::{executer_vers_emplacement_interruptible, Emplacement};
+use crate::en_usage::EnUsage;
 use crate::erreur::{Erreur, Result};
 use crate::etat::Etat;
 use crate::exclusion::{self, PriseVerrou, VerrouProfil};
@@ -17,7 +18,7 @@ use crate::filtre::{avertissements_barre_oblique, Filtre};
 use crate::garde;
 use crate::historique::{self, EntreeHistorique};
 use crate::interruption::Interruption;
-use crate::journal::{formater_compact, rotation, Entete, Fin, Journal};
+use crate::journal::{dossier_journaux_profil, formater_compact, rotation, Entete, Fin, Journal};
 use crate::notification::FinExecution;
 use crate::plan::{planifier, planifier_avec, Plan};
 use crate::profil::{message_champ_inconnu, Mode, ModeVss, Profil};
@@ -95,13 +96,27 @@ pub fn lancer_avec_options(
         simulation,
         o.declencheur.clone(),
     );
-    let (journal, erreur_ouverture) = match Journal::ouvrir(
-        &dossier_effectif,
-        &profil.nom_fichier(),
-        &formater_compact(&debut),
-        entete,
-        &profil.journal,
-    ) {
+    // Dossier fourni par l'appelant : pris tel quel, sauf s'il est nommé dans le
+    // dossier autorisé et mène ailleurs par un lien.
+    let detourne = o
+        .confinement
+        .as_deref()
+        .is_some_and(|racine| dossier_effectif.starts_with(racine))
+        && hors_confinement(&dossier_effectif, o);
+    let ouverture = if detourne {
+        Err(std::io::Error::other(
+            "dossier des journaux hors du dossier autorisé",
+        ))
+    } else {
+        Journal::ouvrir(
+            &dossier_effectif,
+            &profil.nom_fichier(),
+            &formater_compact(&debut),
+            entete,
+            &profil.journal,
+        )
+    };
+    let (journal, erreur_ouverture) = match ouverture {
         Ok(j) => (j, None),
         Err(e) => (Journal::en_memoire(), Some(e.to_string())),
     };
@@ -119,6 +134,9 @@ pub fn lancer_avec_options(
     }
     if let Some(m) = &refus_dossier {
         journal.avertissement(m);
+    }
+    for a in &o.avertissements {
+        journal.avertissement(a);
     }
 
     // Verrou d'exécution unique (§5.1) : pris avant toute action.
@@ -163,6 +181,22 @@ pub fn lancer_avec_options(
     for a in profil.avertissements_v05() {
         journal.avertissement(&a);
     }
+    // Élévation demandée à un lanceur interactif : il relance l'exécution en
+    // administrateur. Celle-ci n'est pas un échec : ni historique, ni
+    // notification, ni rotation (la relance s'en charge).
+    if o.interactif {
+        if let Err(e @ Erreur::ElevationRequise(_)) = elevation::verifier(profil) {
+            journal.info("Droits d'administrateur requis : exécution à relancer");
+            journal.info("Fin");
+            let fin = Cloture {
+                debut,
+                chrono_debut,
+                erreur_ouverture,
+                sans_suite: true,
+            };
+            return fin.terminer(profil, simulation, o, &mut journal, Err(e));
+        }
+    }
     let dossier_donnees = o.dossier_donnees.clone().or_else(secrets::dossier_donnees);
     if let (Some(id), Some(dd)) = (profil.id.as_deref(), dossier_donnees.as_deref()) {
         let e = EntreeHistorique {
@@ -177,7 +211,19 @@ pub fn lancer_avec_options(
         }
     }
 
-    let resultat = executer_profil(profil, simulation, o, &mut journal);
+    // Le journal et l'historique, en cours d'écriture, sont écartés du scan
+    // s'ils sont dans un côté du profil.
+    let mut profil_en_cours = profil.clone();
+    profil_en_cours.en_usage = EnUsage {
+        journaux: journal.chemin_jsonl().map(|_| dossier_effectif),
+        fichiers: fichier_historique(profil, dossier_donnees.as_deref()),
+    };
+    let profil = &profil_en_cours;
+
+    let mut resultat = executer_profil(profil, simulation, o, &mut journal);
+    if let Ok(r) = &mut resultat {
+        r.avertissements.extend(o.avertissements.iter().cloned());
+    }
     match &resultat {
         Ok(_) => journal.info("Fin"),
         Err(e) => {
@@ -200,8 +246,8 @@ struct Cloture {
     chrono_debut: Instant,
     /// Ouverture du JSONL impossible (message).
     erreur_ouverture: Option<String>,
-    /// Profil occupé ou verrou illisible : pas de notification, de rotation
-    /// ni d'historique.
+    /// Profil occupé, verrou illisible ou relance élevée à venir : pas de
+    /// notification, de rotation ni d'historique.
     sans_suite: bool,
 }
 
@@ -313,10 +359,17 @@ impl Cloture {
             rapport.journal_html = f.html;
             rapport.journal_texte = f.texte;
         }
-        // Journal impossible à écrire : signalé au rapport, comme en v0.4.
+        // Journal impossible à écrire, ou disparu pendant l'exécution (jamais
+        // cité s'il n'existe pas) : signalé au rapport, comme en v0.4.
+        let disparu = rapport
+            .journal
+            .as_ref()
+            .filter(|c| !c.is_file())
+            .map(|c| format!("{} a disparu pendant l'exécution", c.display()));
         if let Some(e) = self
             .erreur_ouverture
             .or_else(|| journal.erreur_ecriture().map(str::to_string))
+            .or(disparu)
         {
             rapport.journal = None;
             rapport
@@ -357,7 +410,7 @@ fn dossier_des_journaux(
     };
     if let Some(racine) = &o.confinement {
         let remonte = choisi.components().any(|c| c == Component::ParentDir);
-        if remonte || !choisi.starts_with(racine) {
+        if remonte || !choisi.starts_with(racine) || hors_confinement(&choisi, o) {
             return (
                 dossier_journaux.to_path_buf(),
                 Some(format!(
@@ -367,6 +420,30 @@ fn dossier_des_journaux(
         }
     }
     (choisi, None)
+}
+
+/// Sous confinement, `chemin` sort-il du dossier autorisé, liens RÉSOLUS (sur
+/// la partie qui existe) ? Sans confinement : jamais.
+fn hors_confinement(chemin: &Path, o: &OptionsLancement) -> bool {
+    o.confinement
+        .as_deref()
+        .is_some_and(|racine| !est_confine(chemin, racine))
+}
+
+/// `chemin`, liens résolus sur sa partie existante, est-il dans `racine` ?
+pub fn est_confine(chemin: &Path, racine: &Path) -> bool {
+    est_sous(
+        &chemin_absolu_normalise(chemin),
+        &chemin_absolu_normalise(racine),
+    )
+}
+
+/// Fichier d'historique du profil, s'il est identifié.
+fn fichier_historique(profil: &Profil, dossier_donnees: Option<&Path>) -> Vec<PathBuf> {
+    match (profil.id.as_deref(), dossier_donnees) {
+        (Some(id), Some(dd)) => historique::chemin(dd, id).into_iter().collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Contrôle de l'échéance (`duree_max`) et de l'annulation : message
@@ -574,7 +651,15 @@ fn scanner_cotes(
 /// Renvoie le plan et les avertissements du scan (noms réservés, liens ignorés…) ;
 /// les avertissements du plan sont dans `Plan::avertissements`.
 pub fn calculer_plan(p: &Profil, o: &OptionsLancement) -> Result<(Plan, Vec<String>)> {
-    let profil = developper_profil_verifie(p, &Contexte::depuis_profil(p))?;
+    let mut profil = developper_profil_verifie(p, &Contexte::depuis_profil(p))?;
+    // Mêmes fichiers écartés que l'exécution (journaux au dossier par défaut).
+    profil.en_usage = EnUsage {
+        journaux: p
+            .chemin_fichier
+            .as_deref()
+            .map(|c| dossier_journaux_profil(p, c)),
+        fichiers: fichier_historique(p, dossier_donnees(o).as_deref()),
+    };
     profil.verifier_coherence()?;
     valider_exclusions_versions(&profil)?;
     if profil.est_distant() {
@@ -1188,6 +1273,7 @@ fn preparer_et_executer_distant(
     let mut suivi = SuiviDistant {
         dates: crate::distant::dates::TableDates::charger(profil)?,
         reprise: crate::distant::reprise::RegistreReprise::charger(profil)?,
+        ..SuiviDistant::default()
     };
     let mut gauche_local = None;
     let mut droite_local = None;
@@ -1318,6 +1404,7 @@ fn preparer_et_executer_distant(
         });
     }
 
+    suivi.etat = crate::etat::EtatEnCours::nouveau(profil, simulation, base);
     let mut rapport = executer_entre_emplacements_interruptible(
         profil,
         &plan,
@@ -1329,17 +1416,16 @@ fn preparer_et_executer_distant(
         &interruption,
     );
     if !simulation {
-        // État de base recalculé par une nouvelle liste des deux emplacements.
-        if profil.mode == Mode::Synchro && rapport.erreurs.is_empty() && rapport.abandon.is_none() {
-            let etat =
-                scanner_emplacements(profil, gauche, droite, &suivi, distants).and_then(|s2| {
-                    crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
-                });
-            if let Err(e) = etat {
-                let msg = format!("Mise à jour de l'état de base impossible : {e}");
-                journal.erreur(&msg);
-                rapport.erreurs.push(msg);
-            }
+        // État de base recalculé par une nouvelle liste des deux
+        // emplacements ; après un arrêt ou une erreur, mis à jour pour les
+        // seules actions réussies.
+        if profil.mode == Mode::Synchro {
+            let tout_reussi = rapport.erreurs.is_empty() && rapport.abandon.is_none();
+            let erreurs = crate::etat::cloturer(profil, &suivi.etat, tout_reussi, journal, || {
+                let s2 = scanner_emplacements(profil, gauche, droite, &suivi, distants)?;
+                crate::etat::enregistrer_depuis_cartes(profil, &plan, &s2.gauche, &s2.droite)
+            });
+            rapport.erreurs.extend(erreurs);
         }
         // Table des dates et registre : enregistrés même après un abandon,
         // pour ce qui a réussi.
@@ -1370,7 +1456,7 @@ fn incrementer_compteur(profil: &Profil, simulation: bool, abandon: bool, journa
 /// Chemin absolu normalisé, même s'il n'existe pas encore : normalisation
 /// lexicale (`.` et `..`), puis le plus long préfixe existant est résolu
 /// (liens, casse, `\\?\`) et le reste lui est rajouté.
-fn chemin_absolu_normalise(chemin: &Path) -> PathBuf {
+pub(crate) fn chemin_absolu_normalise(chemin: &Path) -> PathBuf {
     let absolu = std::path::absolute(chemin).unwrap_or_else(|_| chemin.to_path_buf());
     let mut norm = PathBuf::new();
     for c in absolu.components() {
@@ -1402,6 +1488,12 @@ fn chemin_absolu_normalise(chemin: &Path) -> PathBuf {
 
 /// `chemin` est-il `base` ou situé dessous ? Sous Windows, la casse est ignorée.
 fn est_sous(chemin: &Path, base: &Path) -> bool {
+    relatif_sous(chemin, base).is_some()
+}
+
+/// Clé (relative, en minuscules, séparateur `/`) de `chemin` sous `base` ;
+/// vide si c'est `base`, `None` s'il est ailleurs. Chemins déjà normalisés.
+pub(crate) fn relatif_sous(chemin: &Path, base: &Path) -> Option<String> {
     let normaliser = |p: &Path| -> Vec<String> {
         p.components()
             .map(|c| {
@@ -1415,7 +1507,7 @@ fn est_sous(chemin: &Path, base: &Path) -> bool {
             .collect()
     };
     let (c, b) = (normaliser(chemin), normaliser(base));
-    c.len() >= b.len() && c[..b.len()] == b[..]
+    (c.len() >= b.len() && c[..b.len()] == b[..]).then(|| crate::scan::cle(&c[b.len()..].join("/")))
 }
 
 /// Refuse un couple de dossiers identiques ou imbriqués, avant toute création

@@ -68,7 +68,9 @@ fn purger(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     let hors = dossier
         .components()
         .any(|c| c == std::path::Component::ParentDir)
-        || !dossier.starts_with(racine);
+        || !dossier.starts_with(racine)
+        // Liens résolus : un dossier de la racine qui mène ailleurs.
+        || !syncrust_core::est_confine(&dossier, racine);
     if hors {
         return Err("journal.dossier hors du dossier autorisé".into());
     }

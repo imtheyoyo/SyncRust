@@ -201,6 +201,9 @@ pub struct OptionsLancement {
     pub config: Option<Arc<ConfigGlobale>>,
     /// Prise du verrou d'exécution unique.
     pub verrou: ModeVerrou,
+    /// Avertissements constatés avant l'exécution (configuration globale
+    /// illisible…) : écrits au journal et au rapport (code 1).
+    pub avertissements: Vec<String>,
 }
 
 impl std::fmt::Debug for OptionsLancement {
@@ -224,6 +227,7 @@ impl std::fmt::Debug for OptionsLancement {
             )
             .field("config", &self.config)
             .field("verrou", &self.verrou)
+            .field("avertissements", &self.avertissements)
             .finish()
     }
 }

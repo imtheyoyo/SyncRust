@@ -12,8 +12,9 @@
 //!   courant le temps du scan ([`Interruption::activer`]), et le parcours
 //!   appelle [`verifier_scan`]. Les scans sont faits sur le fil de l'appelant.
 //!
-//! Un abandon donne le code 3, laisse les actions restantes non exécutées et
-//! n'enregistre pas l'état de base (comme `max_erreurs`).
+//! Un abandon donne le code 3 et laisse les actions restantes non exécutées ;
+//! l'état de base n'enregistre que les actions réussies (comme `max_erreurs`,
+//! voir [`crate::etat::EtatEnCours`]).
 
 use crate::erreur::{Erreur, Result};
 use crate::journal::Journal;

@@ -148,6 +148,35 @@ impl VerrouProfil {
     }
 }
 
+/// Ajoute un identifiant au fichier d'un profil qui n'en a pas
+/// ([`crate::inserer_id`], écriture atomique) et le renvoie.
+///
+/// La clé du verrou passe alors du chemin à l'identifiant : le verrou du profil
+/// SANS identifiant est tenu pendant l'ajout. Une exécution en cours le refuse
+/// (sinon une seconde exécution, sous la nouvelle clé, démarrerait à côté d'elle).
+pub fn ajouter_id(chemin: &Path) -> Result<String> {
+    let profil = Profil::charger(chemin)?;
+    let _verrou = match VerrouProfil::prendre(&VerrouProfil::cle(&profil, Some(chemin)))? {
+        PriseVerrou::Pris(v) | PriseVerrou::PrisApresAbandon(v) => v,
+        PriseVerrou::Occupe => {
+            return Err(Erreur::Profil(format!(
+                "identifiant non ajouté : {MESSAGE_OCCUPE} ; réessayer quand elle sera terminée"
+            )))
+        }
+    };
+    // Lu sous le verrou.
+    let texte = std::fs::read_to_string(chemin).map_err(|e| Erreur::io(chemin, e))?;
+    let (nouveau, id) = crate::profil_v05::inserer_id(&texte)?;
+    let tmp = chemin.with_extension("toml.syncrust.tmp");
+    std::fs::write(&tmp, nouveau)
+        .and_then(|()| std::fs::rename(&tmp, chemin))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Erreur::io(chemin, e)
+        })?;
+    Ok(id)
+}
+
 /// Dossier des verrous hors Windows.
 #[cfg(not(windows))]
 fn dossier_verrous() -> std::path::PathBuf {
@@ -159,7 +188,16 @@ mod imp {
     use super::*;
     use std::fs::{File, OpenOptions, TryLockError};
 
-    pub struct Verrou(#[allow(dead_code)] File);
+    pub struct Verrou(File);
+
+    impl Drop for Verrou {
+        fn drop(&mut self) {
+            // Libération explicite : un programme lancé au même moment par un
+            // autre fil hérite un instant du descripteur (entre `fork` et
+            // `exec`) ; la seule fermeture laisserait le verrou « occupé ».
+            let _ = self.0.unlock();
+        }
+    }
 
     pub enum Issue {
         Pris(Verrou),
@@ -277,6 +315,37 @@ mod tests {
         assert!(par_id.nom_mutex().starts_with("Global\\SyncRust.Profil."));
         assert!(!par_id.nom_mutex().contains("abc"));
         assert_ne!(par_id.empreinte(), par_chemin.empreinte());
+    }
+
+    #[test]
+    fn identifiant_refuse_pendant_une_execution() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("p.toml");
+        let texte = "# commentaire\nnom = \"p\"\ngauche = 'g'\ndroite = 'd'\nmode = \"miroir\"\n";
+        std::fs::write(&f, texte).unwrap();
+        let p = Profil::charger(&f).unwrap();
+        // Exécution en cours (même clé que le moteur), dans ce fil ; l'ajout
+        // vient d'un autre, comme d'un autre processus.
+        let PriseVerrou::Pris(v) = VerrouProfil::prendre(&VerrouProfil::cle(&p, None)).unwrap()
+        else {
+            panic!("verrou occupé");
+        };
+        let ajouter = || {
+            let f = f.clone();
+            std::thread::spawn(move || ajouter_id(&f).map_err(|e| e.to_string()))
+                .join()
+                .unwrap()
+        };
+        let e = ajouter().unwrap_err();
+        assert!(e.contains("déjà en cours"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), texte);
+        drop(v);
+        let id = ajouter().unwrap();
+        assert_eq!(Profil::charger(&f).unwrap().id, Some(id));
+        assert!(std::fs::read_to_string(&f)
+            .unwrap()
+            .contains("# commentaire"));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]

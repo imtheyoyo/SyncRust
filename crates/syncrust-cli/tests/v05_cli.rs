@@ -60,17 +60,6 @@ fn run_avec_declencheur_et_donnees() {
         .output()
         .unwrap();
     assert_eq!(sortie.status.code(), Some(2));
-    // Configuration globale illisible : refus clair.
-    fs::create_dir_all(t.path().join("data")).unwrap();
-    fs::write(t.path().join("data").join("syncrust.toml"), "version = [").unwrap();
-    let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))
-        .args(["run", "--simulation", "--donnees"])
-        .arg(t.path().join("data"))
-        .arg(&p)
-        .output()
-        .unwrap();
-    assert_eq!(sortie.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&sortie.stderr).contains("configuration globale"));
 }
 
 #[test]
@@ -162,4 +151,24 @@ fn veille_installer_apercu_xml() {
             assert!(String::from_utf8_lossy(&o.stderr).contains("Windows"));
         }
     }
+}
+
+#[test]
+fn configuration_globale_illisible_l_execution_a_lieu() {
+    let t = tempfile::tempdir().unwrap();
+    let p = profil(t.path());
+    let data = t.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("syncrust.toml"), "[veille\nfaute").unwrap();
+    let sortie = Command::new(env!("CARGO_BIN_EXE_syncrust"))
+        .args(["run", "--donnees"])
+        .arg(&data)
+        .arg(&p)
+        .output()
+        .unwrap();
+    // Sauvegarde faite, avec un avertissement (code 1).
+    assert_eq!(sortie.status.code(), Some(1), "{sortie:?}");
+    assert!(t.path().join("d/a.txt").is_file());
+    let j = premier_jsonl(&t.path().join("journaux"));
+    assert!(j.contains("syncrust.toml illisible"), "{j}");
 }
