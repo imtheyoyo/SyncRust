@@ -147,7 +147,7 @@ pub fn executer(c: Option<CommandeTaches>) -> Result<i32, String> {
         }
         CommandeTaches::Reparer => {
             let v = diagnostiquer(pl.as_ref(), &dossier, &cible)?;
-            let mut n = 0;
+            let (mut n, mut echecs) = (0, 0);
             for t in v.iter().filter(|t| {
                 matches!(
                     t.diagnostic.etat,
@@ -179,8 +179,20 @@ pub fn executer(c: Option<CommandeTaches>) -> Result<i32, String> {
                     .map(|x| x.compte)
                     .unwrap_or_default();
                 println!("Réparation de {} :", t.tache.chemin);
-                let compte = compte_tache(compte_profil)?;
-                let sid = syncrust_planif::utilisateur_sid().map_err(|e| e.to_string())?;
+                // Un profil en échec (mot de passe non saisi…) n'empêche pas de
+                // réparer les autres.
+                let prets = compte_tache(compte_profil).and_then(|c| {
+                    let sid = syncrust_planif::utilisateur_sid().map_err(|e| e.to_string())?;
+                    Ok((c, sid))
+                });
+                let (compte, sid) = match prets {
+                    Ok(x) => x,
+                    Err(e) => {
+                        echecs += 1;
+                        println!("  échec : {e}");
+                        continue;
+                    }
+                };
                 let r = gestion::planifier(
                     pl.as_ref(),
                     &gestion::Demande {
@@ -200,11 +212,14 @@ pub fn executer(c: Option<CommandeTaches>) -> Result<i32, String> {
                         n += 1;
                         println!("  réenregistrée : {}", x.chemin);
                     }
-                    Err(e) => println!("  échec : {e}"),
+                    Err(e) => {
+                        echecs += 1;
+                        println!("  échec : {e}");
+                    }
                 }
             }
-            println!("{n} tâche(s) réparée(s).");
-            Ok(0)
+            println!("{n} tâche(s) réparée(s), {echecs} en échec.");
+            Ok(i32::from(echecs > 0))
         }
         CommandeTaches::NettoyerOrphelines { oui } => {
             let v = diagnostiquer(pl.as_ref(), &dossier, &cible)?;

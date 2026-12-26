@@ -176,6 +176,14 @@ pub fn charger_profil_tache(d: &DonneesSyncRust, exe_actuel: &Path) -> ProfilTac
         .map(|n| lire_profil_tache(&n))
     {
         Some(ProfilTache::Trouve(p)) if p.id == d.id => ProfilTache::Trouve(p),
+        // L'exécutable de la tâche manque aussi : dossier déplacé ou renommé en
+        // entier, plutôt que profil supprimé. Rien ne prouve qu'elle est orpheline.
+        _ if matches!(r, ProfilTache::Absent) && !Path::new(&d.exe).exists() => {
+            ProfilTache::Illisible(format!(
+                "profil et exécutable ({}) absents : installation déplacée ou supprimée ?",
+                d.exe
+            ))
+        }
         _ => r,
     }
 }

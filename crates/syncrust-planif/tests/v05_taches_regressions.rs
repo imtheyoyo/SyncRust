@@ -169,6 +169,13 @@ fn profil_illisible_ou_lecteur_absent_n_est_pas_orphelin() {
     assert_eq!(b.etats(&c), [EtatDiagnostic::Ok]);
     fs::remove_file(&p).unwrap();
     assert_eq!(b.etats(&c), [EtatDiagnostic::Orpheline]);
+    // L'exécutable manque aussi : installation déplacée, pas profil supprimé.
+    let mut d = t.donnees.clone().unwrap();
+    d.exe = b.base.join("ailleurs.exe").to_string_lossy().into_owned();
+    assert!(matches!(
+        charger_profil_tache(&d, &c.exe),
+        gestion::ProfilTache::Illisible(_)
+    ));
     // Clé débranchée ou partage coupé (sous Windows, la recherche d'un serveur
     // inexistant est trop lente pour un test).
     let mut absents = vec![r"B:\SR\p.toml"];
