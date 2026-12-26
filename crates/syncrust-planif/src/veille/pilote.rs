@@ -1,0 +1,395 @@
+//! Pilote de la veille : applique les décisions du moteur ([`MoteurVeille`])
+//! avec un [`Executant`], tient le journal de la veille, charge et recharge
+//! les profils. Commun à `syncrust veille` (sources réelles, enfants
+//! `syncrustw`) et au serveur MCP (horloge simulée, exécution confinée dans
+//! le processus).
+
+use super::moteur::{MoteurVeille, ProfilInvalide};
+use super::{Decision, Demande, Evenement, Executant, Horloge, ProfilSurveille};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+use syncrust_core::config_globale::ConfigVeille;
+use syncrust_core::{ConfigGlobale, Journal, Profil, Result, VerrouProfil};
+
+/// Chargement d'un profil (CLI : [`charger_profil`] ; MCP : chargement
+/// confiné à la racine).
+pub type Chargeur = dyn Fn(&Path) -> std::result::Result<Profil, String> + Send + Sync;
+
+/// Chargement d'un profil par la veille : lecture, cohérence, et P8 (aucun
+/// secret d'un coffre à mot de passe maître, qu'une exécution sans
+/// surveillance ne peut pas saisir).
+pub fn charger_profil(
+    chemin: &Path,
+    config: Option<&ConfigGlobale>,
+) -> std::result::Result<Profil, String> {
+    let p = Profil::charger(chemin).map_err(|e| e.to_string())?;
+    p.verifier_coherence().map_err(|e| e.to_string())?;
+    if let Some(m) = crate::tache::gestion::refus_secrets(&p, config) {
+        return Err(m);
+    }
+    Ok(p)
+}
+
+/// Fichiers désignés par des motifs (`profils\*.toml`) : `*` et `?` dans le
+/// dernier composant seulement, `\` ou `/` comme séparateur, relatifs à
+/// `base`. Triés, sans doublon.
+pub fn fichiers_des_motifs(base: &Path, motifs: &[String]) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for m in motifs {
+        let parties: Vec<&str> = m.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+        let Some((dernier, dossiers)) = parties.split_last() else {
+            continue;
+        };
+        let mut dossier = if Path::new(m).is_absolute() || m.starts_with(['\\', '/']) {
+            PathBuf::from(if cfg!(windows) { "" } else { "/" })
+        } else {
+            base.to_path_buf()
+        };
+        for d in dossiers {
+            dossier.push(d);
+            #[cfg(windows)]
+            if d.ends_with(':') && dossier.as_os_str().len() == d.len() {
+                // `E:` seul : racine du lecteur.
+                dossier.push("\\");
+            }
+        }
+        if dernier.contains(['*', '?']) {
+            if let Ok(l) = std::fs::read_dir(&dossier) {
+                for e in l.flatten() {
+                    let nom = e.file_name().to_string_lossy().into_owned();
+                    if super::filtres::joker(dernier, &nom) && e.path().is_file() {
+                        v.push(e.path());
+                    }
+                }
+            }
+        } else {
+            let f = dossier.join(dernier);
+            if f.is_file() {
+                v.push(f);
+            }
+        }
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Profils chargés depuis des fichiers, avec leur texte (détection des
+/// modifications).
+#[derive(Debug, Default)]
+pub struct Chargement {
+    pub profils: Vec<ProfilSurveille>,
+    pub invalides: Vec<ProfilInvalide>,
+    /// Texte de chaque fichier lu (absent : illisible).
+    pub signature: BTreeMap<PathBuf, Option<String>>,
+}
+
+/// Charge les profils `fichiers` avec `chargeur`.
+pub fn charger_fichiers(fichiers: &[PathBuf], chargeur: &Chargeur) -> Chargement {
+    let mut c = Chargement::default();
+    for f in fichiers {
+        c.signature
+            .insert(f.clone(), std::fs::read_to_string(f).ok());
+        match chargeur(f) {
+            Ok(p) => c.profils.push(ProfilSurveille {
+                cle: VerrouProfil::cle(&p, Some(f)),
+                chemin: f.clone(),
+                profil: p,
+            }),
+            Err(erreur) => c.invalides.push(ProfilInvalide {
+                chemin: f.clone(),
+                erreur,
+            }),
+        }
+    }
+    c
+}
+
+/// Écriture d'une ligne au journal de la veille.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Niveau {
+    Info,
+    Avertissement,
+    Erreur,
+}
+
+/// Annonce d'un lancement interactif (toast « début », §5.5).
+pub type Annonce = Box<dyn Fn(&Demande) + Send>;
+
+/// Pilote : moteur + exécutant + journal.
+pub struct Pilote {
+    moteur: MoteurVeille,
+    executant: Arc<dyn Executant>,
+    journal: Option<Journal>,
+    /// Lignes récentes (état, MCP), les plus anciennes d'abord.
+    lignes: VecDeque<String>,
+    /// Appelé avant le lancement d'une demande interactive (toast « début »).
+    annonce: Option<Annonce>,
+    signature: BTreeMap<PathBuf, Option<String>>,
+}
+
+/// Nombre de lignes récentes gardées en mémoire.
+const LIGNES_GARDEES: usize = 200;
+
+impl Pilote {
+    /// Pilote pour un moteur et un exécutant ; `journal` : journal ouvert de
+    /// la veille (aucun dans le serveur MCP).
+    pub fn nouveau(
+        moteur: MoteurVeille,
+        executant: Arc<dyn Executant>,
+        journal: Option<Journal>,
+    ) -> Self {
+        Pilote {
+            moteur,
+            executant,
+            journal,
+            lignes: VecDeque::new(),
+            annonce: None,
+            signature: BTreeMap::new(),
+        }
+    }
+
+    /// Moteur et premier chargement : crée le moteur, puis applique
+    /// `chargement` (profils invalides compris) et l'écrit au journal.
+    pub fn depuis_chargement(
+        config: &ConfigVeille,
+        chargement: Chargement,
+        horloge: Arc<dyn Horloge>,
+        executant: Arc<dyn Executant>,
+        journal: Option<Journal>,
+    ) -> Result<Self> {
+        let moteur = MoteurVeille::nouveau(config, Vec::new(), horloge)?;
+        let mut p = Pilote::nouveau(moteur, executant, journal);
+        p.appliquer_chargement(chargement);
+        Ok(p)
+    }
+
+    /// Fonction appelée avant chaque lancement interactif (§5.5).
+    pub fn definir_annonce(&mut self, f: Annonce) {
+        self.annonce = Some(f);
+    }
+
+    pub fn moteur(&self) -> &MoteurVeille {
+        &self.moteur
+    }
+
+    pub fn moteur_mut(&mut self) -> &mut MoteurVeille {
+        &mut self.moteur
+    }
+
+    /// Lignes récentes du journal de la veille.
+    pub fn lignes(&self) -> Vec<String> {
+        self.lignes.iter().cloned().collect()
+    }
+
+    /// Journal de la veille (fin : [`Journal::terminer`]).
+    pub fn journal_mut(&mut self) -> Option<&mut Journal> {
+        self.journal.as_mut()
+    }
+
+    fn ecrire(&mut self, niveau: Niveau, m: &str) {
+        if let Some(j) = self.journal.as_mut() {
+            match niveau {
+                Niveau::Info => j.info(m),
+                Niveau::Avertissement => j.avertissement(m),
+                Niveau::Erreur => j.erreur(m),
+            }
+        }
+        let prefixe = match niveau {
+            Niveau::Info => "",
+            Niveau::Avertissement => "AVERTISSEMENT : ",
+            Niveau::Erreur => "ERREUR : ",
+        };
+        self.lignes.push_back(format!("{prefixe}{m}"));
+        while self.lignes.len() > LIGNES_GARDEES {
+            self.lignes.pop_front();
+        }
+    }
+
+    /// Ligne d'information au journal de la veille.
+    pub fn info(&mut self, m: &str) {
+        self.ecrire(Niveau::Info, m);
+    }
+
+    /// Ligne d'erreur au journal de la veille.
+    pub fn erreur(&mut self, m: &str) {
+        self.ecrire(Niveau::Erreur, m);
+    }
+
+    /// Remplace les profils surveillés et note les changements.
+    pub fn appliquer_chargement(&mut self, c: Chargement) {
+        self.signature = c.signature;
+        let messages = self.moteur.recharger(c.profils, c.invalides);
+        for m in messages {
+            if m.contains("désactivé") {
+                self.ecrire(Niveau::Erreur, &m);
+            } else {
+                self.ecrire(Niveau::Info, &m);
+            }
+        }
+    }
+
+    /// Vrai si les fichiers de `fichiers` diffèrent du dernier chargement
+    /// (ajout, retrait, contenu).
+    pub fn a_change(&self, fichiers: &[PathBuf]) -> bool {
+        if fichiers.len() != self.signature.len() {
+            return true;
+        }
+        fichiers.iter().any(|f| match self.signature.get(f) {
+            None => true,
+            Some(t) => std::fs::read_to_string(f).ok() != *t,
+        })
+    }
+
+    /// Nom d'un profil d'après sa clé (journal).
+    fn nom(&self, cle: &syncrust_core::CleProfil) -> String {
+        self.moteur.nom_profil(cle).unwrap_or_else(|| "?".into())
+    }
+
+    /// Traite un événement et exécute les décisions. Renvoie les décisions
+    /// (y compris celles qui découlent d'un refus de lancement).
+    pub fn traiter(&mut self, e: Evenement) -> Vec<Decision> {
+        match &e {
+            Evenement::Volume {
+                lettre,
+                etiquette,
+                numero_serie,
+                pret,
+            } => {
+                let m = if *pret {
+                    format!("volume {lettre}: arrivé (étiquette « {etiquette} », numéro {numero_serie})")
+                } else {
+                    format!("volume {lettre}: arrivé mais illisible (verrouillé ?) : en attente")
+                };
+                self.info(&m);
+            }
+            Evenement::Reprise => self.info("sortie de veille de l'ordinateur"),
+            Evenement::FinExecution { profil, code, .. } => {
+                let m = format!("fin de {} : code {code}", self.nom(profil));
+                if *code >= 2 {
+                    self.ecrire(Niveau::Avertissement, &m);
+                } else {
+                    self.info(&m);
+                }
+            }
+            _ => {}
+        }
+        let decisions = self.moteur.traiter(e);
+        self.executer(decisions)
+    }
+
+    /// Exécute des décisions du moteur.
+    pub fn executer(&mut self, decisions: Vec<Decision>) -> Vec<Decision> {
+        let mut a_faire: VecDeque<Decision> = decisions.into();
+        let mut faites = Vec::new();
+        while let Some(d) = a_faire.pop_front() {
+            match &d {
+                Decision::Lancer(demande) => {
+                    let nom = self.nom(&demande.profil);
+                    let decl = demande.declencheur.vers_argument();
+                    if self.executant.est_occupe(&demande.profil) {
+                        let raison = syncrust_core::exclusion::MESSAGE_OCCUPE;
+                        self.ecrire(
+                            Niveau::Avertissement,
+                            &format!("{nom} ({decl}) non lancé : {raison}"),
+                        );
+                        a_faire.extend(self.moteur.refuser(&demande.profil, raison));
+                    } else {
+                        if demande.interactif {
+                            if let Some(a) = &self.annonce {
+                                a(demande);
+                            }
+                        }
+                        match self.executant.lancer(demande) {
+                            Ok(l) => {
+                                let pid = l
+                                    .pid
+                                    .map(|p| format!(", processus {p}"))
+                                    .unwrap_or_default();
+                                self.info(&format!("lancement de {nom} ({decl}{pid})"));
+                            }
+                            Err(e) => {
+                                let raison = e.to_string();
+                                self.erreur(&format!(
+                                    "lancement de {nom} ({decl}) impossible : {raison}"
+                                ));
+                                a_faire.extend(self.moteur.refuser(&demande.profil, &raison));
+                            }
+                        }
+                    }
+                }
+                Decision::MettreEnFile(demande) => {
+                    let nom = self.nom(&demande.profil);
+                    self.info(&format!(
+                        "{nom} ({}) mis en file d'attente",
+                        demande.declencheur.vers_argument()
+                    ));
+                }
+                Decision::Ignorer { profil, raison } => {
+                    let nom = self.nom(profil);
+                    self.info(&format!("{nom} : demande ignorée : {raison}"));
+                }
+            }
+            faites.push(d);
+        }
+        faites
+    }
+}
+
+/// Période maximale sans réveil de la boucle (contrôle des rechargements).
+pub const REVEIL_MAX: Duration = Duration::from_secs(5);
+
+/// Boucle de la veille : reçoit les événements, réveille le moteur à ses
+/// échéances (horloge réelle) et appelle `apres` après chaque tour (écriture
+/// de l'état, rechargement). S'arrête sur [`Evenement::Arret`], quand le
+/// canal est fermé, ou quand `apres` renvoie faux.
+///
+/// Horloge simulée (`temps_reel` faux) : aucun [`Evenement::Tic`] n'est
+/// produit par la boucle ; le temps n'avance que sur demande (MCP).
+pub fn boucle(
+    pilote: &Mutex<Pilote>,
+    reception: &mpsc::Receiver<Evenement>,
+    horloge: &dyn Horloge,
+    temps_reel: bool,
+    mut apres: impl FnMut(&mut Pilote) -> bool,
+) {
+    loop {
+        let attente = if temps_reel {
+            let p = pilote.lock().unwrap_or_else(|e| e.into_inner());
+            match p.moteur().prochaine_echeance() {
+                Some(t) => (t - horloge.maintenant())
+                    .to_std()
+                    .unwrap_or(Duration::ZERO)
+                    .min(REVEIL_MAX),
+                None => REVEIL_MAX,
+            }
+        } else {
+            REVEIL_MAX
+        };
+        let e = match reception.recv_timeout(attente) {
+            Ok(Evenement::Arret) => return,
+            Ok(e) => Some(e),
+            Err(mpsc::RecvTimeoutError::Timeout) => temps_reel.then_some(Evenement::Tic),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        let mut p = pilote.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = e {
+            p.traiter(e);
+            if temps_reel {
+                // Échéances atteintes pendant le traitement.
+                let maintenant = horloge.maintenant();
+                if p.moteur()
+                    .prochaine_echeance()
+                    .is_some_and(|t| t <= maintenant)
+                {
+                    p.traiter(Evenement::Tic);
+                }
+            }
+        }
+        if !apres(&mut p) {
+            return;
+        }
+    }
+}
