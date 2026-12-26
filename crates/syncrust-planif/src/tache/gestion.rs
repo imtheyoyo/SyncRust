@@ -12,8 +12,13 @@
 //! - la tâche d'un profil renommé est remplacée (même `id`, autre nom).
 
 use super::lecture::{date_enregistrement, diagnostiquer};
-use super::xml::{avec_date_enregistrement, chemin_tache, generer_xml, normaliser_dossier};
-use super::{CibleAction, CompteTache, Diagnostic, DonneesSyncRust, Planificateur, TacheLue};
+use super::xml::{
+    avec_date_enregistrement, chemin_tache, chemin_tache_veille, generer_xml, generer_xml_veille,
+    normaliser_dossier,
+};
+use super::{
+    CibleAction, CompteTache, Diagnostic, DonneesSyncRust, GenreTache, Planificateur, TacheLue,
+};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use std::path::Path;
 use syncrust_core::historique::EntreeHistorique;
@@ -191,6 +196,68 @@ pub fn deplanifier(pl: &dyn Planificateur, dossier: &str, id: &str) -> Result<Ve
     Ok(v)
 }
 
+/// Tâche présente à l'emplacement de la tâche de la veille. Erreur si elle
+/// est étrangère ou appartient à un autre utilisateur : jamais modifiée.
+fn tache_veille(pl: &dyn Planificateur, chemin: &str, sid: &str) -> Result<Option<TacheLue>> {
+    let dossier = match chemin.rfind('\\') {
+        Some(i) if i > 0 => &chemin[..i],
+        _ => "\\",
+    };
+    let Some(t) = pl
+        .lister(dossier)?
+        .into_iter()
+        .find(|t| t.chemin.eq_ignore_ascii_case(chemin))
+    else {
+        return Ok(None);
+    };
+    if t.donnees.as_ref().map(|d| d.genre) != Some(GenreTache::Veille) {
+        return Err(refus(format!(
+            "la tâche {chemin} n'a pas été créée par SyncRust : elle n'est ni remplacée ni supprimée"
+        )));
+    }
+    let utilisateur = super::lecture::analyser(&t.xml)?.utilisateur;
+    if utilisateur.starts_with("S-1-") && !utilisateur.eq_ignore_ascii_case(sid) {
+        return Err(refus(format!(
+            "la tâche {chemin} appartient à un autre utilisateur de cet ordinateur : elle n'est ni \
+             remplacée ni supprimée"
+        )));
+    }
+    Ok(Some(t))
+}
+
+/// Crée (ou remplace) la tâche d'ouverture de session de la veille (§5.6).
+pub fn installer_veille(
+    pl: &dyn Planificateur,
+    dossier: &str,
+    cible: &CibleAction,
+    sid: &str,
+    maintenant: NaiveDateTime,
+) -> Result<TacheLue> {
+    let chemin = chemin_tache_veille(dossier)?;
+    let xml = avec_date_enregistrement(&generer_xml_veille(cible, sid)?, maintenant);
+    tache_veille(pl, &chemin, sid)?;
+    pl.enregistrer(&chemin, &xml, &CompteTache::Connecte)
+}
+
+/// Supprime la tâche de la veille, puis le dossier s'il est vide. Rend le
+/// chemin supprimé, ou `None` si la tâche n'existe pas.
+pub fn desinstaller_veille(
+    pl: &dyn Planificateur,
+    dossier: &str,
+    sid: &str,
+) -> Result<Option<String>> {
+    let chemin = chemin_tache_veille(dossier)?;
+    let Some(t) = tache_veille(pl, &chemin, sid)? else {
+        return Ok(None);
+    };
+    pl.supprimer(&t.chemin)?;
+    let dossier = normaliser_dossier(dossier)?;
+    if dossier != "\\" {
+        pl.supprimer_dossier_si_vide(&dossier)?;
+    }
+    Ok(Some(t.chemin))
+}
+
 /// Tâche relue avec son diagnostic et ses exécutions manquées.
 #[derive(Debug, Clone)]
 pub struct TacheDiagnostiquee {
@@ -217,7 +284,7 @@ pub fn diagnostiquer_dossier(
         let profil = t
             .donnees
             .as_ref()
-            .filter(|d| d.genre == super::GenreTache::Profil)
+            .filter(|d| d.genre == GenreTache::Profil)
             .and_then(charger);
         let diagnostic = diagnostiquer(&t, profil.as_ref(), cible)?;
         let enregistree = date_enregistrement(&t.xml);

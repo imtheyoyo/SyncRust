@@ -63,7 +63,7 @@ jobs:
         shell: pwsh
         run: |
           Get-ScheduledTask -TaskPath '\SyncRust\Tests\' -ErrorAction SilentlyContinue |
-            Where-Object TaskName -like 'CI-*' |
+            Where-Object { $_.TaskName -like 'CI-*' -or $_.TaskName -eq 'Veille' } |
             Unregister-ScheduledTask -Confirm:$false
           $s = New-Object -ComObject Schedule.Service
           $s.Connect()

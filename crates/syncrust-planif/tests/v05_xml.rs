@@ -395,3 +395,86 @@ fn p8_secrets_et_mot_de_passe_maitre() {
     p.secrets.protection = syncrust_core::ProtectionSecrets::FichierCle;
     assert_eq!(gestion::refus_secrets(&p, None), None);
 }
+
+fn cible_veille(donnees: Option<&str>) -> CibleAction {
+    CibleAction {
+        forme: FormeAction::Veille {
+            donnees: donnees.map(PathBuf::from),
+        },
+        ..cible()
+    }
+}
+
+#[test]
+fn veille_xml_diagnostic_installation() {
+    use syncrust_planif::tache::{chemin_tache_veille, generer_xml_veille};
+    let x = generer_xml_veille(&cible_veille(None), SID).unwrap();
+    attendu("veille", &x);
+    assert!(generer_xml_veille(&cible(), SID).is_err());
+    assert_eq!(
+        chemin_tache_veille(r"\SyncRust").unwrap(),
+        r"\SyncRust\Veille"
+    );
+    assert_eq!(chemin_tache_veille(r"\").unwrap(), r"\SyncRust - Veille");
+
+    let pl = PlanificateurMemoire::nouveau();
+    let quand = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(8, 0, 0)
+        .unwrap();
+    let installer = |donnees| {
+        gestion::installer_veille(&pl, r"\SyncRust", &cible_veille(donnees), SID, quand).unwrap()
+    };
+    let diag = |c: &CibleAction| {
+        let v = gestion::diagnostiquer_dossier(&pl, r"\SyncRust", c, &|_| {
+            panic!("aucun profil à charger pour la veille")
+        })
+        .unwrap();
+        assert_eq!(v.len(), 1);
+        v[0].diagnostic.clone()
+    };
+    assert_eq!(installer(None).chemin, r"\SyncRust\Veille");
+    assert_eq!(diag(&cible()).etat, EtatDiagnostic::Ok);
+    // Remplacée, avec un autre dossier de données : toujours « ok ».
+    let t = installer(Some(r"D:\Données"));
+    assert!(t.xml.contains(r"veille --donnees &quot;D:\Données&quot;"));
+    assert_eq!(diag(&cible()).etat, EtatDiagnostic::Ok);
+    // Exécutable déplacé, tâche modifiée, tâche désactivée.
+    let ailleurs = CibleAction {
+        exe: PathBuf::from(r"F:\SyncRust\syncrustw.exe"),
+        ..cible()
+    };
+    assert_eq!(diag(&ailleurs).etat, EtatDiagnostic::CheminObsolete);
+    let modifie = t
+        .xml
+        .replace("<Arguments>veille", "<Arguments>run x")
+        .replace("PT0S", "PT1H");
+    pl.modifier_xml(&t.chemin, &modifie).unwrap();
+    let d = diag(&cible());
+    assert_eq!(d.etat, EtatDiagnostic::Modifiee);
+    assert_eq!(d.champs, ["reglages", "action"]);
+    installer(None);
+    pl.activer(&t.chemin, false).unwrap();
+    assert_eq!(diag(&cible()).etat, EtatDiagnostic::Desactivee);
+    // Autre utilisateur, puis tâche étrangère : jamais touchées.
+    for (sid, morceau) in [("S-1-5-21-9-9-9-1002", "autre utilisateur"), (SID, "")] {
+        let r = gestion::desinstaller_veille(&pl, r"\SyncRust", sid);
+        if morceau.is_empty() {
+            assert_eq!(r.unwrap().as_deref(), Some(r"\SyncRust\Veille"));
+        } else {
+            assert!(r.unwrap_err().to_string().contains(morceau));
+        }
+    }
+    assert!(pl.dossiers().is_empty(), "dossier vide supprimé");
+    assert_eq!(
+        gestion::desinstaller_veille(&pl, r"\SyncRust", SID).unwrap(),
+        None
+    );
+    let i = x.find("  <Data>").unwrap();
+    let j = x.find("</Data>").unwrap() + "</Data>\n".len();
+    let etrangere = format!("{}{}", &x[..i], &x[j..]);
+    pl.enregistrer(r"\SyncRust\Veille", &etrangere, &CompteTache::Connecte)
+        .unwrap();
+    assert!(gestion::desinstaller_veille(&pl, r"\SyncRust", SID).is_err());
+    assert!(gestion::installer_veille(&pl, r"\SyncRust", &cible_veille(None), SID, quand).is_err());
+}

@@ -5,7 +5,7 @@
 //!
 //! Règles :
 //! - seul le dossier `\SyncRust\Tests` est touché, et seulement des tâches
-//!   nommées `CI-<pid>-…` ;
+//!   nommées `CI-<pid>-…`, et la tâche `Veille` de ce même dossier de tests ;
 //! - une garde supprime ces tâches (puis les dossiers devenus vides) à la fin
 //!   de chaque test, même en cas d'échec (destruction pendant la panique) ;
 //! - comptes : utilisateur courant (`InteractiveToken` : enregistrement et
@@ -19,7 +19,7 @@ use chrono::Local;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use syncrust_core::Profil;
-use syncrust_planif::tache::{PlanificateurWindows, DOSSIER_TESTS_MCP};
+use syncrust_planif::tache::{gestion, PlanificateurWindows, DOSSIER_TESTS_MCP};
 use syncrust_planif::{
     diagnostiquer, generer_xml, occurrences, utilisateur_sid, CibleAction, CompteTache,
     EtatDiagnostic, FormeAction, Planificateur,
@@ -32,7 +32,7 @@ fn prefixe() -> String {
     format!("CI-{}-", std::process::id())
 }
 
-/// Supprime les tâches `CI-<pid>-*` de `\SyncRust\Tests`, puis les dossiers
+/// Supprime les tâches `CI-<pid>-*` et `Veille` de `\SyncRust\Tests`, puis les dossiers
 /// vides, même pendant une panique.
 struct Garde;
 
@@ -44,7 +44,7 @@ impl Drop for Garde {
         if let Ok(v) = p.lister(DOSSIER) {
             for t in v {
                 let nom = t.chemin.rsplit('\\').next().unwrap_or_default().to_string();
-                if nom.starts_with(&prefixe()) {
+                if nom.starts_with(&prefixe()) || nom == "Veille" {
                     let _ = p.supprimer(&t.chemin);
                 }
             }
@@ -153,6 +153,44 @@ fn enregistrement_relecture_diagnostic_suppression() {
         .unwrap()
         .iter()
         .all(|x| !x.chemin.eq_ignore_ascii_case(&c)));
+}
+
+/// `syncrust veille installer|desinstaller` (lot G, §5.6), dans le dossier de
+/// tests : la tâche relue par Windows est diagnostiquée « ok ».
+#[test]
+#[ignore = "Planificateur réel : CI Windows seulement"]
+fn veille_installee_relue_puis_supprimee() {
+    let _g = Garde;
+    let p = PlanificateurWindows::connecter().unwrap();
+    let sid = utilisateur_sid().unwrap();
+    let cible = CibleAction {
+        forme: FormeAction::Veille { donnees: None },
+        ..cmd()
+    };
+    let maintenant = Local::now().naive_local();
+    // Deux fois : la seconde remplace la première.
+    for _ in 0..2 {
+        let t = gestion::installer_veille(&p, DOSSIER, &cible, &sid, maintenant).unwrap();
+        assert!(t.chemin.ends_with(r"\Veille"), "{}", t.chemin);
+    }
+    let lue = p
+        .lister(DOSSIER)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.chemin.ends_with(r"\Veille"))
+        .unwrap();
+    for morceau in ["<LogonTrigger>", "InteractiveToken", "PT0S"] {
+        assert!(lue.xml.contains(morceau), "{morceau}\n{}", lue.xml);
+    }
+    let d = diagnostiquer(&lue, None, &cmd()).unwrap();
+    assert_eq!(d.etat, EtatDiagnostic::Ok, "{d:?}\n{}", lue.xml);
+    assert!(gestion::desinstaller_veille(&p, DOSSIER, &sid)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        gestion::desinstaller_veille(&p, DOSSIER, &sid).unwrap(),
+        None
+    );
 }
 
 #[test]

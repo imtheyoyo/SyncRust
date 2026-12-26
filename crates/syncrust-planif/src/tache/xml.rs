@@ -33,6 +33,10 @@ pub const PREFIXE_RACINE: &str = "SyncRust - ";
 /// Longueur maximale du nom assaini d'un profil dans le nom de tâche.
 const NOM_MAX: usize = 200;
 
+/// Nom de la tâche d'ouverture de session de la veille (§5.6). Sans
+/// identifiant entre parenthèses : jamais le nom d'une tâche de profil.
+const NOM_VEILLE: &str = "Veille";
+
 fn refus(m: impl Into<String>) -> Erreur {
     Erreur::Planification(m.into())
 }
@@ -109,6 +113,17 @@ pub fn chemin_tache(dossier: &str, p: &Profil) -> Result<String> {
         format!("\\{PREFIXE_RACINE}{nom}")
     } else {
         format!("{dossier}\\{nom}")
+    })
+}
+
+/// Chemin complet de la tâche de la veille dans `dossier` (`\SyncRust\Veille`
+/// par défaut, `\SyncRust - Veille` à la racine).
+pub fn chemin_tache_veille(dossier: &str) -> Result<String> {
+    let dossier = normaliser_dossier(dossier)?;
+    Ok(if dossier == "\\" {
+        format!("\\{PREFIXE_RACINE}{NOM_VEILLE}")
+    } else {
+        format!("{dossier}\\{NOM_VEILLE}")
     })
 }
 
@@ -237,6 +252,13 @@ pub fn arguments_action(cible: &CibleAction, chemin_profil: &Path) -> Result<Str
             a.push(guillemets(profil_relatif)?);
             a.push("--declencheur".into());
             a.push("planificateur".into());
+        }
+        FormeAction::Veille { donnees } => {
+            a.push("veille".into());
+            if let Some(d) = donnees {
+                a.push("--donnees".into());
+                a.push(guillemets(&texte_chemin(d)?)?);
+            }
         }
     }
     Ok(a.join(" "))
@@ -485,6 +507,97 @@ pub fn resume_calendrier(pl: &Planification) -> String {
     s
 }
 
+/// Champs variables d'un XML de tâche ; toutes les valeurs de texte sont
+/// échappées par [`assembler`], sauf `declencheurs` (XML déjà construit).
+struct Gabarit<'a> {
+    description: String,
+    declencheurs: String,
+    utilisateur: &'a str,
+    connexion: &'a str,
+    niveau: &'a str,
+    secteur_seulement: bool,
+    rattrapage: bool,
+    actif: bool,
+    reveiller: bool,
+    /// Durée ISO 8601 (`PT0S` : illimitée).
+    limite: String,
+    donnees: &'a DonneesSyncRust,
+    arguments: String,
+    dossier_travail: String,
+}
+
+/// Exécutable et dossier de travail de l'action, vérifiés.
+fn chemins_action(cible: &CibleAction) -> Result<(String, String)> {
+    let exe = texte_chemin(&cible.exe)?;
+    let dossier_travail = texte_chemin(&cible.dossier_travail)?;
+    for (quoi, v) in [
+        ("exécutable", &exe),
+        ("dossier de travail", &dossier_travail),
+    ] {
+        if v.contains(['"', '\n', '\r', '\0']) {
+            return Err(refus(format!(
+                "{quoi} de la tâche refusé (guillemet ou saut de ligne)"
+            )));
+        }
+    }
+    Ok((exe, dossier_travail))
+}
+
+fn assembler(g: &Gabarit<'_>) -> Result<String> {
+    if g.utilisateur.trim().is_empty() {
+        return Err(refus("utilisateur de la tâche inconnu"));
+    }
+    let data = serde_json::to_string(g.donnees)
+        .map_err(|e| refus(format!("élément Data impossible : {e}")))?;
+    let mut x = String::new();
+    x.push_str("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n");
+    x.push_str(
+        "<Task version=\"1.3\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n",
+    );
+    let _ = writeln!(
+        x,
+        "  <RegistrationInfo><Author>SyncRust</Author><Description>{}</Description></RegistrationInfo>",
+        echapper(&g.description)
+    );
+    let _ = writeln!(x, "  <Triggers>{}</Triggers>", g.declencheurs);
+    let _ = writeln!(
+        x,
+        "  <Principals><Principal id=\"Author\"><UserId>{}</UserId><LogonType>{}</LogonType>\
+         <RunLevel>{}</RunLevel></Principal></Principals>",
+        echapper(g.utilisateur),
+        g.connexion,
+        g.niveau
+    );
+    let _ = writeln!(
+        x,
+        "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\
+         <DisallowStartIfOnBatteries>{s}</DisallowStartIfOnBatteries>\
+         <StopIfGoingOnBatteries>{s}</StopIfGoingOnBatteries>\
+         <AllowHardTerminate>true</AllowHardTerminate>\
+         <StartWhenAvailable>{}</StartWhenAvailable>\
+         <AllowStartOnDemand>true</AllowStartOnDemand>\
+         <Enabled>{}</Enabled><Hidden>false</Hidden>\
+         <WakeToRun>{}</WakeToRun>\
+         <ExecutionTimeLimit>{}</ExecutionTimeLimit></Settings>",
+        g.rattrapage,
+        g.actif,
+        g.reveiller,
+        g.limite,
+        s = g.secteur_seulement,
+    );
+    let _ = writeln!(x, "  <Data>{}</Data>", echapper(&data));
+    let _ = writeln!(
+        x,
+        "  <Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments>\
+         <WorkingDirectory>{}</WorkingDirectory></Exec></Actions>",
+        echapper(&g.donnees.exe),
+        echapper(&g.arguments),
+        echapper(&g.dossier_travail)
+    );
+    x.push_str("</Task>\n");
+    Ok(x)
+}
+
 /// XML de la tâche du profil `p` (`[planification]` et `id` exigés) :
 /// déclencheurs, principal (`utilisateur_sid`), réglages, action (`cible`)
 /// et `<Data>`. Toutes les valeurs sont échappées.
@@ -499,93 +612,76 @@ pub fn generer_xml(
         .as_ref()
         .ok_or_else(|| refus("le profil n'a pas de section [planification]"))?;
     let id = id_du_profil(p)?;
-    if utilisateur_sid.trim().is_empty() {
-        return Err(refus("utilisateur de la tâche inconnu"));
-    }
-    let exe = texte_chemin(&cible.exe)?;
-    let dossier_travail = texte_chemin(&cible.dossier_travail)?;
-    for (quoi, v) in [
-        ("exécutable", &exe),
-        ("dossier de travail", &dossier_travail),
-    ] {
-        if v.contains(['"', '\n', '\r', '\0']) {
-            return Err(refus(format!(
-                "{quoi} de la tâche refusé (guillemet ou saut de ligne)"
-            )));
-        }
-    }
-    let arguments = arguments_action(cible, chemin_profil)?;
+    let (exe, dossier_travail) = chemins_action(cible)?;
     let donnees = DonneesSyncRust {
         syncrust: 1,
         genre: GenreTache::Profil,
         id: Some(id.to_string()),
         profil: Some(texte_chemin(chemin_profil)?),
-        exe: exe.clone(),
+        exe,
         empreinte: Some(empreinte_planification(p)?),
     };
-    let data = serde_json::to_string(&donnees)
-        .map_err(|e| refus(format!("élément Data impossible : {e}")))?;
-    let limite = if pl.duree_max_min == 0 {
-        "PT0S".to_string()
-    } else {
-        duree_minutes(pl.duree_max_min.saturating_add(15))
+    assembler(&Gabarit {
+        description: format!(
+            "SyncRust : profil « {} » ({}), {}",
+            p.nom,
+            p.mode.nom(),
+            resume_calendrier(pl)
+        ),
+        declencheurs: declencheur_xml(pl, utilisateur_sid)?,
+        utilisateur: utilisateur_sid,
+        connexion: type_connexion(pl.compte),
+        niveau: niveau(p),
+        secteur_seulement: pl.secteur_seulement,
+        rattrapage: pl.rattrapage,
+        actif: pl.actif,
+        reveiller: pl.reveiller,
+        limite: if pl.duree_max_min == 0 {
+            "PT0S".to_string()
+        } else {
+            duree_minutes(pl.duree_max_min.saturating_add(15))
+        },
+        donnees: &donnees,
+        arguments: arguments_action(cible, chemin_profil)?,
+        dossier_travail,
+    })
+}
+
+/// XML de la tâche de la veille (§5.6) : ouverture de session de
+/// `utilisateur_sid`, `InteractiveToken`, sans élévation, sans limite de
+/// durée, une seule instance, sans arrêt sur batterie. `cible.forme` doit être
+/// [`FormeAction::Veille`].
+pub fn generer_xml_veille(cible: &CibleAction, utilisateur_sid: &str) -> Result<String> {
+    if !matches!(cible.forme, FormeAction::Veille { .. }) {
+        return Err(refus("action de la tâche de la veille invalide"));
+    }
+    let (exe, dossier_travail) = chemins_action(cible)?;
+    let donnees = DonneesSyncRust {
+        syncrust: 1,
+        genre: GenreTache::Veille,
+        id: None,
+        profil: None,
+        exe,
+        empreinte: None,
     };
-    let description = format!(
-        "SyncRust : profil « {} » ({}), {}",
-        p.nom,
-        p.mode.nom(),
-        resume_calendrier(pl)
-    );
-    let mut x = String::new();
-    x.push_str("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n");
-    x.push_str(
-        "<Task version=\"1.3\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n",
-    );
-    let _ = writeln!(
-        x,
-        "  <RegistrationInfo><Author>SyncRust</Author><Description>{}</Description></RegistrationInfo>",
-        echapper(&description)
-    );
-    let _ = writeln!(
-        x,
-        "  <Triggers>{}</Triggers>",
-        declencheur_xml(pl, utilisateur_sid)?
-    );
-    let _ = writeln!(
-        x,
-        "  <Principals><Principal id=\"Author\"><UserId>{}</UserId><LogonType>{}</LogonType>\
-         <RunLevel>{}</RunLevel></Principal></Principals>",
-        echapper(utilisateur_sid),
-        type_connexion(pl.compte),
-        niveau(p)
-    );
-    let _ = writeln!(
-        x,
-        "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\
-         <DisallowStartIfOnBatteries>{s}</DisallowStartIfOnBatteries>\
-         <StopIfGoingOnBatteries>{s}</StopIfGoingOnBatteries>\
-         <AllowHardTerminate>true</AllowHardTerminate>\
-         <StartWhenAvailable>{}</StartWhenAvailable>\
-         <AllowStartOnDemand>true</AllowStartOnDemand>\
-         <Enabled>{}</Enabled><Hidden>false</Hidden>\
-         <WakeToRun>{}</WakeToRun>\
-         <ExecutionTimeLimit>{limite}</ExecutionTimeLimit></Settings>",
-        pl.rattrapage,
-        pl.actif,
-        pl.reveiller,
-        s = pl.secteur_seulement,
-    );
-    let _ = writeln!(x, "  <Data>{}</Data>", echapper(&data));
-    let _ = writeln!(
-        x,
-        "  <Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments>\
-         <WorkingDirectory>{}</WorkingDirectory></Exec></Actions>",
-        echapper(&exe),
-        echapper(&arguments),
-        echapper(&dossier_travail)
-    );
-    x.push_str("</Task>\n");
-    Ok(x)
+    assembler(&Gabarit {
+        description: "SyncRust : veille, à l'ouverture de session".into(),
+        declencheurs: format!(
+            "<LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger>",
+            echapper(utilisateur_sid)
+        ),
+        utilisateur: utilisateur_sid,
+        connexion: type_connexion(CompteProfil::Connecte),
+        niveau: "LeastPrivilege",
+        secteur_seulement: false,
+        rattrapage: false,
+        actif: true,
+        reveiller: false,
+        limite: "PT0S".into(),
+        donnees: &donnees,
+        arguments: arguments_action(cible, Path::new(""))?,
+        dossier_travail,
+    })
 }
 
 /// Ajoute la date d'enregistrement (`RegistrationInfo/Date`, heure locale)

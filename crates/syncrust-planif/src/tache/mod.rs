@@ -24,9 +24,10 @@ pub use lecture::{
 };
 pub use memoire::PlanificateurMemoire;
 pub use xml::{
-    arguments_action, assainir_nom, avec_date_enregistrement, chemin_tache, duree_minutes,
-    duree_repetition, echapper, empreinte_planification, generer_xml, guillemets, id_du_profil,
-    nom_tache, normaliser_dossier, resume_calendrier, PREFIXE_RACINE,
+    arguments_action, assainir_nom, avec_date_enregistrement, chemin_tache, chemin_tache_veille,
+    duree_minutes, duree_repetition, echapper, empreinte_planification, generer_xml,
+    generer_xml_veille, guillemets, id_du_profil, nom_tache, normaliser_dossier, resume_calendrier,
+    PREFIXE_RACINE,
 };
 
 #[cfg(windows)]
@@ -185,6 +186,9 @@ pub enum FormeAction {
         options: Vec<String>,
         profil_relatif: String,
     },
+    /// `syncrustw.exe veille [--donnees D]` (tâche d'ouverture de session,
+    /// §5.6).
+    Veille { donnees: Option<PathBuf> },
 }
 
 /// Exécutable et arguments de l'action d'une tâche.

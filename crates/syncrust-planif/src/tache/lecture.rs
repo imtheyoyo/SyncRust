@@ -5,8 +5,10 @@
 //! donc sur des champs **normalisés** ([`ChampsTache`]) : le XML relu et le XML
 //! recalculé depuis le profil passent par le même analyseur.
 
-use super::xml::generer_xml;
-use super::{CibleAction, Diagnostic, DonneesSyncRust, EtatDiagnostic, TacheLue};
+use super::xml::{generer_xml, generer_xml_veille};
+use super::{
+    CibleAction, Diagnostic, DonneesSyncRust, EtatDiagnostic, FormeAction, GenreTache, TacheLue,
+};
 use chrono::NaiveDateTime;
 use roxmltree::{Document, Node};
 use std::path::Path;
@@ -309,8 +311,8 @@ pub fn diagnostiquer(
             "tâche sans données SyncRust : jamais modifiée ni supprimée",
         ));
     };
-    if donnees.genre != super::GenreTache::Profil {
-        return Ok(diag(EtatDiagnostic::Ok, vec![], "tâche de la veille"));
+    if donnees.genre == GenreTache::Veille {
+        return diagnostiquer_veille(t, &donnees, cible);
     }
     let Some(profil) = profil else {
         return Ok(diag(
@@ -375,22 +377,7 @@ pub fn diagnostiquer(
             &lue.utilisateur
         },
     )?)?;
-    let mut champs = Vec::new();
-    if lue.declencheurs != attendue.declencheurs {
-        champs.push("declencheur".to_string());
-    }
-    if lue.connexion != attendue.connexion {
-        champs.push("compte".to_string());
-    }
-    if lue.niveau != attendue.niveau {
-        champs.push("niveau".to_string());
-    }
-    if lue.reglages != attendue.reglages {
-        champs.push("reglages".to_string());
-    }
-    if lue.actions != attendue.actions {
-        champs.push("action".to_string());
-    }
+    let mut champs = champs_differents(&lue, &attendue);
     if !champs.is_empty() {
         if lue.actif != attendue.actif {
             champs.push("actif".to_string());
@@ -410,6 +397,102 @@ pub fn diagnostiquer(
         return Ok(diag(EtatDiagnostic::Desactivee, vec!["actif".into()], m));
     }
     Ok(diag(EtatDiagnostic::Ok, vec![], "ok"))
+}
+
+/// Déclencheurs égaux ? Windows peut rendre l'utilisateur d'un `LogonTrigger`
+/// sous forme de nom (`MACHINE\nom`) au lieu du SID enregistré : il n'est
+/// comparé que si les deux côtés donnent un SID.
+fn memes_declencheurs(a: &[String], b: &[String]) -> bool {
+    const CHAMP: &str = "utilisateur=";
+    let nom = |d: &str| {
+        d.split(';')
+            .find_map(|c| c.strip_prefix(CHAMP))
+            .is_some_and(|u| !u.starts_with("S-1-"))
+    };
+    let sans = |d: &str| {
+        d.split(';')
+            .filter(|c| !c.starts_with(CHAMP))
+            .collect::<Vec<_>>()
+            .join(";")
+    };
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            if nom(x) || nom(y) {
+                sans(x) == sans(y)
+            } else {
+                x == y
+            }
+        })
+}
+
+/// Champs qui diffèrent entre la tâche relue et la tâche attendue.
+fn champs_differents(lue: &ChampsTache, attendue: &ChampsTache) -> Vec<String> {
+    [
+        (
+            "declencheur",
+            !memes_declencheurs(&lue.declencheurs, &attendue.declencheurs),
+        ),
+        ("compte", lue.connexion != attendue.connexion),
+        ("niveau", lue.niveau != attendue.niveau),
+        ("reglages", lue.reglages != attendue.reglages),
+        ("action", lue.actions != attendue.actions),
+    ]
+    .into_iter()
+    .filter(|(_, d)| *d)
+    .map(|(n, _)| n.to_string())
+    .collect()
+}
+
+/// Diagnostic de la tâche de la veille (§5.6) : exécutable déplacé, tâche
+/// modifiée ou désactivée. `--donnees` (choix de l'installation) n'est pas
+/// comparé.
+fn diagnostiquer_veille(
+    t: &TacheLue,
+    donnees: &DonneesSyncRust,
+    cible: &CibleAction,
+) -> Result<Diagnostic> {
+    if !memes_chemins(&donnees.exe, &cible.exe.to_string_lossy()) {
+        return Ok(diag(
+            EtatDiagnostic::CheminObsolete,
+            vec!["exe".into()],
+            "tâche de la veille : chemin de l'exécutable changé (clé USB déplacée ?) : \
+             `syncrust veille installer`",
+        ));
+    }
+    let lue = analyser(&t.xml)?;
+    let mut attendue = analyser(&generer_xml_veille(
+        &CibleAction {
+            forme: FormeAction::Veille { donnees: None },
+            ..cible.clone()
+        },
+        if lue.utilisateur.is_empty() {
+            "?"
+        } else {
+            &lue.utilisateur
+        },
+    )?)?;
+    if let ([(_, a, _)], [(_, b, _)]) = (lue.actions.as_slice(), attendue.actions.as_mut_slice()) {
+        if a.starts_with("veille --donnees ") {
+            *b = a.clone();
+        }
+    }
+    let champs = champs_differents(&lue, &attendue);
+    if !champs.is_empty() {
+        let m = format!(
+            "tâche de la veille modifiée hors de SyncRust ({}) : `syncrust veille installer` la \
+             remet à l'identique",
+            champs.join(", ")
+        );
+        return Ok(diag(EtatDiagnostic::Modifiee, champs, m));
+    }
+    if !lue.actif {
+        return Ok(diag(
+            EtatDiagnostic::Desactivee,
+            vec!["actif".into()],
+            "tâche de la veille désactivée hors de SyncRust",
+        ));
+    }
+    Ok(diag(EtatDiagnostic::Ok, vec![], "tâche de la veille"))
 }
 
 #[cfg(test)]
@@ -435,6 +518,18 @@ mod tests {
             "2027-01-04T21:30+01:00"
         );
         assert_eq!(date_norm("2027-01-04T21:30:00Z"), "2027-01-04T21:30Z");
+    }
+
+    #[test]
+    fn utilisateur_du_declencheur_sid_ou_nom() {
+        let d = |u: &str| vec![format!("LogonTrigger;actif=true;utilisateur={u};delai=60s")];
+        assert!(memes_declencheurs(&d("S-1-5-21-1"), &d("S-1-5-21-1")));
+        assert!(!memes_declencheurs(&d("S-1-5-21-1"), &d("S-1-5-21-2")));
+        assert!(memes_declencheurs(&d("PC\\NOM"), &d("S-1-5-21-1")));
+        assert!(!memes_declencheurs(
+            &d("PC\\NOM"),
+            &["LogonTrigger;actif=true".to_string()]
+        ));
     }
 
     #[test]
