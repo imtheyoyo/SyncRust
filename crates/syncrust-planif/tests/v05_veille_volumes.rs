@@ -431,7 +431,13 @@ fn disque_designe_par_le_declencheur_peripherique() {
     ] {
         let mut b = banc(
             &format!("[[declencheurs]]\ntype = \"peripherique\"\n{filtre}\n"),
-            |_, v, p| attendre_gauche(v, p, BON_DISQUE),
+            // Les deux côtés attendent l'ancien disque : sur un seul volume
+            // réel, n'en fausser qu'un simulerait des lettres permutées.
+            |_, v, p| {
+                for place in p {
+                    v.retenir(place, BON_DISQUE).unwrap();
+                }
+            },
         );
         b.pilote.traiter(Evenement::Volume {
             lettre: l,
