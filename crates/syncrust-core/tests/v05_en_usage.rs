@@ -141,8 +141,14 @@ fn le_plan_ecarte_les_memes_fichiers() {
     p.chemin_fichier = Some(b.d.join("p.toml"));
     ecrire(&b.g.join("p.toml"), "x");
     ecrire(&b.d.join("journaux/p_20250101-000000.jsonl"), "j");
-    let (plan, _) = calculer_plan(&p, &b.options()).unwrap();
+    let (plan, avertissements) = calculer_plan(&p, &b.options()).unwrap();
     assert_eq!(plan.nb_suppressions(), 0, "{plan:?}");
+    assert!(
+        avertissements
+            .iter()
+            .any(|a| a.starts_with("1 fichier(s) écrit(s) par SyncRust")),
+        "{avertissements:?}"
+    );
 }
 
 #[cfg(unix)]

@@ -70,7 +70,22 @@ pub(crate) fn ecarter(profil: &Profil, g: &mut ResultatScan, d: &mut ResultatSca
     let presentes = cles
         .into_iter()
         .filter(|k| g.entrees.contains_key(k) || d.entrees.contains_key(k));
-    g.ecartes_attributs.extend(presentes);
+    let mut nb = 0;
+    for k in presentes {
+        if [&g.entrees, &d.entrees]
+            .iter()
+            .any(|c| c.get(&k).is_some_and(|e| !e.est_dossier))
+        {
+            nb += 1;
+        }
+        g.ecartes_attributs.push(k);
+    }
+    if nb > 0 {
+        g.avertissements.push(format!(
+            "{nb} fichier(s) écrit(s) par SyncRust (journaux, historique) écarté(s) des deux \
+             côtés : ni copié(s), ni supprimé(s)"
+        ));
+    }
 }
 
 /// Ajoute à `cles` les journaux de `dossier` ; vrai si le dossier contient
