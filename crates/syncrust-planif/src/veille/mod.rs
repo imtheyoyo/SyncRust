@@ -177,6 +177,21 @@ pub enum Evenement {
     Tic,
     /// Changement de fichiers sous un côté surveillé.
     Fichier { profil: CleProfil, cote: CoteProfil },
+    /// Un côté surveillé n'est plus accessible (dossier absent, volume
+    /// débranché) : il sera surveillé de nouveau dès son retour.
+    SurveillancePerdue {
+        profil: CleProfil,
+        cote: CoteProfil,
+        message: String,
+    },
+    /// Surveillance d'un côté rétablie : ses changements entre-temps sont
+    /// inconnus. `volume_change` : un autre volume est à la même place.
+    SurveillanceRetablie {
+        profil: CleProfil,
+        cote: CoteProfil,
+        volume_change: bool,
+        message: String,
+    },
     /// Arrivée d'un volume (`pret` : lisible ; faux : BitLocker verrouillé…).
     Volume {
         lettre: char,
@@ -220,7 +235,15 @@ pub enum Evenement {
 pub enum Decision {
     Lancer(Demande),
     MettreEnFile(Demande),
-    Ignorer { profil: CleProfil, raison: String },
+    Ignorer {
+        profil: CleProfil,
+        raison: String,
+    },
+    /// Lancement refusé par sécurité : à signaler à l'utilisateur.
+    Refuser {
+        profil: CleProfil,
+        raison: String,
+    },
 }
 
 /// Source d'événements (fenêtre cachée, sondage des processus, `notify`…,

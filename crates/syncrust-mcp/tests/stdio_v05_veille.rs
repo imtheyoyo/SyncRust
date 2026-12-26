@@ -163,7 +163,15 @@ fn peripherique_raccourci_programme_injectes() {
         json!({"profils":["r/*.toml"],"horloge":"simulee","debut":"2026-12-14T12:00"}),
     )
     .unwrap();
-    let vol = |e: &str, n: &str, pret: bool| json!({"evenement":{"type":"peripherique","lettre":"F","etiquette":e,"numero_serie":n,"pret":pret}});
+    // Le volume doit porter un des côtés du profil : lettre de la racine sous
+    // Windows, quelconque ailleurs.
+    let racine = t.path().canonicalize().unwrap();
+    let racine = racine.to_string_lossy().replace(r"\\?\", "");
+    let lettre = match racine.split_once(':') {
+        Some((l, _)) if cfg!(windows) => l.to_uppercase(),
+        _ => "F".to_string(),
+    };
+    let vol = |e: &str, n: &str, pret: bool| json!({"evenement":{"type":"peripherique","lettre":lettre,"etiquette":e,"numero_serie":n,"pret":pret}});
     s.outil("syncrust_veille_injecter", vol("AUTRE", "1A2B-0000", true))
         .unwrap();
     s.outil(
@@ -188,7 +196,10 @@ fn peripherique_raccourci_programme_injectes() {
         .unwrap();
     let x = executions(&r);
     assert_eq!(x.len(), 1, "{r}");
-    assert_eq!(x[0]["declencheur"], json!("peripherique=F:"));
+    assert_eq!(
+        x[0]["declencheur"],
+        json!(format!("peripherique={lettre}:"))
+    );
     // Raccourci puis programme (arrêt seulement).
     let r = s
         .outil(
@@ -315,12 +326,17 @@ fn fichiers_reels_sans_boucle() {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    assert_eq!(executions(&r).len(), 1, "{r}");
     assert_eq!(executions(&r)[0]["declencheur"], json!("fichiers=gauche"));
     assert!(t.path().join("r/v2/d/f4.txt").is_file());
-    // Les écritures de la synchro dans d ne relancent rien.
-    std::thread::sleep(Duration::from_secs(4));
+    // Les écritures de la synchro dans d donnent un seul passage de contrôle,
+    // qui ne copie rien et ne relance rien.
+    let debut = Instant::now();
+    while debut.elapsed() < Duration::from_secs(20) && executions(&r).len() < 2 {
+        std::thread::sleep(Duration::from_millis(200));
+        r = s.outil("syncrust_veille_etat", json!({})).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(6));
     let r = s.outil("syncrust_veille_etat", json!({})).unwrap();
-    assert_eq!(executions(&r).len(), 1, "{r}");
+    assert_eq!(executions(&r).len(), 2, "{r}");
     s.outil("syncrust_veille_arreter", json!({})).unwrap();
 }

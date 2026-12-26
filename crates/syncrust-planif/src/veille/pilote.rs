@@ -123,6 +123,8 @@ pub enum Avis {
     Debut { profil: String, declencheur: String },
     /// Exécutions planifiées manquées (`signaler_manquees`, §5.3).
     Manquees { profil: String, liste: String },
+    /// Lancement refusé par sécurité (volume arrivé sous une autre lettre).
+    Refuse { profil: String, raison: String },
     /// Raccourci refusé par Windows (§5.4) : déclencheur inactif.
     RaccourciInactif { profil: String, raison: String },
 }
@@ -138,7 +140,9 @@ impl Avis {
             Avis::Manquees { profil, liste } => {
                 (profil, format!("Exécution planifiée manquée : {liste}"))
             }
-            Avis::RaccourciInactif { profil, raison } => (profil, raison.clone()),
+            Avis::RaccourciInactif { profil, raison } | Avis::Refuse { profil, raison } => {
+                (profil, raison.clone())
+            }
         }
     }
 }
@@ -159,6 +163,8 @@ pub struct Pilote {
     /// Sortie de veille de l'ordinateur reçue depuis le dernier
     /// [`Pilote::prendre_reprise`].
     reprise: bool,
+    /// Volume arrivé depuis le dernier [`Pilote::prendre_volumes`].
+    volumes: Vec<char>,
     signature: BTreeMap<PathBuf, Option<String>>,
 }
 
@@ -180,6 +186,7 @@ impl Pilote {
             lignes: VecDeque::new(),
             annonce: None,
             reprise: false,
+            volumes: Vec::new(),
             signature: BTreeMap::new(),
         }
     }
@@ -213,6 +220,7 @@ impl Pilote {
         let quoi = match a {
             Avis::Debut { profil, .. } => format!("avis de début de {profil}"),
             Avis::Manquees { profil, .. } => format!("avis d'exécution manquée de {profil}"),
+            Avis::Refuse { profil, .. } => format!("avis de lancement refusé de {profil}"),
             Avis::RaccourciInactif { profil, .. } => {
                 format!("avis de raccourci inactif de {profil}")
             }
@@ -225,6 +233,11 @@ impl Pilote {
     /// Vrai si l'ordinateur est sorti de veille depuis le dernier appel.
     pub fn prendre_reprise(&mut self) -> bool {
         std::mem::take(&mut self.reprise)
+    }
+
+    /// Lettres des volumes arrivés depuis le dernier appel.
+    pub fn prendre_volumes(&mut self) -> Vec<char> {
+        std::mem::take(&mut self.volumes)
     }
 
     pub fn moteur(&self) -> &MoteurVeille {
@@ -325,6 +338,28 @@ impl Pilote {
                     format!("volume {lettre}: arrivé mais illisible (verrouillé ?) : en attente")
                 };
                 self.info(&m);
+                if *pret {
+                    self.volumes.push(*lettre);
+                }
+            }
+            Evenement::SurveillancePerdue {
+                profil, message, ..
+            } => {
+                let m = format!("{} : {message}", self.nom(profil));
+                self.avertissement(&m);
+            }
+            Evenement::SurveillanceRetablie {
+                profil,
+                message,
+                volume_change,
+                ..
+            } => {
+                let m = format!("{} : {message}", self.nom(profil));
+                if *volume_change {
+                    self.avertissement(&m);
+                } else {
+                    self.info(&m);
+                }
             }
             Evenement::Reprise => {
                 self.reprise = true;
@@ -406,6 +441,14 @@ impl Pilote {
                         "{nom} ({}) mis en file d'attente",
                         demande.declencheur.vers_argument()
                     ));
+                }
+                Decision::Refuser { profil, raison } => {
+                    let profil = self.nom(profil);
+                    self.avertissement(&format!("{profil} : {raison}"));
+                    self.aviser(&Avis::Refuse {
+                        profil,
+                        raison: raison.clone(),
+                    });
                 }
                 Decision::Ignorer { profil, raison } => {
                     let nom = self.nom(profil);

@@ -285,13 +285,56 @@ fn diag(etat: EtatDiagnostic, champs: Vec<String>, message: impl Into<String>) -
     }
 }
 
+/// La tâche appartient-elle à une autre installation de SyncRust ? Vrai si son
+/// exécutable, dans un autre dossier que `exe`, existe encore : la tâche
+/// fonctionne et ne doit pas être détournée. Un exécutable disparu (clé USB
+/// qui a changé de lettre, dossier déplacé) ou remplacé dans le même dossier
+/// (`syncrust.exe` par `syncrustw.exe`) n'est qu'un chemin obsolète.
+pub fn autre_installation(donnees: &DonneesSyncRust, exe: &Path) -> bool {
+    let dossier = |c: &str| {
+        c.rfind(['\\', '/'])
+            .map(|i| c[..i].to_string())
+            .unwrap_or_default()
+    };
+    let exe = exe.to_string_lossy();
+    !memes_chemins(&dossier(&donnees.exe), &dossier(&exe)) && Path::new(&donnees.exe).is_file()
+}
+
+fn diag_autre_installation(donnees: &DonneesSyncRust) -> Diagnostic {
+    diag(
+        EtatDiagnostic::AutreInstallation,
+        vec!["exe".into()],
+        format!(
+            "tâche d'une autre installation de SyncRust ({}), laissée telle quelle ; pour la \
+             reprendre ici, supprimez-la depuis cette installation puis replanifiez",
+            donnees.exe
+        ),
+    )
+}
+
+/// Date OLE (jours depuis le 30/12/1899, heure locale) lue dans le
+/// Planificateur. `None` pour « jamais » : 0, ou le 30/11/1999 que Windows rend
+/// comme dernière exécution d'une tâche qui n'a jamais tourné.
+#[cfg(any(windows, test))]
+pub(super) fn date_ole(d: f64) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::{Datelike, TimeZone};
+    if !d.is_finite() || !(1.0..2_958_466.0).contains(&d) {
+        return None;
+    }
+    let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?.and_hms_opt(0, 0, 0)?;
+    let n = base + chrono::Duration::milliseconds((d * 86_400_000.0).round() as i64);
+    (n.year() >= 2000)
+        .then(|| chrono::Local.from_local_datetime(&n).earliest())
+        .flatten()
+}
+
 /// Diagnostic d'une tâche relue : `profil` est le profil désigné par son
 /// `<Data>` (absent : `None`), chargé depuis son chemin actuel
 /// (`chemin_fichier`), `cible` l'action attendue. La comparaison porte sur des
 /// champs normalisés, jamais sur le texte XML brut.
 ///
-/// Ordre des contrôles : `etrangere`, `orpheline`, `chemin_obsolete`,
-/// `a_mettre_a_jour`, `modifiee`, `desactivee`, `ok`.
+/// Ordre des contrôles : `etrangere`, `orpheline`, `autre_installation`,
+/// `chemin_obsolete`, `a_mettre_a_jour`, `modifiee`, `desactivee`, `ok`.
 ///
 /// Écart au plan §9 (qui rendait `Diagnostic`) : `Result`, pour un XML
 /// illisible.
@@ -342,6 +385,9 @@ pub fn diagnostiquer(
         .as_deref()
         .is_some_and(|d| memes_chemins(d, &chemin_profil.to_string_lossy()));
     let exe_ok = memes_chemins(&donnees.exe, &exe);
+    if autre_installation(&donnees, &cible.exe) {
+        return Ok(diag_autre_installation(&donnees));
+    }
     if !exe_ok || !profil_ok {
         let mut champs = Vec::new();
         if !exe_ok {
@@ -451,6 +497,9 @@ fn diagnostiquer_veille(
     donnees: &DonneesSyncRust,
     cible: &CibleAction,
 ) -> Result<Diagnostic> {
+    if autre_installation(donnees, &cible.exe) {
+        return Ok(diag_autre_installation(donnees));
+    }
     if !memes_chemins(&donnees.exe, &cible.exe.to_string_lossy()) {
         return Ok(diag(
             EtatDiagnostic::CheminObsolete,
@@ -507,6 +556,17 @@ mod tests {
         assert_eq!(duree_secondes("PT0S"), Some(0));
         assert_eq!(duree_secondes("45M"), None);
         assert_eq!(duree_secondes("PT4"), None);
+    }
+
+    #[test]
+    fn date_ole_jamais_executee() {
+        // 30/11/1999 : « jamais » pour Windows.
+        assert_eq!(date_ole(36_494.0), None);
+        assert_eq!(date_ole(0.0), None);
+        assert_eq!(date_ole(f64::NAN), None);
+        assert_eq!(date_ole(1e300), None);
+        let d = date_ole(46_370.5).unwrap();
+        assert_eq!(d.format("%Y-%m-%d %H:%M").to_string(), "2026-12-14 12:00");
     }
 
     #[test]

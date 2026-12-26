@@ -82,9 +82,10 @@ syncrust taches nettoyer-orphelines [--oui]
 ```
 
 - **Identifiant** : `planifier` ajoute une clé `id` en tête du profil, après confirmation (ou avec `--oui`), sans toucher au reste du fichier.
+- **Copie d'un profil** : une copie garde l'`id` de l'original. `planifier` et `deplanifier` la refusent tant que l'original existe, et proposent un nouvel identifiant ; la veille garde l'original actif et désactive la copie.
 - **Comptes** : `connecte` n'exécute la tâche que si vous êtes connecté. `mot_de_passe` l'exécute aussi sinon : le mot de passe Windows est saisi sans écho, transmis au Planificateur et jamais enregistré par SyncRust. `sans_mot_de_passe` évite la saisie, mais sans accès aux partages réseau authentifiés.
 - **Secrets** : un profil qui cite un secret ne peut être planifié ou surveillé que si son coffre est en mode `fichier_cle` ; une tâche ne peut pas saisir un mot de passe maître.
-- **Diagnostic** : `ok`, `a_mettre_a_jour` (profil modifié), `modifiee` (tâche changée hors de SyncRust), `desactivee`, `chemin_obsolete` (clé USB qui a changé de lettre), `orpheline`, `etrangere` (tâche d'un autre programme : jamais modifiée ni supprimée).
+- **Diagnostic** : `ok`, `a_mettre_a_jour` (profil modifié), `modifiee` (tâche changée hors de SyncRust), `desactivee`, `chemin_obsolete` (clé USB qui a changé de lettre), `autre_installation` (tâche valide d'une autre copie de SyncRust : jamais réparée ni détournée), `illisible` (profil illisible, lecteur débranché ou partage coupé : jamais supprimée), `orpheline` (profil supprimé), `etrangere` (tâche d'un autre programme : jamais modifiée ni supprimée).
 - **Droits** : si Windows refuse de créer le dossier `\SyncRust`, lancez une fois la commande dans une console administrateur de votre compte, ou rangez les tâches à la racine avec `[planificateur] dossier = '\'` dans `data\syncrust.toml`.
 
 ### Veille
@@ -130,7 +131,11 @@ syncrust veille desinstaller
 
 - Les profils surveillés sont ceux de `profils\*.toml` à côté de l'exécutable (`[veille] profils` pour changer). Un profil modifié est rechargé ; un profil devenu invalide est désactivé sans arrêter la veille.
 - Chaque exécution est un processus `syncrustw run` séparé. Avec `file_attente = true` (défaut), les profils s'exécutent l'un après l'autre ; arrêter la veille n'interrompt pas l'exécution en cours.
-- Les écritures d'un profil ne redéclenchent pas ce profil.
+- **Fichiers** : le lancement attend `calme_s` secondes sans changement, mais au plus dix fois ce délai (une minute au moins) si un fichier est écrit en continu. Une modification faite pendant une sauvegarde est reprise par une exécution après sa fin. En synchro, une exécution qui copie des fichiers est suivie d'un passage de contrôle, qui ne copie rien en général ; si chaque passage change encore quelque chose, ils s'espacent jusqu'à une heure.
+- Les données de SyncRust (`data\veille`, `data\planif`, `data\journaux`, journaux et états des profils surveillés) ne déclenchent rien, même sous un dossier surveillé.
+- Un dossier surveillé absent ou un volume débranché est signalé au journal de la veille, puis surveillé de nouveau dès son retour, avec une exécution. Si un autre volume a pris sa place, la veille le signale et n'exécute rien d'elle-même.
+- **Périphérique** : le lancement est refusé, avec un toast, si les côtés du profil sont sur d'autres lecteurs que celui qui arrive. Désignez un disque amovible par son étiquette (`droite = '%LABEL=SAUVEGARDE%Photos'`) : sa lettre peut changer.
+- Un lancement impossible (profil déjà en cours ailleurs) est réessayé après 1, 2, 4, 8 puis toutes les 15 minutes, sauf pour un raccourci clavier.
 - **Exécutions manquées** : la veille les cherche au démarrage, à la sortie de veille de l'ordinateur et toutes les 10 minutes, pour toutes les tâches de profil. Une exécution planifiée est manquée si rien n'a commencé dans les 12 minutes. Elle est écrite une seule fois au journal de la veille, avec un toast si le profil a `[notifications] signaler_manquees = true`. Le rattrapage reste fait par Windows (`rattrapage`).
 - `installer` ne garde pas `--profils` : utilisez `[veille] profils`. `--donnees` est recopié dans la tâche s'il diffère du dossier par défaut.
 - État et journaux de la veille : `data\veille\`.

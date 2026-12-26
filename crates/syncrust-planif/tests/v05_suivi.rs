@@ -100,7 +100,11 @@ fn signalees_une_seule_fois_meme_apres_relance() {
         donnees: donnees.clone(),
         exe: cible.exe.clone(),
     };
-    let verif = |quand| verifier(&acces, DOSSIER_TESTS_MCP, &donnees, quand).unwrap();
+    let verif = |quand| {
+        verifier(&acces, DOSSIER_TESTS_MCP, &donnees, quand)
+            .unwrap()
+            .manquees
+    };
     // 03/12 manquée, 04/12 exécutée ; rien avant l'enregistrement (02/12 12 h).
     execution(&donnees, t(4, 10, 1));
     assert_eq!(
@@ -145,4 +149,62 @@ fn planificateur_en_panne() {
         !d.path().join("veille").join("manquees.json").exists(),
         "vérification non faite : elle reste à faire"
     );
+}
+
+#[test]
+fn une_planification_en_erreur_n_arrete_pas_les_autres() {
+    let d = tempfile::tempdir().unwrap();
+    let donnees = d.path().join("data");
+    let pl = Arc::new(PlanificateurMemoire::nouveau());
+    let cible = CibleAction {
+        exe: d.path().join("syncrustw.exe"),
+        dossier_travail: d.path().to_path_buf(),
+        forme: FormeAction::Cli {
+            journaux: None,
+            donnees: None,
+        },
+    };
+    for nom in ["a", "b", "c"] {
+        let chemin = d.path().join(format!("{nom}.toml"));
+        std::fs::write(
+            &chemin,
+            format!(
+                "id = \"suivi-{nom}\"\nnom = \"{nom}\"\ngauche = 'g'\ndroite = 'd'\n\
+                 mode = \"miroir\"\n[planification]\ntype = \"quotidien\"\n\
+                 debut = \"2026-12-01T10:00\"\n"
+            ),
+        )
+        .unwrap();
+        gestion::planifier(
+            pl.as_ref(),
+            &gestion::Demande {
+                profil: &Profil::charger(&chemin).unwrap(),
+                chemin_profil: &chemin,
+                config: None,
+                dossier: DOSSIER_TESTS_MCP,
+                cible: &cible,
+                sid: SID_FICTIF,
+                compte: &CompteTache::Connecte,
+                maintenant: t(2, 12, 0).naive_local(),
+            },
+        )
+        .unwrap();
+    }
+    // Planification de `a` devenue impossible à calculer (sans début) ;
+    // historique de `b` illisible (un dossier à sa place).
+    let a = d.path().join("a.toml");
+    let texte = std::fs::read_to_string(&a).unwrap();
+    std::fs::write(&a, texte.replace("debut = \"2026-12-01T10:00\"\n", "")).unwrap();
+    std::fs::create_dir_all(syncrust_core::historique::chemin(&donnees, "suivi-b").unwrap())
+        .unwrap();
+    let acces = AccesTaches {
+        connecter: Arc::new(move || Ok(Box::new(Partage(pl.clone())) as Box<_>)),
+        donnees: donnees.clone(),
+        exe: cible.exe.clone(),
+    };
+    let v = verifier(&acces, DOSSIER_TESTS_MCP, &donnees, t(3, 12, 0)).unwrap();
+    assert_eq!(v.erreurs.len(), 2, "{:?}", v.erreurs);
+    assert!(v.erreurs[0].starts_with("a : ") && v.erreurs[1].starts_with("b : "));
+    assert_eq!(v.manquees.len(), 1);
+    assert_eq!(v.manquees[0].profil, "c");
 }

@@ -9,9 +9,9 @@ use crate::planifier::{
     absolu, cible, compte_tache, config, confirmer, console_interactive, donnees, planificateur,
 };
 use clap::Subcommand;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use syncrust_core::Profil;
-use syncrust_planif::tache::gestion::{self, TacheDiagnostiquee};
+use syncrust_planif::tache::gestion::{self, ProfilTache, TacheDiagnostiquee};
 use syncrust_planif::tache::GenreTache;
 use syncrust_planif::{CibleAction, DonneesSyncRust, EtatDiagnostic, Planificateur};
 
@@ -34,18 +34,12 @@ pub enum CommandeTaches {
     Executer { profil: PathBuf },
 }
 
-/// Profil désigné par le `<Data>` d'une tâche : au chemin enregistré, sinon
-/// relocalisé à côté de l'exécutable actuel (clé USB qui a changé de lettre).
-fn charger(d: &DonneesSyncRust, c: &CibleAction) -> Option<Profil> {
-    let ancien = d.profil.as_deref()?;
-    let essayer = |chemin: &str| {
-        let p = Path::new(chemin);
-        p.is_file().then(|| Profil::charger(p).ok()).flatten()
-    };
-    essayer(ancien).or_else(|| {
-        let nouveau = gestion::chemin_relocalise(ancien, &d.exe, &c.exe.to_string_lossy())?;
-        essayer(&nouveau)
-    })
+/// Profil désigné par le `<Data>` d'une tâche, s'il est lisible.
+fn charger(d: &DonneesSyncRust, c: &CibleAction) -> Option<Box<Profil>> {
+    match gestion::charger_profil_tache(d, &c.exe) {
+        ProfilTache::Trouve(p) => Some(p),
+        _ => None,
+    }
 }
 
 fn diagnostiquer(
@@ -53,7 +47,10 @@ fn diagnostiquer(
     dossier: &str,
     c: &CibleAction,
 ) -> Result<Vec<TacheDiagnostiquee>, String> {
-    gestion::diagnostiquer_dossier(pl, dossier, c, &|d| charger(d, c)).map_err(|e| e.to_string())
+    gestion::diagnostiquer_dossier(pl, dossier, c, &|d| {
+        gestion::charger_profil_tache(d, &c.exe)
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn nom_etat(e: EtatDiagnostic) -> &'static str {
@@ -63,6 +60,8 @@ fn nom_etat(e: EtatDiagnostic) -> &'static str {
         EtatDiagnostic::AMettreAJour => "a_mettre_a_jour",
         EtatDiagnostic::Modifiee => "modifiee",
         EtatDiagnostic::CheminObsolete => "chemin_obsolete",
+        EtatDiagnostic::AutreInstallation => "autre_installation",
+        EtatDiagnostic::Illisible => "illisible",
         EtatDiagnostic::Desactivee => "desactivee",
         EtatDiagnostic::Etrangere => "etrangere",
     }
@@ -96,6 +95,9 @@ fn manquees(t: &TacheDiagnostiquee, c: &CibleAction) -> Vec<chrono::DateTime<chr
     let Some(d) = t.tache.donnees.as_ref() else {
         return Vec::new();
     };
+    if t.diagnostic.etat == EtatDiagnostic::AutreInstallation {
+        return Vec::new(); // Son historique est dans l'autre installation.
+    }
     let (Some(p), Some(id), Ok(dossier)) = (charger(d, c), d.id.as_deref(), donnees()) else {
         return Vec::new();
     };
@@ -125,7 +127,9 @@ pub fn executer(c: Option<CommandeTaches>) -> Result<i32, String> {
                 afficher(t);
                 if !matches!(
                     t.diagnostic.etat,
-                    EtatDiagnostic::Ok | EtatDiagnostic::Etrangere
+                    EtatDiagnostic::Ok
+                        | EtatDiagnostic::Etrangere
+                        | EtatDiagnostic::AutreInstallation
                 ) {
                     probleme = true;
                 }

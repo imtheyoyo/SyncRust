@@ -21,7 +21,17 @@ Planification, veille, journaux et notifications. Un profil v0.1 à v0.4 se lit,
 - Veille : déclencheurs périodique, fichiers, périphérique, raccourci clavier, programme ; file d'attente, rechargement des profils, une seule veille par dossier de données et par session.
 - Ouverture de session : `syncrust veille installer` crée la tâche `\SyncRust\Veille`, `desinstaller` la supprime.
 - Exécutions manquées (rien dans les 12 minutes) signalées par `syncrust taches verifier` et par la veille, une seule fois chacune, avec un toast si `signaler_manquees = true`.
-- Toasts de la veille : début d'une exécution interactive, exécution manquée, raccourci refusé par Windows.
+- Toasts de la veille : début d'une exécution interactive, exécution manquée, raccourci refusé par Windows, volume arrivé sous une autre lettre.
+- Correctifs de la relecture indépendante :
+  - déclencheur « fichiers » : les données de SyncRust sous le dossier surveillé ne repoussent plus sans fin le lancement ; attente de calme plafonnée ; une modification faite pendant une exécution est sauvegardée ensuite (un passage de contrôle en synchro) ;
+  - dossier absent ou volume débranché : surveillance rétablie d'elle-même, avec une exécution ;
+  - lancement refusé (profil occupé) : reprogrammé au lieu d'être oublié ;
+  - profil dupliqué (même `id`) : la tâche de l'original n'est plus remplacée ni supprimée, et la copie ne prend plus sa place dans la veille ;
+  - `taches reparer` ne détourne plus les tâches d'une autre installation (`autre_installation`) ; un profil illisible ou sur un lecteur débranché n'est plus « orphelin » (`illisible`) ;
+  - changement de `file_attente` en cours de route : la file avance ;
+  - déclencheur périphérique refusé si aucun côté du profil n'est sur le volume arrivé ;
+  - rechargement d'un profil : `au_demarrage` n'est plus rejoué, les programmes déjà lancés restent connus ;
+  - une planification en erreur n'arrête plus la recherche des exécutions manquées des autres profils ; une tâche jamais exécutée n'affiche plus le 30/11/1999.
 
 ### Notifications (`syncrust-notif`)
 - Toasts Windows (identifiant inscrit par la commande `syncrust notifications enregistrer` seulement), webhooks (réessais, jeton et URL dans le coffre, aucune redirection), e-mail (STARTTLS ou TLS, journal joint en ZIP).

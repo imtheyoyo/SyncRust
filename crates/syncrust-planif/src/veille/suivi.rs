@@ -12,12 +12,13 @@
 
 use super::instance::dossier_veille;
 use crate::manquees::{manquees, GRACE};
-use crate::tache::{date_enregistrement, gestion::chemin_relocalise, GenreTache, Planificateur};
+use crate::tache::gestion::{charger_profil_tache, ProfilTache};
+use crate::tache::{autre_installation, date_enregistrement, GenreTache, Planificateur};
 use chrono::{DateTime, Duration, Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use syncrust_core::{historique, journal::schema::horodater, Erreur, Profil, Result};
+use syncrust_core::{historique, journal::schema::horodater, Erreur, Result};
 
 /// Période des vérifications.
 pub const PERIODE: std::time::Duration = std::time::Duration::from_secs(600);
@@ -98,15 +99,25 @@ fn ecrire_marque(donnees: &Path, t: &DateTime<Local>) -> Result<()> {
         .map_err(|e| Erreur::io(&c, e))
 }
 
+/// Résultat d'une vérification.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Verification {
+    pub manquees: Vec<Manquees>,
+    /// Profils non vérifiés (planification ou historique en erreur) : les
+    /// autres le sont quand même.
+    pub erreurs: Vec<String>,
+}
+
 /// Exécutions manquées depuis la dernière vérification. `donnees` : dossier
 /// des données de la veille (marque). Une tâche sans date d'enregistrement
-/// lisible n'est suivie qu'à partir de la première vérification.
+/// lisible n'est suivie qu'à partir de la première vérification ; la tâche
+/// d'une autre installation ne l'est pas (son historique est ailleurs).
 pub fn verifier(
     acces: &AccesTaches,
     dossier: &str,
     donnees: &Path,
     maintenant: DateTime<Local>,
-) -> Result<Vec<Manquees>> {
+) -> Result<Verification> {
     let maintenant = maintenant.with_nanosecond(0).unwrap_or(maintenant);
     // Une vérification couvre les occurrences antérieures à « elle − 12 min » ;
     // la suivante reprend exactement à cette borne (comprise). Une marque dans
@@ -115,23 +126,19 @@ pub fn verifier(
         .filter(|m| *m <= maintenant)
         .map(|m| m - GRACE - Duration::milliseconds(1));
     let dossier = crate::tache::normaliser_dossier(dossier)?;
-    let mut v = Vec::new();
+    let mut v = Verification::default();
     for t in (acces.connecter)()?.lister(&dossier)? {
         let Some(d) = t.donnees.as_ref().filter(|d| d.genre == GenreTache::Profil) else {
             continue;
         };
-        let (Some(id), Some(chemin)) = (d.id.as_deref(), d.profil.as_deref()) else {
+        let Some(id) = d.id.as_deref() else {
             continue;
         };
-        let charger = |c: &str| Profil::charger(Path::new(c)).ok();
-        let Some(p) = charger(chemin).or_else(|| {
-            charger(&chemin_relocalise(
-                chemin,
-                &d.exe,
-                &acces.exe.to_string_lossy(),
-            )?)
-        }) else {
-            continue; // Tâche orpheline : signalée par `syncrust taches`.
+        if autre_installation(d, &acces.exe) {
+            continue;
+        }
+        let ProfilTache::Trouve(p) = charger_profil_tache(d, &acces.exe) else {
+            continue; // Orpheline ou illisible : signalée par `syncrust taches`.
         };
         let Some(pl) = p
             .planification
@@ -145,10 +152,18 @@ pub fn verifier(
         let Some(depuis) = enregistree.max(reprise) else {
             continue;
         };
-        let h = historique::lire(&acces.donnees, id).unwrap_or_default();
-        let occurrences = manquees(pl, &h, depuis, maintenant)?;
+        let occurrences = match historique::lire(&acces.donnees, id)
+            .map_err(|e| e.to_string())
+            .and_then(|h| manquees(pl, &h, depuis, maintenant).map_err(|e| e.to_string()))
+        {
+            Ok(o) => o,
+            Err(e) => {
+                v.erreurs.push(format!("{} : {e}", p.nom));
+                continue;
+            }
+        };
         if !occurrences.is_empty() {
-            v.push(Manquees {
+            v.manquees.push(Manquees {
                 profil: p.nom.clone(),
                 occurrences,
                 notifier: p.notifications.signaler_manquees,

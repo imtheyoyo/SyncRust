@@ -14,8 +14,8 @@
 //! - Le dossier (`\SyncRust`…) est créé au besoin ; un refus d'accès donne un
 //!   message clair (P3).
 
+use super::lecture::date_ole;
 use super::{CompteTache, DonneesSyncRust, EtatTache, Planificateur, TacheLue};
-use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone};
 use std::mem::ManuallyDrop;
 use syncrust_core::{Erreur, Result};
 use windows::core::BSTR;
@@ -263,16 +263,6 @@ fn creer_dossiers(s: &ITaskService, dossier: &str, sid: &str) -> Result<ITaskFol
         };
     }
     Ok(courant)
-}
-
-/// Date OLE (jours depuis le 30/12/1899, heure locale) ; `None` pour 0.
-fn date_ole(d: f64) -> Option<DateTime<Local>> {
-    if !d.is_finite() || d < 1.0 {
-        return None;
-    }
-    let base = NaiveDate::from_ymd_opt(1899, 12, 30)?.and_hms_opt(0, 0, 0)?;
-    let n = base + Duration::milliseconds((d * 86_400_000.0).round() as i64);
-    Local.from_local_datetime(&n).earliest()
 }
 
 fn lue(t: &IRegisteredTask) -> Result<TacheLue> {

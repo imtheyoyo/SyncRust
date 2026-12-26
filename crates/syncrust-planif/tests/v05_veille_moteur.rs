@@ -218,7 +218,8 @@ fn fichiers_rafale_et_delai_de_calme() {
             }
         )]
     );
-    // Pendant l'exécution, ses propres écritures sont ignorées…
+    // Pendant l'exécution : mémorisé, contrôle après la fin (la gauche n'est
+    // jamais écrite par une sauvegarde).
     m.traiter(fichier(CoteProfil::Gauche));
     assert_eq!(m.prochaine_echeance(), None);
     m.traiter(Evenement::FinExecution {
@@ -226,12 +227,6 @@ fn fichiers_rafale_et_delai_de_calme() {
         code: 0,
         journal: None,
     });
-    // … et encore 2 s après.
-    h.avancer(Duration::seconds(1));
-    m.traiter(fichier(CoteProfil::Gauche));
-    assert_eq!(m.prochaine_echeance(), None);
-    h.avancer(Duration::seconds(2));
-    m.traiter(fichier(CoteProfil::Gauche));
     assert_eq!(
         m.prochaine_echeance(),
         Some(h.maintenant() + Duration::seconds(30))
@@ -241,10 +236,12 @@ fn fichiers_rafale_et_delai_de_calme() {
 #[test]
 fn peripherique_filtres_non_pret_et_doublon() {
     // R-22.
-    let p = profil(
+    let mut p = profil(
         "v3",
         "[[declencheurs]]\ntype = \"peripherique\"\netiquette = \"sauv*\"\nnumero_serie = \"1A2B-*\"\n",
     );
+    // Un côté sur le volume qui arrive (sinon refusé).
+    p.profil.droite = PathBuf::from(r"F:\d_v3");
     let (mut m, h) = moteur(vec![p], true, t(14, 10, 0));
     let vol = |e: &str, n: &str, pret: bool| Evenement::Volume {
         lettre: 'F',
