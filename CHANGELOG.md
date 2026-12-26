@@ -23,7 +23,8 @@ Planification, veille, journaux et notifications. Un profil v0.1 à v0.4 se lit,
 
 ### Notifications (`syncrust-notif`)
 - Toasts Windows (identifiant inscrit par la commande `syncrust notifications enregistrer` seulement), webhooks (réessais, jeton et URL dans le coffre, aucune redirection), e-mail (STARTTLS ou TLS, journal joint en ZIP).
-- Un échec est écrit au journal, sans secret, et ne change jamais le code de retour.
+- Un échec est écrit au journal, sans secret, et ne change jamais le code de retour. La réponse du serveur n'est pas citée quand la requête porte un secret du coffre.
+- `jeton_coffre` refusé sur `http://` hors boucle locale (jeton en clair).
 - Dépendances : `notify`, `roxmltree`, `ureq` (épinglé à 3.5.0), `lettre`.
 
 ### CLI
