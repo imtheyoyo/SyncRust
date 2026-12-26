@@ -172,3 +172,45 @@ fn configuration_globale_illisible_l_execution_a_lieu() {
     let j = premier_jsonl(&t.path().join("journaux"));
     assert!(j.contains("syncrust.toml illisible"), "{j}");
 }
+
+#[test]
+fn run_manuel_leve_le_blocage_de_la_veille() {
+    let t = tempfile::tempdir().unwrap();
+    let p = profil(t.path());
+    let donnees = t.path().join("data");
+    let charge = syncrust_core::Profil::charger(&p).unwrap();
+    let cle = syncrust_core::VerrouProfil::cle(&charge, Some(&p));
+    let volumes = syncrust_planif::veille::volumes::VolumesAttendus::sur_disque(&donnees);
+    let places = syncrust_planif::veille::volumes::places(&cle, &charge, &p);
+    for x in &places {
+        volumes.retenir(x, "volume:autre").unwrap();
+    }
+    let lancer = |suite: &[&str]| {
+        let s = Command::new(env!("CARGO_BIN_EXE_syncrust"))
+            .arg("run")
+            .args(suite)
+            .arg("--donnees")
+            .arg(&donnees)
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert_eq!(s.status.code(), Some(0), "{s:?}");
+        String::from_utf8_lossy(&s.stdout).into_owned()
+    };
+    // Simulation, lancement par une tâche ou par la veille : rien ne change.
+    for suite in [
+        &["--simulation"][..],
+        &["--declencheur", "planificateur"],
+        &["--declencheur", "periodique"],
+    ] {
+        assert!(!lancer(suite).contains("Veille :"));
+    }
+    for x in &places {
+        assert_eq!(volumes.attendu(x).as_deref(), Some("volume:autre"));
+    }
+    assert!(lancer(&[]).contains("Veille : disque(s)"));
+    for x in &places {
+        assert_ne!(volumes.attendu(x).as_deref(), Some("volume:autre"));
+    }
+    assert!(!lancer(&[]).contains("Veille :"));
+}

@@ -959,6 +959,22 @@ fn appeler_brut(nom: &str, a: &Value, racine: &Path, cfg: &Config) -> Result<Val
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(secondes));
             }
             let r = lancer_avec_options(&p, sim, &dossier, &options).map_err(|e| e.to_string())?;
+            // Lancement explicite : comme `syncrust run`, il lève le blocage de la
+            // veille sur un autre disque.
+            use syncrust_core::Declenchement;
+            if !sim
+                && r.abandon.is_none()
+                && matches!(
+                    options.declencheur,
+                    Declenchement::Mcp | Declenchement::Manuel
+                )
+            {
+                let _ = syncrust_planif::veille::volumes::confirmer_execution(
+                    &racine.join("data"),
+                    &p,
+                    &chemin,
+                );
+            }
             // v0.5 : `journal` reste le TEXTE (rendu v0.4 du JSONL) ; les
             // fichiers produits sont dans `journaux` (chemins relatifs).
             let journal = r

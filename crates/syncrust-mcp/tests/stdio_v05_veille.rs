@@ -340,3 +340,86 @@ fn fichiers_reels_sans_boucle() {
     assert_eq!(executions(&r).len(), 2, "{r}");
     s.outil("syncrust_veille_arreter", json!({})).unwrap();
 }
+
+#[test]
+fn autre_disque_a_la_place_attendue() {
+    // R-26 : le volume attendu est remplacé dans `volumes.json`, ce qui revient à
+    // brancher un autre disque.
+    let t = tempfile::tempdir().unwrap();
+    profil(
+        t.path(),
+        "v6",
+        "miroir",
+        "[[declencheurs]]\ntype = \"raccourci\"\ntouches = \"Ctrl+Alt+F12\"\n",
+    );
+    let mut s = Serveur::lancer(t.path(), &[]);
+    let raccourci = |s: &mut Serveur| {
+        let e = json!({"type":"raccourci","touches":"Ctrl+Alt+F12"});
+        s.outil("syncrust_veille_injecter", json!({"evenement": e}))
+            .unwrap();
+        // Fin de l'exécution, s'il y en a une.
+        let debut = Instant::now();
+        loop {
+            let r = s.outil("syncrust_veille_etat", json!({})).unwrap();
+            if r["etat"]["profils"][0]["en_cours"] == json!(false)
+                || debut.elapsed() > Duration::from_secs(20)
+            {
+                return r;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let demarrer = json!({"profils":["r/v6.toml"],"horloge":"simulee","debut":"2026-12-14T07:30"});
+    s.outil("syncrust_veille_demarrer", demarrer.clone())
+        .unwrap();
+    let r = raccourci(&mut s);
+    assert_eq!(executions(&r)[0]["code"], json!(0), "{r}");
+    // Les deux côtés sont retenus, y compris la destination qui vient d'être créée.
+    let f = t.path().join("data").join("veille").join("volumes.json");
+    let debut = Instant::now();
+    let mut v = loop {
+        let v: Value = fs::read_to_string(&f)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        if v["volumes"].as_array().is_some_and(|l| l.len() == 2) {
+            break v;
+        }
+        assert!(debut.elapsed() < Duration::from_secs(10), "{v}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    s.outil("syncrust_veille_arreter", json!({})).unwrap();
+    let volumes = v["volumes"].as_array_mut().unwrap();
+    for x in volumes {
+        x["volume"] = json!("volume:autre");
+    }
+    fs::write(&f, v.to_string()).unwrap();
+
+    // Un fichier que le miroir supprimerait.
+    fs::write(t.path().join("r/v6/d/precieux.txt"), "p").unwrap();
+    s.outil("syncrust_veille_demarrer", demarrer).unwrap();
+    let r = raccourci(&mut s);
+    let refus = executions(&r)[0]["refus"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(refus.contains("n'est PAS le volume attendu"), "{r}");
+    assert!(t.path().join("r/v6/d/precieux.txt").exists());
+    // Simulation : rien ne change ; exécution explicite : le disque est accepté.
+    for simulation in [true, false] {
+        fs::write(t.path().join("r/v6/g/b.txt"), "b").unwrap();
+        s.outil(
+            "syncrust_executer",
+            json!({"profil":"r/v6.toml","simulation":simulation}),
+        )
+        .unwrap();
+        let r = raccourci(&mut s);
+        let x = executions(&r);
+        assert_eq!(
+            x.last().unwrap()["code"],
+            if simulation { Value::Null } else { json!(0) },
+            "{r}"
+        );
+    }
+    s.outil("syncrust_veille_arreter", json!({})).unwrap();
+}

@@ -17,6 +17,7 @@
 //! l'exécution, qui compare tout.
 
 use super::filtres::lettre_du_chemin;
+use super::volumes::{lire_volume, message_inattendu, Place, VolumesAttendus};
 use super::{Evenement, SourceEvenements};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::fs::File;
@@ -35,6 +36,8 @@ use syncrust_core::{CleProfil, Contexte, CoteProfil, Filtre, Profil, Result};
 pub struct CibleFichiers {
     pub profil: CleProfil,
     pub cote: CoteProfil,
+    /// Côté tel que le profil le désigne (volume attendu).
+    pub place: Place,
     /// Racine locale surveillée (récursivement).
     pub racine: PathBuf,
     /// Dossiers et fichiers ignorés (journaux, état), absolus.
@@ -101,6 +104,21 @@ impl CibleFichiers {
     }
 }
 
+/// Vrai si un déclencheur « fichiers » actif de `p` surveille ce côté.
+pub(crate) fn cote_surveille(p: &Profil, cote: CoteProfil) -> bool {
+    p.declencheurs
+        .iter()
+        .filter(|d| d.actif)
+        .any(|d| match &d.genre {
+            GenreDeclencheur::Fichiers(x) => match x.cotes {
+                CotesSurveilles::Gauche => cote == CoteProfil::Gauche,
+                CotesSurveilles::Droite => cote == CoteProfil::Droite,
+                CotesSurveilles::LesDeux => true,
+            },
+            _ => false,
+        })
+}
+
 /// Côtés à surveiller des profils actifs (déclencheurs `fichiers` actifs,
 /// côtés locaux ou UNC seulement : un côté distant est refusé par
 /// `verifier_v05`). `donnees` : dossiers des données de SyncRust.
@@ -120,14 +138,14 @@ pub fn cibles_fichiers(
             p.chemin_fichier = Some(chemin.clone());
         }
         ignores.extend(ecrits_par_syncrust(&p, chemin));
-        developpes.push((cle, p));
+        developpes.push((cle, p, chemin));
     }
     // Communs à tous les profils : deux profils qui surveillent le même
     // dossier se relanceraient sinon l'un l'autre par leurs journaux et états.
     let mut ignores: Vec<PathBuf> = ignores.iter().map(|i| canonique(i)).collect();
     ignores.sort();
     ignores.dedup();
-    for (cle, p) in &developpes {
+    for (cle, p, chemin) in &developpes {
         let filtre = Filtre::depuis_profil(p).unwrap_or_else(|_| Filtre::aucun());
         let filtre_dossiers =
             Filtre::nouveau(p.type_filtre, &[], &p.exclusions).unwrap_or_else(|_| Filtre::aucun());
@@ -144,12 +162,16 @@ pub fn cibles_fichiers(
                 let Ok(Racine::Locale(r)) = p.racine(*cote) else {
                     continue;
                 };
+                let Some(place) = Place::du_cote(cle, chemin, p, *cote) else {
+                    continue;
+                };
                 if v.iter().any(|c| c.profil == **cle && c.cote == *cote) {
                     continue;
                 }
                 v.push(CibleFichiers {
                     profil: (*cle).clone(),
                     cote: *cote,
+                    place,
                     racine: canonique(&r),
                     ignores: ignores.clone(),
                     filtre: filtre.clone(),
@@ -298,20 +320,22 @@ struct Cote {
     arme: Option<Arme>,
     /// Absence déjà signalée.
     signale: bool,
-    /// Dernier volume vu à cette place.
-    volume: Option<u64>,
+    /// Volume inattendu présent à cette place, déjà signalé.
+    inattendu: Option<String>,
     instable: u8,
 }
 
 struct Etat {
     cotes: Mutex<Vec<Cote>>,
+    volumes: Arc<VolumesAttendus>,
     /// Source arrêtée : plus aucun événement.
     arretee: AtomicBool,
 }
 
 impl Etat {
-    fn nouveau(cibles: Vec<CibleFichiers>) -> Arc<Self> {
+    fn nouveau(cibles: Vec<CibleFichiers>, volumes: Arc<VolumesAttendus>) -> Arc<Self> {
         Arc::new(Etat {
+            volumes,
             cotes: Mutex::new(
                 cibles
                     .into_iter()
@@ -319,7 +343,7 @@ impl Etat {
                         cible,
                         arme: None,
                         signale: false,
-                        volume: None,
+                        inattendu: None,
                         instable: 0,
                     })
                     .collect(),
@@ -359,24 +383,62 @@ impl Etat {
             // L'ancienne surveillance ne voit plus rien.
             c.arme = None;
             c.cible.recanoniser();
-            match self.armer(&c.cible, envoi.clone(), c.instable < IDENTITES_INSTABLES) {
+            // Le volume avant tout : un autre disque n'est ni surveillé, ni
+            // adopté, et rien ne s'y exécute.
+            let mut inconnu = false;
+            let mut illisible = false;
+            if c.cible.racine.is_dir() {
+                let place = &c.cible.place;
+                let lu = lire_volume(&place.racine).filter(|l| l.exact);
+                match (self.volumes.attendu(place), lu) {
+                    (Some(a), Some(l)) if a == l.id => {}
+                    (Some(_), Some(l)) => {
+                        if c.inattendu.as_ref() != Some(&l.id) {
+                            c.inattendu = Some(l.id);
+                            let _ = envoi.send(Evenement::VolumeInattendu {
+                                profil: c.cible.profil.clone(),
+                                cote: c.cible.cote,
+                                message: message_inattendu(&place.racine),
+                            });
+                        }
+                        continue;
+                    }
+                    // Dans le doute : pas de surveillance, nouvel essai.
+                    (Some(_), None) => illisible = true,
+                    (None, lu) => {
+                        // Au premier passage : premier lancement, volume
+                        // présent. Un partage est désigné par son nom.
+                        inconnu =
+                            !premier && !lu.as_ref().is_some_and(|l| l.id.starts_with("partage:"));
+                        if let Some(l) = lu {
+                            // Retenu en mémoire même si l'écriture échoue.
+                            let _ = self.volumes.retenir(place, &l.id);
+                        }
+                    }
+                }
+            }
+            c.inattendu = None;
+            let arme = if illisible {
+                Err("volume illisible".to_string())
+            } else {
+                self.armer(&c.cible, envoi.clone(), c.instable < IDENTITES_INSTABLES)
+            };
+            match arme {
                 Ok(a) => {
-                    let id = identite(&c.cible.racine).map(|i| i.volume);
-                    let volume_change = matches!((c.volume, id), (Some(x), Some(y)) if x != y);
-                    c.volume = id.or(c.volume);
                     c.arme = Some(a);
                     c.signale = false;
                     if !premier {
                         let _ = envoi.send(Evenement::SurveillanceRetablie {
                             profil: c.cible.profil.clone(),
                             cote: c.cible.cote,
-                            volume_change,
+                            volume_inconnu: inconnu,
                             message: format!(
                                 "surveillance de {} rétablie{}",
                                 affichable(&c.cible.racine),
-                                if volume_change {
-                                    " sur un AUTRE volume : aucune exécution automatique, \
-                                     vérifiez le disque branché"
+                                if inconnu {
+                                    " sur un volume jamais vu à cette place : aucune exécution \
+                                     maintenant, seulement au prochain changement ; vérifiez le \
+                                     disque branché"
                                 } else {
                                     " : exécution après le délai de calme"
                                 }
@@ -457,7 +519,9 @@ fn affichable(p: &Path) -> String {
 /// connus : un dossier absent au démarrage, supprimé, ou un volume débranché
 /// est surveillé de nouveau dès son retour (vérification toutes les
 /// [`PERIODE`], à l'arrivée d'un volume et à la sortie de veille), avec un
-/// [`Evenement::SurveillanceRetablie`].
+/// [`Evenement::SurveillanceRetablie`]. Un autre volume que l'attendu
+/// ([`VolumesAttendus`]) à la même place n'est jamais surveillé
+/// ([`Evenement::VolumeInattendu`]).
 ///
 /// Les vérifications ont leur propre fil : un partage réseau muet peut les
 /// bloquer longtemps sans figer la veille.
@@ -480,12 +544,23 @@ impl SourceFichiers {
     /// Comme [`SourceFichiers::nouvelle`], avec une autre période (tests).
     pub fn avec_periode(cibles: Vec<CibleFichiers>, periode: Duration) -> Self {
         SourceFichiers {
-            etat: Etat::nouveau(cibles),
+            etat: Etat::nouveau(cibles, VolumesAttendus::en_memoire()),
             periode,
             envoi: None,
             ordres: None,
             erreurs: Vec::new(),
         }
+    }
+
+    /// Volumes attendus à utiliser (avant le démarrage) ; par défaut, connus
+    /// de cette source seulement.
+    pub fn avec_volumes(mut self, volumes: Arc<VolumesAttendus>) -> Self {
+        let cibles = {
+            let mut c = self.etat.cotes.lock().unwrap_or_else(|e| e.into_inner());
+            c.drain(..).map(|c| c.cible).collect()
+        };
+        self.etat = Etat::nouveau(cibles, volumes);
+        self
     }
 
     /// Nombre de côtés effectivement surveillés.
@@ -519,7 +594,7 @@ impl SourceEvenements for SourceFichiers {
             let mut c = self.etat.cotes.lock().unwrap_or_else(|e| e.into_inner());
             c.drain(..).map(|c| c.cible).collect()
         };
-        self.etat = Etat::nouveau(cibles);
+        self.etat = Etat::nouveau(cibles, self.etat.volumes.clone());
         self.erreurs = self.etat.verifier(&envoi, true, None);
         self.envoi = Some(envoi.clone());
         let (ordres, attente) = mpsc::channel::<Option<char>>();
@@ -564,6 +639,12 @@ mod tests {
         CibleFichiers {
             profil: CleProfil::depuis_id("p"),
             cote: CoteProfil::Gauche,
+            place: Place {
+                profil: CleProfil::depuis_id("p"),
+                fichier: PathBuf::from("p.toml"),
+                cote: CoteProfil::Gauche,
+                racine: racine.to_path_buf(),
+            },
             racine: racine.to_path_buf(),
             ignores: vec![racine.join("journaux"), racine.join("p.etat.json")],
             filtre: f(&["*.txt".to_string()]),

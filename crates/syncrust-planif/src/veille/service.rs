@@ -12,6 +12,8 @@
 //!   `[veille] journal_garder_nombre`) et état `data\veille\etat.json`
 //!   réécrit atomiquement à chaque changement (une échéance seulement
 //!   déplacée ne compte pas : elle bouge à chaque fichier modifié) ;
+//! - volumes attendus de chaque profil dans `data\veille\volumes.json`
+//!   ([`super::volumes`]) : aucune exécution sur un autre disque ;
 //! - exécutions planifiées manquées signalées au démarrage, à la sortie de
 //!   veille de l'ordinateur et toutes les 10 min ([`super::suivi`]) ;
 //! - avis (lancement interactif, exécution manquée, raccourci refusé) montrés
@@ -28,6 +30,7 @@ use super::pilote::{boucle, charger_fichiers, charger_profil, fichiers_des_motif
 use super::processus::{SourceProcessus, PERIODE};
 use super::sources_win::SourceFenetre;
 use super::suivi::{self, AccesTaches};
+use super::volumes::VolumesAttendus;
 use super::{EtatVeille, Evenement, Horloge, HorlogeSysteme, SourceEvenements};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -254,6 +257,9 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
         executant,
         Some(journal),
     )?;
+    // Volumes attendus : gardés entre deux rechargements et deux veilles.
+    let volumes = VolumesAttendus::sur_disque(&o.donnees);
+    pilote.definir_volumes(volumes.clone());
     let config_avis = Arc::new(Mutex::new(config.clone()));
     if let Some(f) = o.avis.clone() {
         let c = config_avis.clone();
@@ -288,7 +294,8 @@ pub fn executer_veille(o: OptionsService) -> Result<IssueService> {
         let mut s = SourceFichiers::nouvelle(cibles_fichiers(
             &p.moteur().profils_actifs(),
             &dossiers_donnees,
-        ));
+        ))
+        .avec_volumes(volumes.clone());
         let r = s.demarrer(envoi.clone());
         for e in s.erreurs.clone() {
             p.erreur(&e);

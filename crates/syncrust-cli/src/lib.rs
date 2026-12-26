@@ -338,6 +338,8 @@ fn executer(cli: Cli) -> Result<i32, String> {
                 config.clone().unwrap_or_default(),
                 coffre.clone(),
             );
+            let manuelle = declencheur == syncrust_core::Declenchement::Manuel && !simulation;
+            let donnees_veille = dossier_donnees.clone();
             let options = OptionsLancement {
                 interactif,
                 coffre,
@@ -376,6 +378,16 @@ fn executer(cli: Cli) -> Result<i32, String> {
             }
             if let Some(a) = &r.abandon {
                 eprintln!("{a}");
+            }
+            // Lancée à la main sur ces disques : la veille les accepte désormais.
+            if let Some(d) = donnees_veille.filter(|_| manuelle && r.abandon.is_none()) {
+                match syncrust_planif::veille::volumes::confirmer_execution(&d, &p, &profil) {
+                    Ok(true) => {
+                        println!("Veille : disque(s) de cette exécution désormais attendu(s)")
+                    }
+                    Ok(false) => {}
+                    Err(e) => eprintln!("Avertissement : volumes attendus non mis à jour : {e}"),
+                }
             }
             Ok(code_retour(&r))
         }

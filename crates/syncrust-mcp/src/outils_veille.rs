@@ -27,6 +27,7 @@ use std::time::Instant;
 use syncrust_core::{code_retour, lancer_avec_options, CleProfil, ConfigGlobale, CoteProfil};
 use syncrust_planif::veille::fichiers::{cibles_fichiers, SourceFichiers};
 use syncrust_planif::veille::pilote::{boucle, charger_fichiers, fichiers_des_motifs, Pilote};
+use syncrust_planif::veille::volumes::VolumesAttendus;
 use syncrust_planif::{
     Decision, Demande, Evenement, Executant, Horloge, HorlogeSimulee, HorlogeSysteme, Lancement,
     SourceEvenements,
@@ -44,6 +45,7 @@ struct VeilleMcp {
     envoi: mpsc::Sender<Evenement>,
     fil: Option<JoinHandle<()>>,
     fichiers: SourceFichiers,
+    volumes: Arc<VolumesAttendus>,
     annulation: Arc<AtomicBool>,
     motifs: Vec<String>,
     /// PID simulés des programmes injectés (nom en minuscules → PID).
@@ -261,10 +263,13 @@ fn demarrer(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     let mut pilote =
         Pilote::depuis_chargement(&config.veille, chargement, horloge.clone(), executant, None)
             .map_err(|e| e.to_string())?;
+    let volumes = VolumesAttendus::sur_disque(&racine.join("data"));
+    pilote.definir_volumes(volumes.clone());
     let mut source = SourceFichiers::nouvelle(cibles_fichiers(
         &pilote.moteur().profils_actifs(),
         &[racine.join("data")],
-    ));
+    ))
+    .avec_volumes(volumes.clone());
     let _ = source.demarrer(envoi.clone());
     for e in source.erreurs.clone() {
         pilote.erreur(&e);
@@ -293,6 +298,7 @@ fn demarrer(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
         envoi,
         fil: Some(fil),
         fichiers: source,
+        volumes,
         annulation,
         motifs,
         pids: BTreeMap::new(),
@@ -326,7 +332,8 @@ fn avec_veille(
         let mut s = SourceFichiers::nouvelle(cibles_fichiers(
             &p.moteur().profils_actifs(),
             &[racine.join("data")],
-        ));
+        ))
+        .avec_volumes(v.volumes.clone());
         let _ = s.demarrer(v.envoi.clone());
         v.fichiers = s;
         p.traiter(Evenement::Tic);

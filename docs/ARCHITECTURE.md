@@ -263,7 +263,7 @@ Aucun champ n'est ajouté hors des sections `[distant.gauche]` et `[distant.droi
 
 Toutes ces clés sont facultatives et ne sont pas réécrites à leur valeur par défaut. `data\syncrust.toml` (`ConfigGlobale`) porte ce qui est commun aux profils : `[veille]`, `[planificateur]`, `[notifications] aumid`, `[smtp.<nom>]`.
 
-Fichiers écrits sous `data\` : `planif\historique\<id>.jsonl` ; `veille\etat.json`, `veille\manquees.json` (dernière vérification) et `veille\journaux\` ; `journaux\lancement_*.jsonl`.
+Fichiers écrits sous `data\` : `planif\historique\<id>.jsonl` ; `veille\etat.json`, `veille\manquees.json` (dernière vérification), `veille\volumes.json` (volumes attendus) et `veille\journaux\` ; `journaux\lancement_*.jsonl`.
 
 ## Modules v0.5
 
@@ -272,6 +272,7 @@ Fichiers écrits sous `data\` : `planif\historique\<id>.jsonl` ; `veille\etat.js
 - **`syncrust-planif/src/`** : `calendrier.rs` (occurrences, changements d'heure), `manquees.rs` (grâce de 12 min).
 - **`syncrust-planif/src/veille/`** : `moteur.rs` (machine à états pure : événements → décisions), `pilote.rs` (applique les décisions, journal, avis), `service.rs` (`syncrust veille` : sources, rechargement, état), `suivi.rs` (exécutions manquées), sources (`sources_win.rs`, `processus.rs`, `inactivite.rs`, `fichiers.rs`), `executant.rs` (processus enfant `syncrustw run`), `instance.rs` (instance unique, arrêt).
 - **`syncrust-notif/src/`** : `decision.rs`, `gabarit.rs`, `webhook.rs`, `email.rs`, `toast.rs`, `aumid.rs` (inscription sous HKCU, commande explicite seulement).
+- **Volumes attendus** (`veille/volumes.rs`) : par profil, côté et lecteur, gardés sur disque. Le pilote les contrôle juste avant chaque lancement (`VolumesAttendus::controler`), pour les deux côtés et tous les déclencheurs ; la source « fichiers » n'arme et n'adopte jamais un autre volume (`Evenement::VolumeInattendu`, qui annule les demandes en attente). Refusé au lancement, une demande est réessayée comme un profil occupé : elle part au retour du bon disque. Seuls `confirmer_execution` (exécution manuelle) et l'arrivée d'un disque désigné par étiquette ou numéro de série changent un volume attendu. Les tâches du Planificateur n'ont pas ce contrôle.
 - **Suivi des exécutions manquées** : la veille lit toutes les tâches de profil de `[planificateur] dossier`, même celles de profils qu'elle ne surveille pas. Une vérification couvre les occurrences antérieures de plus de 12 min ; la suivante reprend à cette borne, gardée sur disque : une occurrence est signalée une seule fois, même après une relance de la veille.
 - **Tâches de recette MCP** : action `syncrust-mcp.exe --racine … <options de confinement> [--recepteurs-test http,smtp,smtps] --executer "<profil>"`. Les ports sont ceux des récepteurs démarrés à l'enregistrement ; le diagnostic reprend ceux de la tâche (l'arrêt des récepteurs ne la rend pas `modifiee`). `--serveurs-test` et `--autoriser-planificateur` ne sont jamais recopiés.
 

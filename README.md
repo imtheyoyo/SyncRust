@@ -85,7 +85,7 @@ syncrust taches nettoyer-orphelines [--oui]
 - **Copie d'un profil** : une copie garde l'`id` de l'original. `planifier` et `deplanifier` la refusent tant que l'original existe, et proposent un nouvel identifiant ; la veille garde l'original actif et désactive la copie.
 - **Comptes** : `connecte` n'exécute la tâche que si vous êtes connecté. `mot_de_passe` l'exécute aussi sinon : le mot de passe Windows est saisi sans écho, transmis au Planificateur et jamais enregistré par SyncRust. `sans_mot_de_passe` évite la saisie, mais sans accès aux partages réseau authentifiés.
 - **Secrets** : un profil qui cite un secret ne peut être planifié ou surveillé que si son coffre est en mode `fichier_cle` ; une tâche ne peut pas saisir un mot de passe maître.
-- **Diagnostic** : `ok`, `a_mettre_a_jour` (profil modifié), `modifiee` (tâche changée hors de SyncRust), `desactivee`, `chemin_obsolete` (clé USB qui a changé de lettre), `autre_installation` (tâche valide d'une autre copie de SyncRust : jamais réparée ni détournée), `illisible` (profil illisible, lecteur débranché ou partage coupé : jamais supprimée), `orpheline` (profil supprimé), `etrangere` (tâche d'un autre programme : jamais modifiée ni supprimée).
+- **Diagnostic** : `ok`, `a_mettre_a_jour` (profil modifié), `modifiee` (tâche changée hors de SyncRust), `desactivee`, `chemin_obsolete` (clé USB qui a changé de lettre), `autre_installation` (tâche valide d'une autre copie de SyncRust : jamais réparée ni détournée), `illisible` (profil illisible, lecteur débranché, partage coupé, ou exécutable de la tâche absent lui aussi : jamais supprimée), `orpheline` (profil supprimé), `etrangere` (tâche d'un autre programme : jamais modifiée ni supprimée).
 - **Droits** : si Windows refuse de créer le dossier `\SyncRust`, lancez une fois la commande dans une console administrateur de votre compte, ou rangez les tâches à la racine avec `[planificateur] dossier = '\'` dans `data\syncrust.toml`.
 
 ### Veille
@@ -133,7 +133,11 @@ syncrust veille desinstaller
 - Chaque exécution est un processus `syncrustw run` séparé. Avec `file_attente = true` (défaut), les profils s'exécutent l'un après l'autre ; arrêter la veille n'interrompt pas l'exécution en cours.
 - **Fichiers** : le lancement attend `calme_s` secondes sans changement, mais au plus dix fois ce délai (une minute au moins) si un fichier est écrit en continu. Une modification faite pendant une sauvegarde est reprise par une exécution après sa fin. En synchro, une exécution qui copie des fichiers est suivie d'un passage de contrôle, qui ne copie rien en général ; si chaque passage change encore quelque chose, ils s'espacent jusqu'à une heure.
 - Les données de SyncRust (`data\veille`, `data\planif`, `data\journaux`, journaux et états des profils surveillés) ne déclenchent rien, même sous un dossier surveillé.
-- Un dossier surveillé absent ou un volume débranché est signalé au journal de la veille, puis surveillé de nouveau dès son retour, avec une exécution. Si un autre volume a pris sa place, la veille le signale et n'exécute rien d'elle-même.
+- Un dossier surveillé absent ou un volume débranché est signalé au journal de la veille, puis surveillé de nouveau dès son retour, avec une exécution.
+- **Disques échangés** : la veille retient le disque de chaque côté d'un profil (`data\veille\volumes.json`), même entre deux démarrages. Si un autre disque prend sa place, sous la même lettre, elle le signale (journal et toast), ne le surveille pas et n'exécute plus rien pour ce profil, quel que soit le déclencheur, raccourci clavier compris : un miroir y effacerait une sauvegarde. Rebranchez le bon disque, ou lancez le profil à la main (`syncrust run`, pas une tâche) pour faire accepter le nouveau, après un remplacement ou un reformatage par exemple.
+  - Dossier absent au démarrage et volume encore jamais vu à cette place : il est surveillé à son arrivée, avec un avertissement, mais rien n'est exécuté avant le prochain changement.
+  - Plusieurs disques en alternance : un déclencheur `peripherique` avec `etiquette` ou `numero_serie` désigne vos disques, et l'arrivée de l'un d'eux lance l'exécution. Une lettre seule ne suffit pas.
+  - Un partage réseau est reconnu à son nom (`\\serveur\partage`).
 - **Périphérique** : le lancement est refusé, avec un toast, si les côtés du profil sont sur d'autres lecteurs que celui qui arrive. Désignez un disque amovible par son étiquette (`droite = '%LABEL=SAUVEGARDE%Photos'`) : sa lettre peut changer.
 - Un lancement impossible (profil déjà en cours ailleurs) est réessayé après 1, 2, 4, 8 puis toutes les 15 minutes, sauf pour un raccourci clavier.
 - **Exécutions manquées** : la veille les cherche au démarrage, à la sortie de veille de l'ordinateur et toutes les 10 minutes, pour toutes les tâches de profil. Une exécution planifiée est manquée si rien n'a commencé dans les 12 minutes. Elle est écrite une seule fois au journal de la veille, avec un toast si le profil a `[notifications] signaler_manquees = true`. Le rattrapage reste fait par Windows (`rattrapage`).
@@ -143,7 +147,7 @@ syncrust veille desinstaller
 ### Exécution unique, durée maximale, arrêt
 
 - Un profil déjà en cours (ligne de commande, tâche, veille ou serveur MCP) n'est jamais lancé une seconde fois : l'exécution s'arrête aussitôt avec le code 3 et le message « une exécution de ce profil est déjà en cours ».
-- `duree_max_min` (ou `syncrust run --duree-max <minutes>`) et Ctrl+C arrêtent l'exécution **entre deux actions** : le fichier en cours est terminé, aucun fichier n'est à moitié copié, code 3. En synchronisation, l'état de base retient les seules actions réussies : un fichier supprimé par l'exécution interrompue puis restauré n'est pas effacé au passage suivant.
+- `duree_max_min` (ou `syncrust run --duree-max <minutes>`) et Ctrl+C arrêtent l'exécution **entre deux actions** : le fichier en cours est terminé, aucun fichier n'est à moitié copié, code 3. En synchronisation, l'état de base retient les seules actions réussies : un fichier supprimé par l'exécution interrompue puis restauré n'est pas effacé au passage suivant. Un fichier supprimé des deux côtés, ou exclu par un filtre, est oublié même si l'exécution se termine en erreur.
 - `syncrust run --interactif` permet l'invite administrateur sans console (`elevation = "toujours"`) ; `--declencheur` indique l'origine portée au journal. La veille et les tâches ajoutent ces options elles-mêmes.
 
 ## Notifications (v0.5)
@@ -222,6 +226,8 @@ expediteur = "SyncRust <moi@example.org>"
 ```
 
 ### Limites connues de la v0.5
+- Les tâches du Planificateur et `syncrust run` ne vérifient pas quel disque est branché, contrairement à la veille : pour un disque amovible, désignez la destination par son étiquette ou son numéro de série (`%LABEL=…%`, `%SERIAL=…%`), pas par sa lettre.
+- Deux disques clonés (même numéro de série) sont indiscernables pour la veille.
 - La veille ne tourne que dans une session ouverte ; un volume sans lettre de lecteur n'est pas détecté.
 - Une copie de très gros fichier peut dépasser `duree_max_min` : l'arrêt attend la fin du fichier. Le Planificateur coupe la tâche 15 minutes après cette durée.
 - Une exécution manquée est notifiée par toast seulement, pas par webhook ni par e-mail.

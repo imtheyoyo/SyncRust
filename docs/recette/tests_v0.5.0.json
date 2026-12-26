@@ -156,6 +156,13 @@
    "att": "v4 : actif false avec une erreur (« TOML »), ligne « ERREUR » au journal de la veille, veille toujours active. Après restauration du profil : actif true, déclencheur raccourci."
   },
   {
+   "id": "R-26",
+   "s": "Veille",
+   "t": "Autre disque à la place de la destination : aucune exécution automatique",
+   "steps": "# <lettre> : lettre du lecteur de la racine de test. Le disque « attendu » est remplacé dans volumes.json, ce qui revient à en brancher un autre.\nMCP syncrust_creer_profil {\"profil\": \"r05/v6.toml\", \"gauche\": \"r05/v6/g\", \"droite\": \"r05/v6/d\", \"mode\": \"miroir\", \"declencheurs\": [{\"type\": \"raccourci\", \"touches\": \"Ctrl+Alt+F12\"}], \"options\": {\"id\": \"r05-v6-0001\"}}\nMCP syncrust_ecrire_fichier {\"chemin\": \"r05/v6/g/a.txt\", \"contenu\": \"a\"}\nMCP syncrust_ecrire_fichier {\"chemin\": \"r05/v6/d/precieux.txt\", \"contenu\": \"p\"}\nMCP syncrust_ecrire_fichier {\"chemin\": \"data/veille/volumes.json\", \"contenu\": \"{\\\"volumes\\\": [{\\\"profil\\\": \\\"id:r05-v6-0001\\\", \\\"fichier\\\": \\\"\\\", \\\"cote\\\": \\\"droite\\\", \\\"racine\\\": \\\"<lettre>:\\\\\\\\\\\", \\\"volume\\\": \\\"volume:autre\\\"}]}\"}\nMCP syncrust_veille_demarrer {\"profils\": [\"r05/v6.toml\"], \"horloge\": \"simulee\", \"debut\": \"2026-12-14T07:30\"}\nMCP syncrust_veille_injecter {\"evenement\": {\"type\": \"raccourci\", \"touches\": \"Ctrl+Alt+F12\"}}\nMCP syncrust_veille_etat {}\nMCP syncrust_lister {\"dossier\": \"r05/v6/d\"}\nMCP syncrust_executer {\"profil\": \"r05/v6.toml\", \"simulation\": false}\nMCP syncrust_veille_injecter {\"evenement\": {\"type\": \"raccourci\", \"touches\": \"Ctrl+Alt+F12\"}}\nMCP syncrust_veille_etat {}\nMCP syncrust_veille_arreter {}",
+   "att": "Premier raccourci : exécution refusée (refus « … n'est PAS le volume attendu… »), ligne AVERTISSEMENT ; d ne contient que precieux.txt. syncrust_executer est un lancement explicite : il s'exécute (1 copie, 1 suppression) et fait accepter le disque. Second raccourci : exécution, code 0."
+  },
+  {
    "id": "R-24",
    "s": "Veille",
    "t": "File d'attente et coalescence",

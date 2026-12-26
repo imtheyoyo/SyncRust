@@ -511,6 +511,7 @@ pub enum Evenement {
     Inactivite { secondes: u64 },
     Reprise,                                                 // sortie de veille de l'ordinateur
     FinExecution { profil: CleProfil, code: i32 },
+    SurveillanceRetablie { /* … */ volume_inconnu: bool }, VolumeInattendu { /* … */ }, // §B1 de la relecture : `veille/volumes.rs`
     Recharger, Arret,
 }
 pub enum Decision { Lancer(Demande), MettreEnFile(Demande), Ignorer { profil: CleProfil, raison: String } }

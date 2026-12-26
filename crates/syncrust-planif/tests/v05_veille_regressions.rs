@@ -270,10 +270,10 @@ fn rechargement_garde_la_modification_en_attente() {
 
 #[test]
 fn surveillance_retablie_declenche_une_execution() {
-    let retablie = |volume_change| Evenement::SurveillanceRetablie {
+    let retablie = |volume_inconnu| Evenement::SurveillanceRetablie {
         profil: CleProfil::depuis_id("a"),
         cote: CoteProfil::Droite,
-        volume_change,
+        volume_inconnu,
         message: "rétablie".into(),
     };
     let (mut m, h) = moteur(vec![simple("a", "miroir", FICHIERS)], true);
@@ -405,6 +405,18 @@ fn volume_arrive_sous_une_autre_lettre_que_le_profil() {
         .lignes()
         .iter()
         .any(|l| l.starts_with("AVERTISSEMENT : a : volume arrivé en F:")));
+    // Même lettre signalée deux fois : un seul refus. La bonne lettre donnée
+    // aussitôt après n'est pas un doublon.
+    assert!(matches!(
+        &p.traiter(vol('F'))[..],
+        [Decision::Ignorer { .. }]
+    ));
+    assert!(p.traiter(vol('E')).is_empty());
+    assert!(p.moteur().prochaine_echeance().is_some());
+    assert!(matches!(
+        &p.traiter(vol('E'))[..],
+        [Decision::Ignorer { .. }]
+    ));
     // Bonne lettre ; aucun côté à lettre (partage, distant) : permis.
     for (g, d) in [
         (r"C:\Photos", r"f:\Photos"),

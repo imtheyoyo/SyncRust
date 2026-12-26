@@ -5,13 +5,16 @@
 //! le processus).
 
 use super::moteur::{MoteurVeille, ProfilInvalide};
-use super::{Decision, Evenement, Executant, Horloge, ProfilSurveille};
+use super::volumes::{places, volume_designe, Refus, VolumesAttendus};
+use super::{Decision, Demande, Evenement, Executant, Horloge, ProfilSurveille};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use syncrust_core::config_globale::ConfigVeille;
-use syncrust_core::{ConfigGlobale, Journal, Profil, Result, VerrouProfil};
+use syncrust_core::{
+    CleProfil, ConfigGlobale, Declenchement, Journal, Profil, Result, VerrouProfil,
+};
 
 /// Chargement d'un profil (CLI : [`charger_profil`] ; MCP : chargement
 /// confiné à la racine).
@@ -166,6 +169,12 @@ pub struct Pilote {
     /// Volume arrivé depuis le dernier [`Pilote::prendre_volumes`].
     volumes: Vec<char>,
     signature: BTreeMap<PathBuf, Option<String>>,
+    /// Volumes attendus, contrôlés avant chaque lancement ; aucun : pas de
+    /// contrôle.
+    attendus: Option<Arc<VolumesAttendus>>,
+    /// Dernier refus écrit par profil : un disque inattendu laissé branché n'est
+    /// signalé qu'une fois, pas à chaque nouvel essai.
+    refus_volume: BTreeMap<CleProfil, String>,
 }
 
 /// Nombre de lignes récentes gardées en mémoire.
@@ -188,7 +197,59 @@ impl Pilote {
             reprise: false,
             volumes: Vec::new(),
             signature: BTreeMap::new(),
+            attendus: None,
+            refus_volume: BTreeMap::new(),
         }
+    }
+
+    /// Volumes attendus, à contrôler avant chaque lancement.
+    pub fn definir_volumes(&mut self, v: Arc<VolumesAttendus>) {
+        self.attendus = Some(v);
+        self.noter_volumes();
+    }
+
+    /// Retient les volumes déjà présents des profils actifs, sauf ceux des
+    /// côtés surveillés : la source « fichiers » s'en charge.
+    fn noter_volumes(&self) {
+        let Some(v) = &self.attendus else { return };
+        let mut a_noter = Vec::new();
+        for (cle, p, f) in self.moteur.profils_actifs() {
+            a_noter.extend(
+                places(&cle, p, &f)
+                    .into_iter()
+                    .filter(|x| !super::fichiers::cote_surveille(p, x.cote)),
+            );
+        }
+        v.noter_presents(a_noter);
+    }
+
+    /// Contrôle des volumes d'une demande, juste avant son lancement : c'est la
+    /// seule garde valable pour tous les déclencheurs et les deux côtés.
+    fn controler_volumes(&mut self, d: &Demande) -> std::result::Result<(), Refus> {
+        let (Some(v), Some((p, f))) = (&self.attendus, self.moteur.profil(&d.profil)) else {
+            return Ok(());
+        };
+        let designe = volume_designe(p, &d.declencheur);
+        for l in v.controler(&places(&d.profil, p, f), designe)? {
+            self.info(&l);
+        }
+        self.refus_volume.remove(&d.profil);
+        Ok(())
+    }
+
+    /// Signale un disque inattendu : au journal et par un avis, une fois tant que
+    /// la raison ne change pas (`insister` : à chaque fois).
+    fn signaler_volume(&mut self, cle: &CleProfil, raison: &str, insister: bool) {
+        let ancien = self.refus_volume.insert(cle.clone(), raison.to_string());
+        if ancien.as_deref() == Some(raison) && !insister {
+            return;
+        }
+        let profil = self.nom(cle);
+        self.avertissement(&format!("{profil} : {raison}"));
+        self.aviser(&Avis::Refuse {
+            profil,
+            raison: raison.to_string(),
+        });
     }
 
     /// Moteur et premier chargement : crée le moteur, puis applique
@@ -303,6 +364,7 @@ impl Pilote {
                 self.ecrire(Niveau::Info, &m);
             }
         }
+        self.noter_volumes();
     }
 
     /// Vrai si les fichiers de `fichiers` diffèrent du dernier chargement
@@ -351,16 +413,20 @@ impl Pilote {
             Evenement::SurveillanceRetablie {
                 profil,
                 message,
-                volume_change,
+                volume_inconnu,
                 ..
             } => {
+                self.refus_volume.remove(profil);
                 let m = format!("{} : {message}", self.nom(profil));
-                if *volume_change {
+                if *volume_inconnu {
                     self.avertissement(&m);
                 } else {
                     self.info(&m);
                 }
             }
+            Evenement::VolumeInattendu {
+                profil, message, ..
+            } => self.signaler_volume(profil, message, false),
             Evenement::Reprise => {
                 self.reprise = true;
                 self.info("sortie de veille de l'ordinateur");
@@ -372,6 +438,8 @@ impl Pilote {
                 } else {
                     self.info(&m);
                 }
+                // Destination créée par cette première exécution.
+                self.noter_volumes();
             }
             _ => {}
         }
@@ -410,6 +478,13 @@ impl Pilote {
                             &format!("{nom} ({decl}) non lancé : {raison}"),
                         );
                         a_faire.extend(self.moteur.refuser(&demande.profil, raison));
+                    } else if let Err(Refus(raison)) = self.controler_volumes(demande) {
+                        // Un raccourci est refusé lui aussi : la touche ne dit pas
+                        // que l'utilisateur a vu quel disque est branché.
+                        let raccourci =
+                            matches!(demande.declencheur, Declenchement::Raccourci { .. });
+                        self.signaler_volume(&demande.profil, &raison, raccourci);
+                        a_faire.extend(self.moteur.refuser(&demande.profil, &raison));
                     } else {
                         if demande.interactif {
                             self.aviser(&Avis::Debut {

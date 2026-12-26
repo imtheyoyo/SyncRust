@@ -33,6 +33,7 @@
 //!   prévenu et peut le refaire).
 
 use super::filtres::{programme_correspond, refus_volume, volume_correspond, Plage, VolumeArrive};
+use super::volumes::volume_designe;
 use super::{
     Decision, Demande, EtatProfilVeille, EtatVeille, Evenement, ExecutionVeille, Horloge,
     ProfilSurveille,
@@ -399,8 +400,10 @@ pub struct MoteurVeille {
     retires_en_cours: BTreeSet<CleProfil>,
     /// Dernière inactivité reçue (secondes) et instant de réception.
     inactivite: Option<(u64, DateTime<Local>)>,
-    /// Dernière arrivée prête de chaque volume (numéro de série ou lettre).
-    volumes_vus: BTreeMap<String, DateTime<Local>>,
+    /// Dernière arrivée prête de chaque volume (numéro de série ou lettre) pour
+    /// chaque profil. Refusée : la lettre compte, l'utilisateur peut donner la
+    /// bonne aussitôt après.
+    volumes_vus: BTreeMap<(String, CleProfil, Option<char>), DateTime<Local>>,
     executions: VecDeque<ExecutionVeille>,
     prochain_id: u32,
     /// Processus présents (PID, nom d'image) : un profil (re)chargé connaît
@@ -814,15 +817,21 @@ impl MoteurVeille {
             Evenement::SurveillanceRetablie {
                 profil,
                 cote,
-                volume_change,
+                volume_inconnu,
                 ..
             } => {
                 // Les changements faits pendant l'interruption sont inconnus :
-                // l'exécution les retrouvera. Autre volume à la même place :
+                // l'exécution les retrouvera. Volume jamais vu à cette place :
                 // rien d'automatique (mauvais disque possible).
-                if !volume_change {
+                if volume_inconnu {
+                    self.annuler_attente(&profil);
+                } else {
                     self.changement(&profil, cote, maintenant, true);
                 }
+                Vec::new()
+            }
+            Evenement::VolumeInattendu { profil, .. } => {
+                self.annuler_attente(&profil);
                 Vec::new()
             }
             Evenement::SurveillancePerdue { .. } => Vec::new(),
@@ -840,21 +849,20 @@ impl MoteurVeille {
                 } else {
                     numero_serie.to_uppercase()
                 };
-                let doublon = self.volumes_vus.get(&cle_volume).is_some_and(|t| {
+                self.volumes_vus.retain(|_, t| {
                     maintenant >= *t && maintenant - *t < Duration::seconds(DOUBLON_VOLUME_S)
                 });
-                self.volumes_vus
-                    .retain(|_, t| maintenant - *t < Duration::seconds(DOUBLON_VOLUME_S));
                 let v = VolumeArrive {
                     lettre: lettre.to_ascii_uppercase(),
                     etiquette: &etiquette,
                     numero_serie: &numero_serie,
                 };
                 let mut decisions = Vec::new();
-                if !doublon {
-                    self.volumes_vus.insert(cle_volume, maintenant);
-                }
+                let vus = &mut self.volumes_vus;
                 for s in self.profils.iter_mut().filter(|s| s.actif()) {
+                    let accepte = (cle_volume.clone(), s.cle.clone(), None);
+                    let refuse = (cle_volume.clone(), s.cle.clone(), Some(v.lettre));
+                    let doublon = vus.contains_key(&accepte) || vus.contains_key(&refuse);
                     let mut vu = false;
                     for d in &s.decls {
                         if let EtatDecl::Peripherique(x) = &d.etat {
@@ -866,6 +874,7 @@ impl MoteurVeille {
                                     .filter(|_| !doublon)
                                     .and_then(|p| refus_volume(p, v.lettre))
                                 {
+                                    vus.insert(refuse.clone(), maintenant);
                                     decisions.push(Decision::Refuser {
                                         profil: s.cle.clone(),
                                         raison,
@@ -880,6 +889,7 @@ impl MoteurVeille {
                                         ),
                                     });
                                 } else {
+                                    vus.insert(accepte.clone(), maintenant);
                                     let demande = Demande {
                                         profil: s.cle.clone(),
                                         chemin: s.chemin.clone(),
@@ -1050,6 +1060,39 @@ impl MoteurVeille {
             }
             Evenement::Recharger | Evenement::Arret => Vec::new(),
         }
+    }
+
+    /// Oublie tout ce qui est en attente pour ce profil : ces demandes visaient
+    /// le volume débranché, pas celui qui a pris sa place. Seule reste l'arrivée
+    /// d'un disque que l'utilisateur désigne lui-même ([`volume_designe`]). Au
+    /// retour du bon volume, la surveillance rétablie relance une exécution.
+    fn annuler_attente(&mut self, profil: &CleProfil) {
+        let Some(s) = self
+            .profils
+            .iter_mut()
+            .find(|s| &s.cle == profil && s.actif())
+        else {
+            return;
+        };
+        for d in &mut s.decls {
+            if let EtatDecl::Fichiers { suivi, .. } = &mut d.etat {
+                *suivi = SuiviFichiers::default();
+            }
+        }
+        let p = s.profil.as_ref();
+        let garder = |d: &Demande| p.is_some_and(|p| volume_designe(p, &d.declencheur).is_some());
+        s.differes.retain(|(_, d)| garder(d));
+        s.reprise = s.reprise.take().filter(|r| garder(&r.demande));
+        s.en_file = s.en_file.take().filter(|d| garder(d));
+        if s.en_file.is_none() {
+            self.file.retain(|c| c != profil);
+        }
+    }
+
+    /// Profil actif de clé `cle` et son fichier.
+    pub fn profil(&self, cle: &CleProfil) -> Option<(&syncrust_core::Profil, &std::path::Path)> {
+        let s = self.profils.iter().find(|s| &s.cle == cle && s.actif())?;
+        Some((s.profil.as_ref()?, &s.chemin))
     }
 
     /// Changement sur un côté surveillé. `sur` : le changement ne peut pas

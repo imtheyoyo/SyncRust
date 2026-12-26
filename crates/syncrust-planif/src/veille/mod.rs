@@ -15,7 +15,9 @@
 //!   raccourcis, volumes, reprise) ;
 //! - [`executant`] : processus enfant `syncrustw run` (P16) ;
 //! - [`instance`] : instance unique et événement d'arrêt ; [`service`] :
-//!   `syncrust veille` ; [`suivi`] : exécutions planifiées manquées.
+//!   `syncrust veille` ; [`suivi`] : exécutions planifiées manquées ;
+//! - [`volumes`] : volume attendu de chaque côté (jamais d'exécution
+//!   automatique sur un autre disque).
 
 pub mod executant;
 pub mod fichiers;
@@ -28,6 +30,7 @@ pub mod processus;
 pub mod service;
 pub mod sources_win;
 pub mod suivi;
+pub mod volumes;
 
 pub use moteur::{MoteurVeille, ProfilInvalide};
 pub use pilote::{Avis, Pilote};
@@ -185,11 +188,19 @@ pub enum Evenement {
         message: String,
     },
     /// Surveillance d'un côté rétablie : ses changements entre-temps sont
-    /// inconnus. `volume_change` : un autre volume est à la même place.
+    /// inconnus. `volume_inconnu` : rien ne dit que c'est le bon volume (jamais
+    /// vu à cette place) : surveillé, sans exécution.
     SurveillanceRetablie {
         profil: CleProfil,
         cote: CoteProfil,
-        volume_change: bool,
+        volume_inconnu: bool,
+        message: String,
+    },
+    /// Un autre volume que l'attendu est à la place d'un côté surveillé : il
+    /// n'est pas surveillé et les demandes en attente sont annulées.
+    VolumeInattendu {
+        profil: CleProfil,
+        cote: CoteProfil,
         message: String,
     },
     /// Arrivée d'un volume (`pret` : lisible ; faux : BitLocker verrouillé…).

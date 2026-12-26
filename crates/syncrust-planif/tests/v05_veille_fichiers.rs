@@ -204,10 +204,11 @@ fn dossier_absent_au_demarrage_surveille_des_son_arrivee() {
     assert!(matches!(
         surveillance(&r),
         Some(Evenement::SurveillanceRetablie {
-            volume_change: false,
+            volume_inconnu: true,
             ..
         })
     ));
+    // Volume jamais vu à cette place : surveillé, sans exécution (B1).
     assert_eq!(s.surveilles(), 1);
     s.verifier_maintenant();
     assert_eq!(surveillance(&r), None);
@@ -232,9 +233,13 @@ fn dossier_qui_disparait_puis_revient() {
     assert_eq!(s.surveilles(), 0);
     fs::rename(&ailleurs, &g).unwrap();
     s.verifier_maintenant();
+    // Même volume qu'avant : une exécution suit.
     assert!(matches!(
         surveillance(&r),
-        Some(Evenement::SurveillanceRetablie { .. })
+        Some(Evenement::SurveillanceRetablie {
+            volume_inconnu: false,
+            ..
+        })
     ));
     // Remplacé entre deux vérifications : l'ancienne surveillance ne voit que
     // l'ancien dossier.
