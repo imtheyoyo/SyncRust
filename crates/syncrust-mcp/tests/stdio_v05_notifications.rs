@@ -189,12 +189,18 @@ fn email_vers_le_recepteur_et_compte_hors_recepteurs() {
         )
         .unwrap();
     let smtp = d["ports"]["smtp"].as_u64().unwrap();
+    // Port hors récepteurs : avec des ports libres, `smtp + 1` peut être
+    // celui d'un autre récepteur (attribution séquentielle sous Windows).
+    let pris: Vec<u64> = ["http", "smtp", "smtps"]
+        .iter()
+        .map(|c| d["ports"][c].as_u64().unwrap())
+        .collect();
+    let hors = (smtp + 1..).find(|p| !pris.contains(p)).unwrap();
     let config = format!(
         "version = 1\n[smtp.test]\nserveur = \"127.0.0.1\"\nport = {smtp}\nsecurite = \"starttls\"\n\
          identifiant = \"test-smtp\"\nexpediteur = \"SyncRust <syncrust@test.invalid>\"\n\
          certificat_ac = 'serveurs_test/etat/ac_test.pem'\n\
-         [smtp.ailleurs]\nserveur = \"127.0.0.1\"\nport = {}\nexpediteur = \"a@test.invalid\"\n",
-        smtp + 1
+         [smtp.ailleurs]\nserveur = \"127.0.0.1\"\nport = {hors}\nexpediteur = \"a@test.invalid\"\n"
     );
     s.outil(
         "syncrust_ecrire_fichier",
