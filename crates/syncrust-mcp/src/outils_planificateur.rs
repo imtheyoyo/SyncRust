@@ -451,15 +451,8 @@ fn planifier(a: &Value, racine: &Path, cfg: &Config) -> Result<Value, String> {
     // P7 : identifiant inséré en tête du profil (commentaires conservés).
     let mut id_ajoute = false;
     if p0.id.is_none() {
-        let texte_profil = std::fs::read_to_string(&chemin).map_err(|e| e.to_string())?;
-        let (nouveau, _) = syncrust_core::inserer_id(&texte_profil).map_err(|e| e.to_string())?;
-        let tmp = chemin.with_extension("toml.syncrust.tmp");
-        std::fs::write(&tmp, nouveau)
-            .and_then(|_| std::fs::rename(&tmp, &chemin))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                e.to_string()
-            })?;
+        // Refusé pendant une exécution du profil (la clé du verrou change).
+        syncrust_core::exclusion::ajouter_id(&chemin).map_err(|e| e.to_string())?;
         id_ajoute = true;
     }
     let (p, chemin) = charger(racine, a, cfg)?;
